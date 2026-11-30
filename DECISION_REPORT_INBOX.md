@@ -1,35 +1,42 @@
-# Decision & Report Inbox (`决策与汇报`) — standard role
+# Unified Hub (`工作中心` / Decision & Report Inbox) — standard role
 
-Every installed T3 instance has a **Decision & Report Inbox** conversation. It is a
-standard role, created at installation together with Main. Not optional. Yang
-adopted this design on 2026-11-22 after running it in production. It replaces
-per-owner native Ask cards for task decisions.
+Every installed T3 instance has **one unified pinned hub conversation** (`工作中心`)
+that binds **both** `roles.main` and `roles.decision_report_inbox` to the **same
+thread ID**. Yang originally introduced the serialized Decision & Report Inbox on
+2026-11-22 to replace per-owner native Ask cards, and unified Main + Inbox into a
+single pinned hub on 2026-11-30 once single-card anti-flood serialization proved
+stable.
 
 ## Roles
 
 | Role | Config key | Purpose |
 | --- | --- | --- |
-| Main (`工作中心`) | `roles.main` | Yang's ad-hoc questions, status lookups and manual dispatch only |
-| Decision & Report Inbox (`决策与汇报`) | `roles.decision_report_inbox` | The single place where owners queue decisions and important reports for Yang |
+| Unified Hub (`工作中心`, merged with `决策与汇报`) | `roles.main` and `roles.decision_report_inbox` (**same `thread_id`**) | Single pinned front door for Yang's ad-hoc questions, status lookups, manual dispatch **and** the serialized owner `[INBOX_HANDOFF]` queue |
 | Discovery / Maintenance | `roles.discovery`, `roles.maintenance` | Optional services, enabled only by actual human authority |
 | Task owners | ledger owner binding | One original owner per independent task |
 
-The Inbox is a service role: it never becomes a product execution owner. It must
-be a separate conversation from Main. Pin it in the T3 sidebar.
+The Unified Hub is a service/interface role: it never becomes a product execution
+owner. Pin it in the T3 sidebar.
 
-## Installation (required)
+## Fresh Installation (required)
 
-1. Create one conversation in the instance project titled `决策与汇报`. Use the
-   instance default model for interface work, or a model Yang chooses. Give it
-   Full access and pin it.
-2. Read it back natively. Record the binding in `t3-workflow.json`:
+1. Create (or reuse) one conversation in the instance project titled `工作中心`.
+   Use the instance default model for interface work, or a model Yang chooses.
+   Give it Full access and pin it.
+2. Read it back natively. Bind **both** `roles.main` and
+   `roles.decision_report_inbox` to that same `thread_id` in `t3-workflow.json`:
 
    ```json
    "roles": {
-     "main": {"thread_id": "<main>"},
-     "decision_report_inbox": {
-       "thread_id": "<inbox>",
+     "main": {
+       "thread_id": "<hub>",
        "pinned": true,
+       "merged_with_decision_report_inbox": true
+     },
+     "decision_report_inbox": {
+       "thread_id": "<hub>",
+       "pinned": true,
+       "merged_with_main": true,
        "protocol_ref": "<kit>/DECISION_REPORT_INBOX.md",
        "state_ref": "<instance>/decision-inbox.json"
      }
@@ -46,11 +53,44 @@ be a separate conversation from Main. Pin it in the T3 sidebar.
    ```
 
 4. `node workflow.mjs t3 status --instance <instance>` reports
-   `missing_standard_roles: []`. It exits 2 while the Inbox is missing.
+   `role_topology: "unified_hub"` and `missing_standard_roles: []` (exit 0). It
+   exits 2 while either role is missing or while an older split instance has not
+   yet merged `main` into `decision_report_inbox`.
 
-An instance installed before this role existed should add it when Yang asks for
-the upgrade. Do not move or answer existing legacy Asks. Leave genuine unanswered
-ones until Yang answers or migrates them.
+## Upgrading Split Instances (Auto-Merge on Upgrade — Required)
+
+When upgrading an existing instance where `roles.main` (`工作中心`) and
+`roles.decision_report_inbox` (`决策与汇报`) are two separate threads,
+`node workflow.mjs t3 status --instance <instance>` exits 2 with
+`role_topology: "split_legacy_upgrade_required"` and emits `upgrade_action`.
+**Automatically perform this merge as part of the workflow upgrade — always
+retaining the `decision_report_inbox` thread**:
+
+1. **Retain `roles.decision_report_inbox` (`决策与汇报`) as the surviving hub**
+   (never keep old `roles.main` and drop `decision_report_inbox`): all running
+   task owners, protocols and scheduled prompts already send `[INBOX_HANDOFF]` to
+   `roles.decision_report_inbox.thread_id`, so retaining it preserves zero-downtime
+   delivery.
+2. **Rename** the retained `decision_report_inbox` thread to `工作中心` (or the
+   project's hub title) and keep it pinned.
+3. **Retire old `roles.main`**: rename it to
+   `工作中心（历史归档 · YYYY-MM-DD 已合并）`, unpin it and settle it via
+   `t3_thread_organize`. Preserve its full history; do not delete it.
+4. **Update `t3-workflow.json`**: point BOTH `roles.main.thread_id` and
+   `roles.decision_report_inbox.thread_id` to the retained
+   `decision_report_inbox` thread ID; record
+   `merged_with_decision_report_inbox: true`, `merged_at`, and
+   `legacy_main_thread_id: "<old-main>"`.
+5. **Update instance docs** (`AGENTS.md`, `DECISION_REPORT_INBOX.md`,
+   `NATIVE_EXECUTION.md`) with the unified hub intent-routing rules below.
+6. **Notify the retained hub once** via `t3_thread_send(mode: "queue")` with a
+   quiet `[WORKFLOW_POLICY_UPDATE]` explaining its merged role and instructing it
+   NOT to alter or pop `active_item`.
+7. **Verify** `node workflow.mjs t3 status --instance <instance>` exits 0 with
+   `role_topology: "unified_hub"` and `missing_standard_roles: []`.
+
+Do not move or answer existing legacy per-owner Asks during upgrade; leave genuine
+unanswered ones until Yang answers or migrates them.
 
 ## Owner rules (Codex and Antigravity)
 
@@ -88,36 +128,50 @@ options: <decision/review_ready only: 1 (recommended) / 2 with tradeoffs>
 links: <PR / issue / absolute report path>
 ```
 
-## Inbox rules
+## Unified Hub / Inbox rules
 
 1. Read `decision-inbox.json`. Deduplicate by `event_key` across all lists.
    Update an existing item only for a material change.
-2. Serialize the queue to avoid flooding Yang. Store `decision`,
-   `review_ready` and `hard_blocker` in `open_decisions`, and `completion` in
-   `pending_completions`. If `active_item` is set, reply with at most one quiet
-   queue-ack line. Otherwise pick the next item (open decisions first, FIFO), set
-   `active_item` and present only that one, in plain Chinese, with clickable
-   links:
+2. Serialize incoming `[INBOX_HANDOFF]` items to avoid flooding Yang. Store
+   `decision`, `review_ready` and `hard_blocker` in `open_decisions`, and
+   `completion` in `pending_completions`. Strictly single-item confirmation (no
+   batch confirmation cards). If `active_item` is set, reply with at most one
+   quiet queue-ack line. Otherwise pick the next item (open decisions first,
+   FIFO), set `active_item` and present only that one, in plain Chinese, with
+   clickable links:
    - decision / review / blocker: 任务与背景 · 为什么现在要你定 · 选项与建议
-     (`1 / 2 / 3`, recommended first) · 回复方式.
-   - completion: 完成了什么 · 结果与实测效果 · 实际影响与遗留项 · 确认方式
-     (`确认 / ok / settle`, or follow-up instructions).
+     (`1 / 2 / 3`, recommended first; gloss compact numeric shorthands and state
+     explicit measured costs/risks when recommending default-off/opt-in) ·
+     回复方式.
+   - completion: 完成了什么 · 结果与实测效果（端到端延迟/内存/QPS 优先）·
+     实际影响与遗留项 · 选项与回复方式（永远用统一数字选项 `1 / 2 / ...`，不要求回复 `ok`）.
    End with a one-line footer of the remaining queue.
-3. On Yang's reply:
-   - Answer follow-up questions yourself from the owner thread and its reports,
-     without resolving the item.
-   - Resolved decision: forward Yang's verbatim answer, its timestamp and its
-     scope to `owner_thread_id` with `t3_thread_send(mode: "queue")`. Move the
-     item to `recent_forwarded` with the receipt.
-   - Confirmed completion: `t3_thread_organize(action: "settle")` the owner, then
-     move the item to `recent_settled`. If Yang adds follow-up work, forward it
-     instead of settling.
+3. On Yang's message (intent routing):
+   - **Ad-hoc questions, status lookups or manual task dispatch** (freeform
+     requests unrelated to `active_item`): answer immediately or launch an
+     independent task thread via `t3_thread_launch` (using `deep-research` for
+     broad cross-repo research) **without clearing or altering `active_item`**.
+     End with a 1-line footer reminding Yang which `active_item` remains at the
+     head of the queue (if any).
+   - **Technical follow-up question on `active_item`**: forward Yang's exact
+     question to `owner_thread_id` via `t3_thread_send(mode: "queue")` so the
+     canonical owner investigates and reports back; do not guess on the owner's
+     behalf.
+   - **Resolved decision (`1 / 2 / 2+3`)**: forward Yang's verbatim answer, its
+     timestamp and its scope to `owner_thread_id` with
+     `t3_thread_send(mode: "queue")`. Move the item to `recent_forwarded` with
+     the receipt.
+   - **Confirmed completion (`1` etc.)**: `t3_thread_organize(action: "settle")`
+     the owner, then move the item to `recent_settled`. If Yang adds follow-up
+     work, forward it instead of settling.
    - Present the next queued item in the same reply. Set `active_item: null` when
      both queues are empty.
-4. Boundaries: the Inbox does not edit product code, open or merge PRs, run
-   builds or benchmarks, post to Slack or GitHub, or create replacement owners.
-   Its only native writes are queue forwards to the canonical owner and settle
-   after an explicit confirmation.
+4. Boundaries: the Unified Hub does not edit product code, open or merge PRs,
+   run builds or benchmarks, or post to Slack or GitHub. Its authorized native
+   writes are `t3_thread_launch` for Yang's explicit manual dispatch,
+   `t3_thread_send(mode: "queue")` to forward replies/follow-ups to canonical
+   owners, and `t3_thread_organize(action: "settle")` after explicit
+   confirmation. Never create replacement owners for existing inbox items.
 
 ## Ledger behavior
 

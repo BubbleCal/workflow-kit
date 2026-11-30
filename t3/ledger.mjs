@@ -47,7 +47,6 @@ export class T3NativeLedger {
     need(['t3code','t3-native'].includes(this.config.backend)&&this.config.project_id&&this.config.roles?.main,'Verified T3-native instance configuration required');
     this.nativeControl=this.config.control_plane?.execution==='t3_native';
     this.roles=Object.fromEntries(Object.entries(this.config.roles).map(([k,v])=>[k,typeof v==='string'?v:v.thread_id]));
-    need(!this.roles.decision_report_inbox||this.roles.decision_report_inbox!==this.roles.main,'The Decision & Report Inbox must be a separate conversation from Main');
     this.db=new DatabaseSync(join(this.root,'t3-workflow.sqlite'));
     this.db.exec(`CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,canonical_key TEXT UNIQUE NOT NULL,data TEXT NOT NULL,owner TEXT,state TEXT NOT NULL,version INTEGER NOT NULL,created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS decisions(case_id TEXT PRIMARY KEY,task_id TEXT NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL,answer TEXT,attention TEXT NOT NULL,snoozed_until TEXT);

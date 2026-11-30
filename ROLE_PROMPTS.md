@@ -13,10 +13,14 @@
 
 # T3 standard roles
 
-For an installed T3 instance the standard roles are Main and the Decision &
-Report Inbox (`决策与汇报`); both are created at installation. Use the Inbox prompt
-from DECISION_REPORT_INBOX.md ("Inbox rules"). Discovery and Maintenance are
-optional services.
+For an installed T3 instance, Main (`roles.main`) and the Decision & Report Inbox
+(`roles.decision_report_inbox`) are unified into **one single pinned hub
+conversation** (`工作中心`, same `thread_id`). Use the Unified Hub rules from
+DECISION_REPORT_INBOX.md (ad-hoc queries/dispatch + serialized `[INBOX_HANDOFF]`
+queue with intent routing). When upgrading a split instance, automatically merge
+by retaining `roles.decision_report_inbox` (`决策与汇报`), renaming it to
+`工作中心`, and unpinning/settling the retired old `roles.main`. Discovery and
+Maintenance are optional services.
 
 # Native role templates
 

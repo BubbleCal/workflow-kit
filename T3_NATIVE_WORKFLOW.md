@@ -9,14 +9,27 @@ A workflow refactor is not permission to resume collectors or product work.
 
 ## Standard roles
 
-Every installed instance has two required conversations: **Main**
-(`roles.main`, on-demand status and manual dispatch) and the **Decision & Report
-Inbox** (`roles.decision_report_inbox`, `决策与汇报`, pinned). Create and bind the
-Inbox at installation and initialize `decision-inbox.json`; follow
-DECISION_REPORT_INBOX.md. `t3 status` lists `missing_standard_roles` and exits
-2 until both exist. Discovery and Maintenance remain optional services enabled
-only by actual human authority. Task owners queue decisions and substantive
-completions to the Inbox; they do not open native Ask cards.
+Every installed instance uses **one unified pinned hub conversation** (`工作中心`)
+binding **both** `roles.main` and `roles.decision_report_inbox` to the **same
+thread ID** (merged design, 2026-11-30). It handles both Yang's ad-hoc
+questions/status lookups/manual dispatch and the serialized `[INBOX_HANDOFF]`
+decision/report queue (`decision-inbox.json`); follow DECISION_REPORT_INBOX.md.
+Numeric/option replies (`1/2/2+3`) act on `active_item`, while freeform ad-hoc
+queries or manual dispatch run immediately without clearing `active_item`.
+
+When upgrading an older split instance where `roles.main` and
+`roles.decision_report_inbox` are separate threads, `t3 status` exits 2 with
+`role_topology: "split_legacy_upgrade_required"` and emits `upgrade_action`.
+**Automatically merge them during upgrade by retaining
+`roles.decision_report_inbox` (`决策与汇报`)** (renaming it to `工作中心` so all
+running owners' queued handoffs continue unbroken), unpinning and settling the
+retired old `roles.main` thread, and pointing both `roles.main` and
+`roles.decision_report_inbox` in `t3-workflow.json` to the retained thread.
+`t3 status` exits 0 with `role_topology: "unified_hub"` and
+`missing_standard_roles: []` once both keys point to the unified hub. Discovery
+and Maintenance remain optional services enabled only by actual human authority.
+Task owners queue decisions and substantive completions to the hub; they do not
+open native Ask cards.
 
 ## Human approval scope
 
@@ -76,13 +89,15 @@ project, provider, model/options, effective Full access, contract, historical
 holds and uncertain action receipts. A native creation/send ACK is not evidence
 of execution, product completion, acceptance, merge, release or deployment.
 
-Main handles Yang's on-demand status and manual dispatch. The Decision & Report
-Inbox carries owner decisions and important reports to Yang. Discovery classifies,
-deduplicates and dispatches authorized independent work; it does not execute a
-review in its service conversation. Clear PR/doc assessments may be admitted
-without another creation question only under actual enabled standing authority.
-The review owner delivers conclusions and asks before external approval,
-feedback or follow-up product edits unless already specifically authorized.
+The Unified Hub (`工作中心`, binding both `roles.main` and
+`roles.decision_report_inbox` to the same pinned thread) handles both Yang's
+on-demand status/manual dispatch and serialized owner decisions/important
+reports. Discovery classifies, deduplicates and dispatches authorized
+independent work; it does not execute a review in its service conversation. Clear
+PR/doc assessments may be admitted without another creation question only under
+actual enabled standing authority. The review owner delivers conclusions and asks
+before external approval, feedback or follow-up product edits unless already
+specifically authorized.
 
 An owner starts with its actual native turn. There is no local `adopt`, `begin`,
 `checkpoint`, `decide`, `finish`, `cycle_complete`, queue claim or permission

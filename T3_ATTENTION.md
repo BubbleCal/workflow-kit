@@ -1,15 +1,17 @@
-# Decisions through the Decision & Report Inbox
+# Decisions through the Unified Hub (`工作中心` / Decision & Report Inbox)
 
-A task keeps one original execution owner. Since 2026-11-22, every installed
-instance has the standard **Decision & Report Inbox** role (`决策与汇报`,
-`roles.decision_report_inbox`); see DECISION_REPORT_INBOX.md. Owners queue
-genuine decisions, review conclusions, hard blockers and substantive completions
-there as one `[INBOX_HANDOFF]` via `t3_thread_send(mode: "queue")`. They no
-longer open native Ask cards in their own thread. The Inbox shows Yang one item
-at a time and forwards his answer back to the canonical owner. Main handles
-Yang's on-demand project status questions and manual dispatch; it does not
-relay decisions or receive unsolicited owner progress summaries. Do not create
-other decision threads or side chats.
+A task keeps one original execution owner. Every installed instance uses **one
+unified pinned hub conversation** (`工作中心`) binding both `roles.main` and
+`roles.decision_report_inbox` to the **same thread ID** (merged 2026-11-30 from
+the 2026-11-22 Decision & Report Inbox design); see DECISION_REPORT_INBOX.md.
+Owners queue genuine decisions, review conclusions, hard blockers and substantive
+completions there as one `[INBOX_HANDOFF]` via `t3_thread_send(mode: "queue")`.
+They no longer open native Ask cards in their own thread. The hub shows Yang one
+item at a time, forwards numeric/option answers back to the canonical owner, and
+handles Yang's ad-hoc questions and manual dispatch immediately without clearing
+`active_item`. When upgrading an older split instance, automatically merge `main`
+into `decision_report_inbox` by retaining the `decision_report_inbox` thread and
+unpinning/settling old `main`. Do not create other decision threads or side chats.
 
 ## Attention and execution
 

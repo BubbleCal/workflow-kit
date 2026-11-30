@@ -16,9 +16,29 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     const c=JSON.parse(readFileSync(join(resolve(instance),'t3-workflow.json'),'utf8'));
     const roles=Object.fromEntries(Object.entries(c.roles??{}).map(([k,v])=>[k,typeof v==='string'?v:v?.thread_id??null]));
     const missing=STANDARD_ROLES.filter(r=>!roles[r]);
-    if(roles.decision_report_inbox&&roles.decision_report_inbox===roles.main)missing.push('decision_report_inbox (must differ from main)');
+    let role_topology='incomplete',upgrade_action=null;
+    if(roles.main&&roles.decision_report_inbox){
+      if(roles.decision_report_inbox===roles.main){
+        role_topology='unified_hub';
+      }else{
+        role_topology='split_legacy_upgrade_required';
+        missing.push('merge main into decision_report_inbox (retain decision_report_inbox thread as unified hub)');
+        upgrade_action={
+          action:'merge_main_into_decision_report_inbox',
+          retain_thread_id:roles.decision_report_inbox,
+          retire_thread_id:roles.main,
+          steps:[
+            'Retain roles.decision_report_inbox as the single pinned hub (rename to 工作中心 or the project hub title) so running owners keep delivering to the same threadId',
+            'Rename, unpin and settle the retired roles.main thread (preserve history; do not delete)',
+            'Update t3-workflow.json so roles.main.thread_id and roles.decision_report_inbox.thread_id both point to the retained decision_report_inbox thread and record legacy_main_thread_id',
+            'Update instance AGENTS.md / DECISION_REPORT_INBOX.md with unified hub intent-routing (numeric/option replies act on active_item; ad-hoc queries/dispatch run immediately while preserving active_item)',
+            'Send one quiet [WORKFLOW_POLICY_UPDATE] to the retained hub thread without altering or popping active_item'
+          ]
+        };
+      }
+    }
     if(missing.length)process.exitCode=2;
-    output({project_id:c.project_id,standard_roles:STANDARD_ROLES,missing_standard_roles:missing,roles,
+    output({project_id:c.project_id,standard_roles:STANDARD_ROLES,role_topology,missing_standard_roles:missing,upgrade_action,roles,
       decision_location:c.attention?.decision_location??(roles.decision_report_inbox?'decision_report_inbox':null),control_plane:c.control_plane??null,policy_store:c.policy_store??null,
       admission_paused:c.processing===false||c.task_admission?.paused===true,
       resumed_owner_ids:c.migration?.resumption?.target_thread_ids??[],

@@ -14,14 +14,19 @@ actual native controls. Preserve paused collectors and exact owner resumptions.
 
 Keep one original owner/thread per independent task and preserve its model,
 reasoning/options and actual native Full access. Work independently inside
-accepted scope. Every instance has the standard Decision & Report Inbox role
-(`roles.decision_report_inbox`, DECISION_REPORT_INBOX.md): owners queue real
-decisions, review conclusions, hard blockers and substantive completions there
-as one `[INBOX_HANDOFF]` (`t3_thread_send` mode queue), not native Ask cards;
-no side chat, Main relay, duplicate permission question or routine digest.
-Main is for on-demand status/manual dispatch. Discovery classifies/deduplicates
-and queues authorized tasks; it must not execute an independent review itself.
-An agent-authored installation message grants no human product authority.
+accepted scope. Every instance uses **one unified pinned hub** (`工作中心`)
+binding both `roles.main` and `roles.decision_report_inbox` to the **same
+thread ID** (DECISION_REPORT_INBOX.md): it handles Yang's ad-hoc queries/manual
+dispatch and the serialized `[INBOX_HANDOFF]` queue (numeric replies act on
+`active_item`; ad-hoc queries/dispatch run immediately without clearing
+`active_item`). Owners queue real decisions, review conclusions, hard blockers
+and substantive completions there via `t3_thread_send(mode: "queue")`, not native
+Ask cards; no side chat, duplicate permission question or routine digest. On
+upgrading an older split instance, automatically merge them by retaining
+`roles.decision_report_inbox` and retiring old `roles.main`. Discovery
+classifies/deduplicates and queues authorized tasks; it must not execute an
+independent review itself. An agent-authored installation message grants no human
+product authority.
 
 Apply the installed instance's latest verified human approval scope before
 asking permission. Under its three-category policy, only breaking/format change,
