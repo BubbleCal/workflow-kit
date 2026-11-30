@@ -1,3 +1,22 @@
+> **Dual-profile `main` (T3 Code + Codex App):** This repository supports **both**
+> operating profiles side by side:
+> - **T3 Code native profile** (`t3-workflow.json`): `t3/` provides the contract,
+>   authority and receipt index; `guards/` provides shared business checks; T3
+>   owns execution, queues, schedules, PR watches and attention; one unified
+>   pinned hub (`工作中心`, `roles.main === roles.decision_report_inbox`) handles
+>   both ad-hoc dispatch and serialized `[INBOX_HANDOFF]` decisions/reports. Start
+>   with [T3_NATIVE_WORKFLOW.md](T3_NATIVE_WORKFLOW.md),
+>   [DECISION_REPORT_INBOX.md](DECISION_REPORT_INBOX.md) and
+>   [T3_ATTENTION.md](T3_ATTENTION.md) (migration prep:
+>   [T3_MIGRATION.md](T3_MIGRATION.md)). Run
+>   `node workflow.mjs t3 status --instance <t3-root>` and
+>   `node workflow.mjs t3 ledger --instance <t3-root> --file <operation.json>`.
+> - **Codex App runtime profile** (`instance.json`): Full compatibility with the
+>   Codex App native-queue workflow below (`init` / `bind` / `runtime` / `doctor`
+>   / `task` / `sources` / `discovery` / `schedule`). T3 native guards activate
+>   only when `t3-workflow.json` is present and never alter or switch an existing
+>   Codex instance.
+
 0.9.0 supports task difficulty assessment before conversation creation, with a centrally configured model/effort mapping. See [MODEL_SELECTION.md](MODEL_SELECTION.md). Existing conversations keep their selected models.
 
 0.8.1 adds scoped calendar preparation acceptance and automatic scheduling by discovery, plus a shared inbox gate that admits only real user decisions, requested answers and important completion.

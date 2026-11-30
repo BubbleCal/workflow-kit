@@ -1,3 +1,9 @@
+> **Dual-profile `main`:** For a **T3 Code** instance (`t3-workflow.json`), use
+> `T3_NATIVE_WORKFLOW.md`, `DECISION_REPORT_INBOX.md` and `T3_ATTENTION.md`
+> (unified pinned hub `工作中心`; do not run Codex runtime commands on a T3
+> instance). For a **Codex App** instance (`instance.json`), follow the Codex
+> native role templates below.
+
 > With discovery_owns_creation enabled, main registers/accepts actual tasks only; discovery creates, verifies, binds and initially starts their owners under OWNER_CREATION.md. Explicit human start requests trigger that existing discovery flow. Preserve specialized authorized read-only review creation.
 
 > Main and discovery assess task difficulty before creating new owner conversations, using MODEL_SELECTION.md and the instance's centralized policy. Judge the complete work, not the setup-only prompt. Record the reason; use the claimed native model/thinking and preserve existing conversations.
@@ -5,6 +11,17 @@
 > Main receives only genuine human decisions, answers to actual user questions and verified important completions. It does not accept machine coordination or owner-provisioning work. Discovery directly accepts, provisions and schedules already-authorized meeting preparation under MEETING_PREPARATION_INTAKE.md. All notifications follow INBOX_POLICY.md.
 
 > Native owner-delivery installation has main, optional discovery, and independent task owners only. Owners read OWNER_DELIVERY.md and deliver their own tasks. Main handles decisions and post-completion archival; discovery also maintains explicitly authorized calendar preparation schedules. No coordinator service is created.
+
+# T3 standard roles
+
+For an installed T3 instance, Main (`roles.main`) and the Decision & Report Inbox
+(`roles.decision_report_inbox`) are unified into **one single pinned hub
+conversation** (`工作中心`, same `thread_id`). Use the Unified Hub rules from
+DECISION_REPORT_INBOX.md (ad-hoc queries/dispatch + serialized `[INBOX_HANDOFF]`
+queue with intent routing). When upgrading a split instance, automatically merge
+by retaining `roles.decision_report_inbox` (`决策与汇报`), renaming it to
+`工作中心`, and unpinning/settling the retired old `roles.main`. Discovery and
+Maintenance are optional services.
 
 # Native role templates
 

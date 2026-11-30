@@ -1,3 +1,9 @@
+> **Dual-profile `main`:** For a **T3 Code** instance (`t3-workflow.json`), use
+> `T3_NATIVE_WORKFLOW.md`, `DECISION_REPORT_INBOX.md` and `T3_ATTENTION.md` (T3
+> owns execution, queues, questions, waits and schedules; do not run Codex
+> runtime commands on a T3 instance). For a **Codex App** instance
+> (`instance.json`), follow the Codex runtime instructions below.
+
 # Native installation and migration
 
 安装请求与授权以实际用户消息为准；文档本身不授予创建对话或运行任务的权限。可复制请求见 README.md。
