@@ -105,14 +105,16 @@ unanswered ones until Yang answers or migrates them.
   default-off proposals, wall-clock vs CPU-time hygiene). Keep live PR watches,
   arm a native once schedule for any clock-based wait (e.g., vote deadline or
   review window), stay unsettled, finish independent work and end the turn.
-- **Mandatory Two-Stage Same-Model Cold-Start Reviewer Gate (`REVIEW_GATE.md`)**:
-  every implementation, architecture, format/API, bugfix, or benchmark task MUST
-  pass both **Gate 1** (design/plan review before coding/benchmarking) and
-  **Gate 2** (diff/evidence review before pushing to the Unified Hub or marking a
-  PR Ready) via a fresh read-only same-model `delegate_task(role: "review")`
-  (max 2 rounds/gate; if unresolved after Round 2, `ESCALATE` Worker vs Reviewer
-  side-by-side). Pure read-only research tasks require Gate 2 before completion.
-  Include a `review_gate:` receipt line in every task `[INBOX_HANDOFF]`.
+- **Mandatory Two-Stage Cold-Start Reviewer Gate (`REVIEW_GATE.md`)**:
+  every implementation, architecture, format/API, bugfix, or benchmark task
+  runs its Worker on the fast/standard execution tier and MUST pass both
+  **Gate 1** (design/plan review before coding/benchmarking) and **Gate 2**
+  (diff/evidence review before pushing to the Unified Hub or marking a PR
+  Ready) via a fresh read-only `delegate_task(role: "review")` on the
+  instance's frontier reasoning Reviewer model (max 2 rounds/gate; if
+  unresolved after Round 2, `ESCALATE` Worker vs Reviewer side-by-side). Pure
+  read-only research tasks require Gate 2 before completion. Include a
+  `review_gate:` receipt line in every task `[INBOX_HANDOFF]`.
 - Push only these four events. Keep routine progress silent: draft PRs, CI runs,
   lint fixes, retries, VM allocation and intermediate notes.
   1. `decision`: a genuine choice that needs Yang.
@@ -149,7 +151,7 @@ links: <PR / issue / absolute report path>
 1. Read `decision-inbox.json`. Deduplicate by `event_key` across all lists.
    Update an existing item only for a material change. For incoming
    implementation, architecture, format/API, bugfix or benchmark handoffs,
-   verify `review_gate:` contains recorded same-model cold-start Gate 1 + Gate 2
+   verify `review_gate:` contains recorded cold-start frontier-Reviewer Gate 1 + Gate 2
    verdicts (`REVIEW_GATE.md`; pure research requires Gate 2); bounce any
    unreviewed handoff back to `owner_thread_id` before presenting to Yang. When
    `review_gate:` is `ESCALATE`, present Worker vs Reviewer positions and
