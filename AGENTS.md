@@ -28,10 +28,13 @@ before pushing to the Unified Hub or marking a PR Ready; fresh read-only
 Round 2). Work independently inside
 accepted scope. Every instance uses **one unified pinned hub** (`工作中心`)
 binding both `roles.main` and `roles.decision_report_inbox` to the **same
-thread ID** (DECISION_REPORT_INBOX.md): it handles Yang's ad-hoc queries/manual
-dispatch and the serialized `[INBOX_HANDOFF]` queue (numeric replies act on
-`active_item`; ad-hoc queries/dispatch run immediately without clearing
-`active_item`). Owners queue real decisions, review conclusions, hard blockers
+thread ID** (DECISION_REPORT_INBOX.md): run it on a strong human-communication
+model to handle ad-hoc queries/manual dispatch and the serialized
+`[INBOX_HANDOFF]` queue (**actively rewriting** dense technical owner handoffs
+into clear, intuitive prose while preserving exact numbers/risks — never
+mechanically forwarding raw worker text; numeric replies act on `active_item`;
+ad-hoc queries/dispatch run immediately without clearing `active_item`). Owners
+queue real decisions, review conclusions, hard blockers
 and substantive completions there via `t3_thread_send(mode: "queue")`, not native
 Ask cards; no side chat, duplicate permission question or routine digest. On
 upgrading an older split instance, automatically merge them by retaining

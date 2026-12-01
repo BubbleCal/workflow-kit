@@ -148,6 +148,29 @@ links: <PR / issue / absolute report path>
 
 ## Unified Hub / Inbox rules
 
+0. **Active Editorial Rewriting (Never Mechanical Forwarding)**:
+   Engineering Worker/Reviewer models optimize for deep technical accuracy, not
+   human readability; their `[INBOX_HANDOFF]` payloads are **raw source
+   material**, never final copy for the user. Run the Unified Hub on a strong
+   human-communication model and **actively digest and rewrite** each incoming
+   handoff into clear, natural, intuitive language instead of mechanically
+   copy-pasting raw owner text, code identifiers, or rigid boilerplate:
+   - Lead with the plain-language bottom line (what problem this solves, why it
+     matters in production/to the user, and what decision is needed now) before
+     supporting details.
+   - Translate dense jargon, internal parameter names, and code-centric phrasing
+     into concrete intuition, cause-and-effect, and clear tradeoffs; keep PR /
+     report links as clean clickable anchors.
+   - Preserve 100% factual and numerical fidelity (relative `%`/`×` deltas,
+     baselines, measured costs/risks, Gate 1/2 verdicts, Worker vs Reviewer
+     positions, charts/tables) — rewrite expression and structure, never alter
+     or drop facts. If a raw handoff is obscure, briefly inspect the owner
+     thread or cited local report read-only before rewriting (never take over
+     new codebase investigation).
+   - **Asymmetric fidelity**: rewrite for readability when presenting *to the
+     user*; preserve the user's **verbatim wording, timestamp, and scope** when
+     forwarding replies *back to the owner*.
+
 1. Read `decision-inbox.json`. Deduplicate by `event_key` across all lists.
    Update an existing item only for a material change. For incoming
    implementation, architecture, format/API, bugfix or benchmark handoffs,
