@@ -24,10 +24,15 @@ refreshing its timestamp; a new head cannot inherit its failures. Poll times,
 file paths and draft changes do not create new failure identities. Actual source
 job/status IDs, conclusions and completion times identify changed failures.
 
-For triage_ci, read exact failing logs and classify each as related code-fixable,
-unrelated code-fixable, infrastructure, already broken on main, flaky, legitimate
-external dependency wait, optional/nonblocking, or unknown. Match original task,
-head, owner and any queued/running/uncertain repair before further dispatch.
+For triage_ci, read exact failing logs and classify each check (via
+`node workflow.mjs t3 classify-ci --file <checks.json>` or the instance's
+verification CLI wrapper) into `retired_noise` (ignore retired instance-configured
+checks), `infra_retryable` (bounded rerun of failed jobs up to 2× per head SHA),
+`vote_or_external_gate` (immediately queue a `decision` handoff to the Unified
+Hub and arm a native once schedule for any clock deadline such as a 72h vote),
+`code_failure` (related, unrelated, or already broken on main — investigate and
+fix, never blindly rerun), or `pending`. Match original task, head, owner and
+any queued/running/uncertain repair before further dispatch.
 Reconcile changed review feedback together with the repair scope. Do not send a
 second message to a healthy active owner, replace it, blindly retry deterministic
 failures, weaken required checks, or request reviewer actions.
