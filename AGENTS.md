@@ -1,7 +1,7 @@
 # Workflow Kit: T3 branch
 
 For installed T3 instances, read T3_NATIVE_WORKFLOW.md, T3_ATTENTION.md,
-DECISION_REPORT_INBOX.md and the instance t3-workflow.json. T3 owns runs, queues, native questions/attention,
+DECISION_REPORT_INBOX.md, REVIEW_GATE.md and the instance t3-workflow.json. T3 owns runs, queues, native questions/attention,
 waits/watches and schedules. Never start a local runtime, polling/wake relay,
 Codex queue/launchd transport or another execution state machine for T3 work.
 
@@ -13,7 +13,13 @@ without treating a local recorded outcome/attention label as T3 state. Use the
 actual native controls. Preserve paused collectors and exact owner resumptions.
 
 Keep one original owner/thread per independent task and preserve its model,
-reasoning/options and actual native Full access. Work independently inside
+reasoning/options and actual native Full access. Every implementation,
+architecture, format/API, bugfix or benchmark task MUST pass the mandatory
+two-stage same-model cold-start Reviewer Gate (REVIEW_GATE.md: Gate 1 design/plan
+review before coding/benchmarking + Gate 2 diff/evidence review before pushing to
+the Unified Hub or marking a PR Ready; fresh read-only `delegate_task(role: "review")`
+each round, max 2 rounds/gate, `ESCALATE` Worker vs Reviewer side-by-side if
+unresolved after Round 2). Work independently inside
 accepted scope. Every instance uses **one unified pinned hub** (`工作中心`)
 binding both `roles.main` and `roles.decision_report_inbox` to the **same
 thread ID** (DECISION_REPORT_INBOX.md): it handles Yang's ad-hoc queries/manual
