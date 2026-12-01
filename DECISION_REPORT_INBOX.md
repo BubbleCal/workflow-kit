@@ -98,8 +98,13 @@ unanswered ones until Yang answers or migrates them.
   product, review or three-category authorization choices. Use
   `request_secret` only for a literal credential or PIN.
 - Send one deduplicated handoff to the Inbox with
-  `t3_thread_send(mode: "queue")`, never `steer` or `restart`. Keep live PR
-  watches, stay unsettled, finish independent work and end the turn.
+  `t3_thread_send(mode: "queue")`, never `steer` or `restart`. Before sending,
+  run `node workflow.mjs t3 preflight-handoff --file <handoff.txt>` (or the
+  instance's verification CLI wrapper) and resolve all blockers (`review_gate:`
+  receipts, numeric options, explicit risk/cost rationale for `opt-in` /
+  default-off proposals, wall-clock vs CPU-time hygiene). Keep live PR watches,
+  arm a native once schedule for any clock-based wait (e.g., vote deadline or
+  review window), stay unsettled, finish independent work and end the turn.
 - **Mandatory Two-Stage Same-Model Cold-Start Reviewer Gate (`REVIEW_GATE.md`)**:
   every implementation, architecture, format/API, bugfix, or benchmark task MUST
   pass both **Gate 1** (design/plan review before coding/benchmarking) and
@@ -115,9 +120,11 @@ unanswered ones until Yang answers or migrates them.
      verdict or a finished investigation. State what was done, the measured
      effect, the practical impact and the caveats.
      When an upstream PR only matters after downstream adoption (for example
-     release → fork sync → consumer upgrade), its merge is a milestone. Report
-     completion after the adoption, or list the propagation steps you still
-     own. Give the disposition of every still-open linked PR.
+     release → fork sync → consumer upgrade), its merge is a milestone. Register
+     it with the standing Release Train (`RELEASE_TRAIN.md`) if installed
+     instead of setting a per-owner polling timer, and report completion after
+     downstream adoption (or list the propagation steps you still own). Give the
+     disposition of every still-open linked PR.
   3. `review_ready`: a finished PR or document review with a recommendation for
      Yang's action.
   4. `hard_blocker`: an unrecoverable blocker. Try self-service authorized

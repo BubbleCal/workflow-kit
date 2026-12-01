@@ -180,14 +180,17 @@ approval. Preserve repository rules, designated approvals and complete semantic
 feedback assessment; retained approval requires applicable real evidence.
 Requesting review does not permit an unauthorized bot-trigger comment.
 
-A PR watch cannot wake at a clock-only delivery-window boundary. If the exact
-window is already open, refresh head/gates and act now. For a future genuinely
-time-only hold, the original owner creates or reuses one native once schedule
+A PR watch cannot wake at a clock-only boundary (review-window open, 72h
+community/format vote deadline, or long async remote job). If the exact window
+is already open, refresh head/gates and act now. For any future genuinely
+time-only hold, the original owner MUST create or reuse one native once schedule
 bound to itself at the actual timezone-qualified next eligible instant, with
 freshSession=false and stable task/head/due identity. Verify native binding,
 enabled state and due time; cancel an obsolete occurrence. On wake, recheck the
 condition and current scope. This is a finite time-bound continuation, never a
-recurring PR poller or Maintenance relay; use a PR watch for actual PR events.
+recurring PR poller or Maintenance relay; use a PR watch for actual PR events,
+and delegate multi-repo post-merge propagation to the standing Release Train
+(`RELEASE_TRAIN.md`) rather than arming per-owner release-polling timers.
 Before reporting native scheduling unavailable, discover the tools and attempt
 the documented tool once; tools can load late. If the API is unavailable, inspect
 the supported native Scheduled tasks UI when accessible. Reconcile an existing
