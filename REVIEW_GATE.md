@@ -4,14 +4,15 @@ Standard task-level quality & architecture gate for every installed workflow ins
 
 ## Core Design
 
-Every independent task keeps **one top-level Owner (Worker)** conversation — owning its workspace/worktree, PR watches, remote resources, and the sole reporting channel to the Unified Hub (`工作中心`) — paired with a **mandatory, independent, cold-start Reviewer** running on the **same model** as the Owner.
+Every independent task keeps **one top-level Owner (Worker)** conversation — owning its workspace/worktree, PR watches, remote resources, and the sole reporting channel to the Unified Hub (`工作中心`) — running on the instance's **fast/standard execution model tier** (e.g., `gpt-6.2-sol` / `high`), paired with a **mandatory, independent, cold-start Reviewer** running on the instance's **strongest frontier reasoning model tier** (e.g., `gpt-6.2-astra` / `xhigh`).
 
-- **Same model, fresh eyes**:
-  - **T3 Code instances**: launch each review and re-check as a **new read-only `delegate_task(role: "review")`** inheriting the Owner's model/provider/reasoning settings. Never reuse a prior reviewer thread (`t3_thread_send`), and never pass the Owner's defensive chat history.
-  - **Codex instances**: launch each review and re-check as a **new read-only cold-start subagent (`spawn_agent`)** on the same model, passing only the concise brief, artifacts/diff/evidence, and any prior round's blocking findings.
+- **Fast Worker, Frontier Reviewer, Fresh Eyes**:
+  - **T3 Code instances**: launch new task Workers on the configured fast/standard execution model (`t3-workflow.json -> model_policy.task_workers`), and launch each Gate 1 / Gate 2 review (and re-check) as a **new read-only `delegate_task(role: "review")`** explicitly targeting the instance's frontier reasoning model (`model_policy.gate_reviewers`). Never reuse a prior reviewer thread (`t3_thread_send`), and never pass the Owner's defensive chat history.
+  - **Codex instances**: launch each review and re-check as a **new read-only cold-start subagent (`spawn_agent`)** on the configured frontier reasoning model, passing only the concise brief, artifacts/diff/evidence, and any prior round's blocking findings.
+  - Preserve existing already-running task owners' models without interruption while still invoking the frontier Reviewer model for upcoming Gate 1 / Gate 2 reviews.
 - **Universal coverage**: **ALL** implementation, architecture, format/API, bugfix, and benchmark/experiment tasks MUST pass **both `Gate 1` and `Gate 2`** (no Gate-1 bypass for small fixes or exploratory spikes).
   - Pure read-only Q&A/status lookups in the Unified Hub and standing maintenance/cleanup/digest services are exempt.
-  - Pure read-only research/survey tasks (no code or benchmark execution) pass `Gate 2` before sending `completion` to the Unified Hub.
+  - Pure read-only research/survey tasks (no code or benchmark execution) pass `Gate 2` (frontier Reviewer) before sending `completion` to the Unified Hub.
 
 ---
 
