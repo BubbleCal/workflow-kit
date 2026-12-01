@@ -61,6 +61,41 @@ test('binding preserves one original owner across fresh readback paths and rejec
   for(const extra of [{projectId:'other'},{runtimeMode:'approval-required'}])assert.throws(()=>f.ledger.bind({task_id:task.task_id,thread_id:'owner',environment_id:'environment',native_proof:f.proof('owner',[],extra)}),/project proof|Full access/);
 });
 
+test('a direct human in a bound original owner can admit an independent followup through the public ledger',async t=>{
+  const f=fixture(t),parent=f.register();f.bind(parent.task_id);
+  const before=f.ledger.task(parent.task_id);
+  const input={op:'register',...f.request,canonical_key:'repo:independent-followup',source_task_id:parent.task_id,source_message_id:'followup',verbatim_text:'Create another task to investigate this direction',native_proof:f.human('followup','Create another task to investigate this direction','owner')};
+  const file=join(f.root,'followup-operation.json');writeFileSync(file,JSON.stringify(input));let result;
+  await t3Main(['ledger','--instance',f.root,'--file',file],{output:v=>result=v});
+  assert.equal(result.created,true);assert.equal(result.task.task_id,'T3-002');
+  assert.equal(result.task.data.source_task_id,parent.task_id);
+  assert.equal(result.task.data.source.thread_id,'owner');
+  assert.equal(result.task.data.source.message_id,'followup');assert.equal(result.task.owner,null);
+  assert.equal(f.ledger.register({...input,native_proof:f.human('followup',input.verbatim_text,'owner')}).created,false);
+  assert.deepEqual(f.ledger.task(parent.task_id),before);
+  assert.equal(runT3Ledger(f.root,{op:'get',task_id:result.task.task_id}).data.source_task_id,parent.task_id);
+  assert.deepEqual(f.ledger.pending().deliveries,[]);
+});
+
+test('followup admission requires the named original binding and complete direct human provenance',t=>{
+  const f=fixture(t),parent=f.register();
+  const input={...f.request,canonical_key:'repo:independent-followup',source_task_id:parent.task_id,source_message_id:'followup',verbatim_text:'Create another task',native_proof:f.human('followup','Create another task','owner')};
+  assert.throws(()=>f.ledger.register(input),/bound original owner/);
+  f.bind(parent.task_id);
+  assert.throws(()=>f.ledger.register({...input,source_task_id:'missing'}),/bound original owner/);
+  assert.throws(()=>f.ledger.register({...input,source_task_id:undefined}),/different workflow conversation/);
+  const invalid=[
+    f.human('followup',input.verbatim_text,'another-owner'),
+    f.human('followup',input.verbatim_text,'main'),
+    f.human('followup',input.verbatim_text,'owner',{createdBy:'agent',creationSource:'mcp'}),
+    f.human('followup',input.verbatim_text,'owner',{textTruncated:true}),
+    f.human('followup',input.verbatim_text,'owner',{visibility:'inherited',sourceThreadId:'main'}),
+    f.proof('owner',[{type:'user_message',messageId:'followup',text:input.verbatim_text,createdBy:'user',creationSource:'web',textTruncated:false}],{projectId:'other'})
+  ];
+  for(const native_proof of invalid)assert.throws(()=>f.ledger.register({...input,native_proof}),/Human source|Actual complete human/);
+  assert.equal(f.ledger.pending().tasks.length,1);
+});
+
 test('decision result is queued once without interrupting owner; unknown is reconciled by actual exact run',t=>{
   const f=fixture(t),task=f.register();f.bind(task.task_id);f.decision(task.task_id);
   const result=f.answer(),p=result.native.arguments;

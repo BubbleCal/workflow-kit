@@ -260,6 +260,10 @@ ordinary discussion; it must not become a prerequisite for a native Ask.
 and native owner evidence. They do not run the task. `report` indexes a verified
 completed native message, not product acceptance. `decision`/`answer` preserve
 exact local human provenance and revisions when a durable decision index helps.
+For a new independent followup requested directly by a human in an existing
+original owner, `register` accepts `source_task_id` naming that bound task and
+the unchanged complete human readback from its exact owner thread. It records
+that parent identity without changing its contract or admitting agent relays.
 `settle`/`observe` reconcile existing native delivery receipts; they do not set
 T3's shelf state. Preserve unresolved historic receipts rather than replaying.
 

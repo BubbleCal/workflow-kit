@@ -74,8 +74,10 @@ export class T3NativeLedger {
     need(this.config.processing!==false&&!this.config.task_admission?.paused,'Workflow paused; no new product admission');
     need(i.project_id===this.config.project_id,'Task must belong to this workflow project');
     need(i.canonical_key&&i.objective&&i.project_id&&i.workspace&&i.requirements?.length,'Task key, scope, workspace and acceptance required');
-    const source=human(i.native_proof,{threads:[this.roles.main],project_id:this.config.project_id,excluded:this.config.authority?.agent_authored_message_ids??[],message_id:i.source_message_id,text:i.verbatim_text});
-    const data={title:i.title??i.objective,objective:i.objective,requirements:i.requirements,constraints:i.constraints??[],project_id:i.project_id,workspace:i.workspace,source};
+    const parent=i.source_task_id?this.task(i.source_task_id):null;
+    if(i.source_task_id)need(parent?.owner&&parent.data.project_id===this.config.project_id&&!Object.values(this.roles).includes(parent.owner.thread_id),'Followup admission requires a bound original owner in this project');
+    const source=human(i.native_proof,{threads:[parent?parent.owner.thread_id:this.roles.main],project_id:this.config.project_id,excluded:this.config.authority?.agent_authored_message_ids??[],message_id:i.source_message_id,text:i.verbatim_text});
+    const data={title:i.title??i.objective,objective:i.objective,requirements:i.requirements,constraints:i.constraints??[],project_id:i.project_id,workspace:i.workspace,source,...(parent?{source_task_id:parent.task_id}:{})};
     const old=this.task(i.canonical_key);if(old){const comparable=v=>({...v,source:{...v.source,evidence_ref:null}});need(hash(comparable(old.data))===hash(comparable(data)),'Existing task contract is immutable; discuss a scoped amendment');return {created:false,task:old};}
     return this.insertTask(i.canonical_key,data);
   });}

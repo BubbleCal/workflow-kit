@@ -100,6 +100,14 @@ unanswered ones until Yang answers or migrates them.
 - Send one deduplicated handoff to the Inbox with
   `t3_thread_send(mode: "queue")`, never `steer` or `restart`. Keep live PR
   watches, stay unsettled, finish independent work and end the turn.
+- **Mandatory Two-Stage Same-Model Cold-Start Reviewer Gate (`REVIEW_GATE.md`)**:
+  every implementation, architecture, format/API, bugfix, or benchmark task MUST
+  pass both **Gate 1** (design/plan review before coding/benchmarking) and
+  **Gate 2** (diff/evidence review before pushing to the Unified Hub or marking a
+  PR Ready) via a fresh read-only same-model `delegate_task(role: "review")`
+  (max 2 rounds/gate; if unresolved after Round 2, `ESCALATE` Worker vs Reviewer
+  side-by-side). Pure read-only research tasks require Gate 2 before completion.
+  Include a `review_gate:` receipt line in every task `[INBOX_HANDOFF]`.
 - Push only these four events. Keep routine progress silent: draft PRs, CI runs,
   lint fixes, retries, VM allocation and intermediate notes.
   1. `decision`: a genuine choice that needs Yang.
@@ -124,6 +132,7 @@ owner_thread_id: <exact sender threadId>
 title: <short subject>
 background: <1-2 plain sentences>
 summary: <what is blocked or completed; measured results and impact>
+review_gate: <Gate1=APPROVE|ESCALATE(<ref>, r1/r2) | Gate2=APPROVE|ESCALATE(<ref>, r1/r2) — 1-line key risk cleared or disagreement>
 options: <decision/review_ready only: 1 (recommended) / 2 with tradeoffs>
 links: <PR / issue / absolute report path>
 ```
@@ -131,7 +140,13 @@ links: <PR / issue / absolute report path>
 ## Unified Hub / Inbox rules
 
 1. Read `decision-inbox.json`. Deduplicate by `event_key` across all lists.
-   Update an existing item only for a material change.
+   Update an existing item only for a material change. For incoming
+   implementation, architecture, format/API, bugfix or benchmark handoffs,
+   verify `review_gate:` contains recorded same-model cold-start Gate 1 + Gate 2
+   verdicts (`REVIEW_GATE.md`; pure research requires Gate 2); bounce any
+   unreviewed handoff back to `owner_thread_id` before presenting to Yang. When
+   `review_gate:` is `ESCALATE`, present Worker vs Reviewer positions and
+   evidence side-by-side with numeric options (`1` / `2`).
 2. Serialize incoming `[INBOX_HANDOFF]` items to avoid flooding Yang. Store
    `decision`, `review_ready` and `hard_blocker` in `open_decisions`, and
    `completion` in `pending_completions`. Strictly single-item confirmation (no
