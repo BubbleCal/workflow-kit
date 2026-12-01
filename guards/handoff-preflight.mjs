@@ -1,7 +1,9 @@
 const VALID_KINDS=new Set(['decision','completion','review_ready','hard_blocker']);
 const VALID_TASK_TYPES=new Set(['implementation','research','exempt']);
 const REQUIRED_FIELDS=['kind','event_key','task_id','owner_thread_id','title','background','summary','links'];
-const KNOWN_FIELDS=new Set([...REQUIRED_FIELDS,'review_gate','options','vm_disposition','clock_wake','schedule_ref']);
+const PROTOCOL_METADATA_FIELDS=['protocol','owner_settleable'];
+const KNOWN_FIELDS=new Set([...REQUIRED_FIELDS,...PROTOCOL_METADATA_FIELDS,'review_gate','options','vm_disposition','clock_wake','schedule_ref']);
+const VALID_OWNER_THREAD_ID=/^[A-Za-z0-9:._%-]+$/;
 
 export function parseHandoff(text){
   const lines=String(text??'').replace(/\r\n/g,'\n').split('\n');
@@ -41,6 +43,13 @@ export function preflightHandoff(text,{taskType='implementation'}={}){
     if(!fields[key]||!fields[key].trim()){
       blockers.push({code:`missing_${key}`,message:`Missing required field: ${key}`});
     }
+  }
+  const ownerThreadId=(fields.owner_thread_id??'').trim();
+  if(ownerThreadId&&!VALID_OWNER_THREAD_ID.test(ownerThreadId)){
+    blockers.push({
+      code:'invalid_owner_thread_id',
+      message:`owner_thread_id must be a single-line thread ID without whitespace or extra lines (got ${JSON.stringify(ownerThreadId)}).`
+    });
   }
   const kind=(fields.kind??'').trim();
   if(kind&&!VALID_KINDS.has(kind)){

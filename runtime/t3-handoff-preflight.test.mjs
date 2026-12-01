@@ -91,6 +91,83 @@ links: https://github.com/example/repo/pull/123
   assert.ok(codes.has('missing_vm_disposition'));
 });
 
+test('preflightHandoff parses protocol and owner_settleable regardless of placement while preserving multiline narrative fields',()=>{
+  const documentedOrder=`[INBOX_HANDOFF]
+protocol: /Users/example/instance/DECISION_REPORT_INBOX.md
+kind: completion
+event_key: T3-228:completion:pr316
+task_id: T3-228
+owner_thread_id: mcp:launch:d0c9707d45b5ab64c76122af08b4cda2791cce4e6967a388d023a767a608e389
+owner_settleable: true
+title: Fix handoff parser ordering
+background: Measured parser behavior on documented layout.
+note: second line of background stays intact
+summary: Wall-clock p50 dropped -22% (45ms -> 35ms).
+detail: multiline narrative line preserved
+review_gate: Gate1=APPROVE(rev-1, r1) | Gate2=APPROVE(rev-2, r1) — Checked
+links: https://github.com/example/repo/pull/316
+/Users/example/report.md
+`;
+  const resDoc=preflightHandoff(documentedOrder,{taskType:'implementation'});
+  assert.equal(resDoc.ok,true);
+  assert.deepEqual(resDoc.blockers,[]);
+  assert.equal(resDoc.parsed.protocol,'/Users/example/instance/DECISION_REPORT_INBOX.md');
+  assert.equal(resDoc.parsed.owner_thread_id,'mcp:launch:d0c9707d45b5ab64c76122af08b4cda2791cce4e6967a388d023a767a608e389');
+  assert.equal(resDoc.parsed.owner_settleable,'true');
+  assert.match(resDoc.parsed.background,/note: second line of background stays intact/);
+  assert.match(resDoc.parsed.summary,/detail: multiline narrative line preserved/);
+  assert.match(resDoc.parsed.links,/\/Users\/example\/report\.md/);
+
+  const headerAheadOfKind=`[INBOX_HANDOFF]
+owner_settleable: false
+protocol: /Users/example/instance/DECISION_REPORT_INBOX.md
+kind: decision
+event_key: repo-123-decision-v2
+task_id: repo#123
+owner_thread_id: thread:project:abc:def-123
+title: Choose index layout
+background: Measured two layouts.
+summary: Wall-clock p99 dropped -34% (42ms -> 27.7ms).
+review_gate: Gate1=APPROVE(rev-1, r1) | Gate2=APPROVE(rev-2, r1) — Checked
+options: 1 (recommended) Enable by default
+2 Keep opt-in due to unverified legacy-reader risk
+links: https://github.com/example/repo/pull/123
+`;
+  const resAhead=preflightHandoff(headerAheadOfKind,{taskType:'implementation'});
+  assert.equal(resAhead.ok,true);
+  assert.deepEqual(resAhead.blockers,[]);
+  assert.equal(resAhead.parsed.owner_settleable,'false');
+  assert.equal(resAhead.parsed.protocol,'/Users/example/instance/DECISION_REPORT_INBOX.md');
+  assert.equal(resAhead.parsed.owner_thread_id,'thread:project:abc:def-123');
+  assert.match(resAhead.parsed.options,/2 Keep opt-in/);
+});
+
+test('preflightHandoff rejects malformed or multiline owner_thread_id with an explicit blocker',()=>{
+  const multilineOwner=VALID_IMPLEMENTATION_HANDOFF.replace(
+    'owner_thread_id: mcp:launch:owner-1\n',
+    'owner_thread_id: mcp:launch:owner-1\nunknown_meta: true\n'
+  );
+  const resMulti=preflightHandoff(multilineOwner,{taskType:'implementation'});
+  assert.equal(resMulti.ok,false);
+  assert.ok(resMulti.blockers.some(b=>b.code==='invalid_owner_thread_id'));
+
+  const whitespaceOwner=VALID_IMPLEMENTATION_HANDOFF.replace(
+    'owner_thread_id: mcp:launch:owner-1\n',
+    'owner_thread_id: mcp:launch:owner-1 extra-text\n'
+  );
+  const resSpace=preflightHandoff(whitespaceOwner,{taskType:'implementation'});
+  assert.equal(resSpace.ok,false);
+  assert.ok(resSpace.blockers.some(b=>b.code==='invalid_owner_thread_id'));
+
+  const placeholderOwner=VALID_IMPLEMENTATION_HANDOFF.replace(
+    'owner_thread_id: mcp:launch:owner-1\n',
+    'owner_thread_id: <exact sender threadId>\n'
+  );
+  const resPlaceholder=preflightHandoff(placeholderOwner,{taskType:'implementation'});
+  assert.equal(resPlaceholder.ok,false);
+  assert.ok(resPlaceholder.blockers.some(b=>b.code==='invalid_owner_thread_id'));
+});
+
 test('t3 CLI preflight-handoff exits 0 on valid payload and 2 on blocked payload',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'workflow-t3-preflight-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
