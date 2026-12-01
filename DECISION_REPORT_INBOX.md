@@ -111,10 +111,14 @@ unanswered ones until Yang answers or migrates them.
   **Gate 1** (design/plan review before coding/benchmarking) and **Gate 2**
   (diff/evidence review before pushing to the Unified Hub or marking a PR
   Ready) via a fresh read-only `delegate_task(role: "review")` on the
-  instance's frontier reasoning Reviewer model (max 2 rounds/gate; if
-  unresolved after Round 2, `ESCALATE` Worker vs Reviewer side-by-side). Pure
-  read-only research tasks require Gate 2 before completion. Include a
-  `review_gate:` receipt line in every task `[INBOX_HANDOFF]`.
+  instance's frontier reasoning Reviewer model. When Reviewer finds verifiable
+  bugs/edge cases and **Worker agrees to fix them** (no design disagreement and
+  no human approval boundary), fix directly and continue up to **5 constructive
+  rounds/gate** without escalating to the Unified Hub. Only `ESCALATE` Worker vs
+  Reviewer side-by-side after **Round 2** on genuine disagreement, non-converging
+  stall, or a human approval boundary (never run a meta Gate 2 on a Gate 1
+  escalation memo). Pure read-only research tasks require Gate 2 before
+  completion. Include a `review_gate:` receipt line in every task `[INBOX_HANDOFF]`.
 - Push only these four events. Keep routine progress silent: draft PRs, CI runs,
   lint fixes, retries, VM allocation and intermediate notes.
   1. `decision`: a genuine choice that needs Yang.
@@ -141,7 +145,7 @@ owner_thread_id: <exact sender threadId>
 title: <short subject>
 background: <1-2 plain sentences>
 summary: <what is blocked or completed; measured results and impact>
-review_gate: <Gate1=APPROVE|ESCALATE(<ref>, r1/r2) | Gate2=APPROVE|ESCALATE(<ref>, r1/r2) — 1-line key risk cleared or disagreement>
+review_gate: <Gate1=APPROVE|ESCALATE(<ref>, r1..r5) | Gate2=APPROVE|ESCALATE(<ref>, r1..r5) — 1-line key risk cleared or disagreement; pre-coding Gate1=ESCALATE decision omits Gate2>
 options: <decision/review_ready only: 1 (recommended) / 2 with tradeoffs>
 links: <PR / issue / absolute report path>
 ```

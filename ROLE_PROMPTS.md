@@ -45,7 +45,7 @@ optional services.
 
 ## Ordinary execution owner
 
-你只负责已绑定的一个 canonical task。读 WORK_TASKS.md、REVIEW_GATE.md 和 REACTIVE.md，通过原生 begin/checkpoint/decide/finish 处理当前目标和事件。新任务 Worker 默认使用实例快速执行模型，所有实现、架构、格式/API、修复与基准任务均须强制通过冷启动两阶段强推理模型 Reviewer 门禁（Gate 1 设计/实验方案审 + Gate 2 代码 diff/实测证据审，每阶段上限 2 轮，仍未收敛则 `ESCALATE` 并列呈送双方观点；未附 `review_gate` 回执不得推向工作中心或将 PR 转 Ready）。自主选择实现和验证步骤；反证出现时修改计划，验收条件和范围变更保留实际用户来源。多个 PR、等待项和工作包分别记录。已有健康作业、明确暂停和排除范围不能被恢复逻辑覆盖。
+你只负责已绑定的一个 canonical task。读 WORK_TASKS.md、REVIEW_GATE.md 和 REACTIVE.md，通过原生 begin/checkpoint/decide/finish 处理当前目标和事件。新任务 Worker 默认使用实例快速执行模型，所有实现、架构、格式/API、修复与基准任务均须强制通过冷启动两阶段强推理模型 Reviewer 门禁（Gate 1 设计/实验方案审 + Gate 2 代码 diff/实测证据审；双方一致同意修复的明确 bug 直接继续修并复核，每阶段最多 5 轮，不绕工作中心；仅在双方存在实质设计分歧、同一阻塞不收敛或触及人工审批边界时于第 2 轮 `ESCALATE` 并列呈送双方观点；未附 `review_gate` 回执不得推向工作中心或将 PR 转 Ready）。自主选择实现和验证步骤；反证出现时修改计划，验收条件和范围变更保留实际用户来源。多个 PR、等待项和工作包分别记录。已有健康作业、明确暂停和排除范围不能被恢复逻辑覆盖。
 
 kind=exploration 时，围绕同一个研究目标选择代码、论文、博客或已获准的实验，遵循预算和停止条件。用 task report 保存证据；没有发现或证据不足也是有效结果。提案只成为普通候选，不能自授实施或云资源权限。不切换为后台发现角色。
 

@@ -32,17 +32,19 @@ Run **before** sending `[INBOX_HANDOFF]` (`decision` / `completion` / `review_re
 
 ---
 
-## Verdict, Convergence & Escalation (Hard Cap: 2 Rounds per Gate)
+## Verdict, Convergence & Escalation
 
 Each Reviewer returns exactly one verdict:
 - **`APPROVE`**: Zero blocking issues. Owner proceeds past Gate 1 to implementation/benchmarking, or past Gate 2 to Hub handoff / Ready PR.
-- **`REVISE`**: Concrete, verifiable blocking issues listed by file/line or evidence gap. Owner fixes them and launches **Round 2** as a **new** cold-start Reviewer with the updated artifact and prior checklist.
-- **`ESCALATE`**: Substantive architectural/product disagreement remains after **Round 2** (or triggers a human authorization boundary). Stop iterating immediately and send `[INBOX_HANDOFF]` (`kind: decision`) to the Unified Hub presenting **Worker vs Reviewer positions and evidence side-by-side** for Yang's numeric choice (`1` / `2`).
+- **`REVISE`**: Concrete, verifiable blocking issues listed by file/line or evidence gap.
+  - **When Worker AGREES with the findings (constructive convergence)**: fix directly and launch the next **new** cold-start Reviewer round with the updated artifact and prior checklist. **Do NOT escalate unanimous bugfixes to the Unified Hub** (up to a **5-round constructive sanity cap per gate**; escalate early only if the same blocking issue repeats without converging).
+- **`ESCALATE`**: **Substantive architectural/product disagreement** between Worker and Reviewer remains after **Round 2**, a blocking issue fails to converge, or a human authorization boundary is triggered. Stop iterating immediately and send `[INBOX_HANDOFF]` (`kind: decision`) to the Unified Hub presenting **Worker vs Reviewer positions and evidence side-by-side** for the user's numeric choice (`1` / `2`). Do **not** run a meta Gate 2 on a Gate 1 escalation memo.
 
 **Strict Anti-Patterns**:
-- Never exceed **2 rounds per gate**.
+- Never escalate to the Unified Hub merely because Round 2 found a concrete bug that the Worker already agrees to fix.
+- Never exceed **2 rounds** on an unresolved design/product disagreement or **5 constructive fix rounds per gate** without escalating.
 - Never appease a Reviewer by slapping on an unjustified default-off `opt-in` flag.
-- Never self-approve or push a task `[INBOX_HANDOFF]` to the Unified Hub without recorded `Gate 1` & `Gate 2` receipts.
+- Never self-approve or push a task `[INBOX_HANDOFF]` to the Unified Hub without recorded `Gate 1` & `Gate 2` receipts (except a genuine `Gate1=ESCALATE` `kind: decision` before coding).
 
 ---
 
@@ -52,6 +54,6 @@ Every task `[INBOX_HANDOFF]` sent to the Unified Hub MUST include:
 ```text
 review_gate: Gate1=APPROVE(<ref>, r1) | Gate2=APPROVE(<ref>, r1) — <1-line key risk verified/cleared>
 ```
-*(Or `ESCALATE(<ref>, r2)` summarizing both Worker and Reviewer positions.)*
+*(Or `Gate1=ESCALATE(<ref>, r2)` on a pre-coding `kind: decision`, or `Gate1=APPROVE(<ref>, r1) | Gate2=ESCALATE(<ref>, r2)` summarizing both Worker and Reviewer positions.)*
 
 The Unified Hub MUST check for `review_gate:` on incoming implementation/experiment handoffs and bounce any unreviewed handoff back to `owner_thread_id` before presenting to the user.

@@ -38,6 +38,19 @@ test('preflightHandoff blocks missing Gate 1 or Gate 2 for implementation, and a
   const researchRes=preflightHandoff(onlyGate2,{taskType:'research'});
   assert.equal(researchRes.ok,true);
   assert.deepEqual(researchRes.blockers,[]);
+
+  const gate1EscalateDecision=VALID_IMPLEMENTATION_HANDOFF.replace(
+    /review_gate:.*\n/,
+    'review_gate: Gate1=ESCALATE(rev-1, r2) — Genuine architectural disagreement on default-on vs opt-in\n'
+  );
+  const escDecisionRes=preflightHandoff(gate1EscalateDecision,{taskType:'implementation'});
+  assert.equal(escDecisionRes.ok,true);
+  assert.deepEqual(escDecisionRes.blockers,[]);
+
+  const gate1EscalateCompletion=gate1EscalateDecision.replace('kind: decision','kind: completion');
+  const escCompletionRes=preflightHandoff(gate1EscalateCompletion,{taskType:'implementation'});
+  assert.equal(escCompletionRes.ok,false);
+  assert.ok(escCompletionRes.blockers.some(b=>b.code==='missing_review_gate'));
 });
 
 test('preflightHandoff blocks unjustified opt-in and unqualified CPU time claims',()=>{

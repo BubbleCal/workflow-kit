@@ -23,9 +23,11 @@ implementation, architecture, format/API, bugfix or benchmark task MUST pass
 the mandatory two-stage cold-start Reviewer Gate (REVIEW_GATE.md: Gate 1
 design/plan review before coding/benchmarking + Gate 2 diff/evidence review
 before pushing to the Unified Hub or marking a PR Ready; fresh read-only
-`delegate_task(role: "review")` on the frontier Reviewer model each round, max
-2 rounds/gate, `ESCALATE` Worker vs Reviewer side-by-side if unresolved after
-Round 2). Work independently inside
+`delegate_task(role: "review")` on the frontier Reviewer model each round; when
+Worker agrees with Reviewer's verifiable bug/edge-case fixes, fix directly and
+continue up to 5 constructive rounds/gate without escalating to the Unified Hub;
+`ESCALATE` Worker vs Reviewer side-by-side after Round 2 only on genuine
+disagreement, non-converging stall, or a human approval boundary). Work independently inside
 accepted scope. Every instance uses **one unified pinned hub** (`工作中心`)
 binding both `roles.main` and `roles.decision_report_inbox` to the **same
 thread ID** (DECISION_REPORT_INBOX.md): run it on a strong human-communication
