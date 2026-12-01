@@ -1,6 +1,7 @@
+import {domainProfile, decisionGates, roleBindings} from './domain-profile.mjs';
 import {originalSourceIndex} from './policy-store.mjs';
 import {DatabaseSync} from 'node:sqlite';
-import {readFileSync} from 'node:fs';
+import {readFileSync,statSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {inspectT3Execution} from './native-evidence.mjs';
@@ -46,7 +47,9 @@ export class T3NativeLedger {
     this.root=resolve(root);this.config=JSON.parse(readFileSync(join(this.root,'t3-workflow.json'),'utf8'));
     need(['t3code','t3-native'].includes(this.config.backend)&&this.config.project_id&&this.config.roles?.main,'Verified T3-native instance configuration required');
     this.nativeControl=this.config.control_plane?.execution==='t3_native';
-    this.roles=Object.fromEntries(Object.entries(this.config.roles).map(([k,v])=>[k,typeof v==='string'?v:v.thread_id]));
+    this.roles=roleBindings(this.config);
+    this.domainProfile=domainProfile(this.config);
+    this.decisionGates=decisionGates(this.config);
     this.db=new DatabaseSync(join(this.root,'t3-workflow.sqlite'));
     this.db.exec(`CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,canonical_key TEXT UNIQUE NOT NULL,data TEXT NOT NULL,owner TEXT,state TEXT NOT NULL,version INTEGER NOT NULL,created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS decisions(case_id TEXT PRIMARY KEY,task_id TEXT NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL,answer TEXT,attention TEXT NOT NULL,snoozed_until TEXT);
@@ -143,6 +146,22 @@ export class T3NativeLedger {
     this.db.prepare('UPDATE tasks SET state=? WHERE task_id=?').run(i.outcome==='complete'?'reported_complete':i.outcome,task.task_id);
     return {recorded:true,task:this.task(task.task_id),business_acceptance:false};
   });}
+  decisionReview(i){
+    const gates=this.decisionGates.filter(gate=>gate.scopes.includes(i.scope));
+    const review={};
+    if(gates.some(gate=>gate.require_review_evidence_ref)){
+      need(typeof i.review_evidence_ref==='string'&&i.review_evidence_ref.trim(),'Decision gate requires review_evidence_ref');
+      const path=resolve(this.root,i.review_evidence_ref);
+      const file=statSync(path,{throwIfNoEntry:false});
+      need(file?.isFile()&&file.size>0,'Decision gate requires review_evidence_ref to name an existing nonempty file');
+      review.review_evidence_ref=path;
+    }
+    if(gates.some(gate=>gate.require_review_verdict)){
+      need(typeof i.review_verdict==='string'&&i.review_verdict.trim(),'Decision gate requires a nonempty review_verdict');
+      review.review_verdict=i.review_verdict;
+    }
+    return review;
+  }
   decision(i){return this.atomic(()=>{
     const task=this.task(i.task_id);need(task&&i.case_id&&i.question&&i.recommendation&&i.options?.length&&i.evidence_refs?.length,'A concrete task decision with options and evidence is required');
     need(new Set(i.options.map(o=>o.id)).size===i.options.length&&i.options.every(o=>typeof o.id==='string'&&o.id),'Decision option identities must be unique');
@@ -156,7 +175,7 @@ export class T3NativeLedger {
       need(task.owner,'A bound original owner is required before requesting a decision');
       need(discussion===task.owner.thread_id,'Discuss the decision in the original owner thread');
     }
-    const data={question:i.question,recommendation:i.recommendation,options:i.options,evidence_refs:i.evidence_refs,blocked_steps:i.blocked_steps??[],independent_steps:i.independent_steps??[],task_version:task.version,scope:i.scope??null,discussion_thread_id:discussion};
+    const data={question:i.question,recommendation:i.recommendation,options:i.options,evidence_refs:i.evidence_refs,blocked_steps:i.blocked_steps??[],independent_steps:i.independent_steps??[],task_version:task.version,scope:i.scope??null,discussion_thread_id:discussion,...this.decisionReview(i)};
     const old=this.db.prepare('SELECT * FROM decisions WHERE case_id=?').get(i.case_id);
     if(old){need(old.task_id===task.task_id,'Decision identity cannot move to another task');if(hash(JSON.parse(old.data))===hash(data))return this.db.prepare('SELECT * FROM decisions WHERE case_id=?').get(i.case_id);}
     if(old)this.db.prepare('INSERT OR IGNORE INTO decision_history VALUES (?,?,?)').run(old.case_id,old.revision,encode(old));

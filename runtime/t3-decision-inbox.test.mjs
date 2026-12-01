@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,rmSync,readFileSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {T3NativeLedger} from './t3-native-ledger.mjs';
+import {T3NativeLedger,runT3Ledger} from './t3-native-ledger.mjs';
 import {t3Main,STANDARD_ROLES} from '../t3/cli.mjs';
 
-function fixture(t,{roles={},attention={},control_plane}={}){
+function fixture(t,{roles={},attention={},control_plane,...extra}={}){
   const root=mkdtempSync(join(tmpdir(),'workflow-t3-inbox-'));
-  const config={backend:'t3-native',project_id:'project',environment_id:'environment',
+  const config={...extra,backend:'t3-native',project_id:'project',environment_id:'environment',
     roles:{main:{thread_id:'hub',pinned:true},decision_report_inbox:{thread_id:'hub',pinned:true},maintenance:{thread_id:'maintenance'},...roles},
     authority:{agent_authored_message_ids:['install-relay']},attention,...(control_plane?{control_plane}:{})};
   writeFileSync(join(root,'t3-workflow.json'),JSON.stringify(config));
@@ -102,6 +102,9 @@ test('t3 status accepts unified hub, flags legacy split for auto-merge retaining
   const f=fixture(t);let out;
   await t3Main(['status','--instance',f.root],{output:v=>{out=v;}});
   assert.deepEqual(out.missing_standard_roles,[]);
+  assert.equal(out.domain_profile,'code');
+  assert.deepEqual(out.decision_gates,[]);
+  assert.equal(out.model_routing,null);
   assert.equal(out.role_topology,'unified_hub');
   assert.equal(out.upgrade_action,null);
   assert.equal(out.decision_location,'decision_report_inbox');
@@ -127,4 +130,83 @@ test('t3 status accepts unified hub, flags legacy split for auto-merge retaining
     assert.deepEqual(out.missing_standard_roles,['decision_report_inbox']);
     assert.equal(process.exitCode,2);
   }finally{process.exitCode=before;}
+});
+
+test('general decisions require scope-specific review evidence and preserve accepted revisions', t => {
+  const f = fixture(t, {domain_profile: 'general', roles: {critic: 'critic-service'},
+    domain_guards: {decision_gates: [
+      {scopes: ['trade'], require_review_evidence_ref: true},
+      {scopes: ['trade', 'audit'], require_review_verdict: true}
+    ]}});
+  const ledger = f.open(), task = f.setup(ledger);
+  const decide = fields => f.decide(ledger, task, {scope: 'trade', ...fields});
+  const ref = join(f.root, 'review.md');
+  for (const invalid of [undefined, 'missing', f.root]) {
+    assert.throws(() => decide({review_evidence_ref: invalid}), /review_evidence_ref/);
+  }
+  writeFileSync(ref, '');
+  assert.throws(() => decide({review_evidence_ref: ref}), /nonempty file/);
+  writeFileSync(ref, 'Reviewer found a concentration risk.');
+  for (const invalid of [undefined, '   ', 3]) {
+    assert.throws(() => decide({review_evidence_ref: ref, review_verdict: invalid}), /review_verdict/);
+  }
+  assert.deepEqual(ledger.pending().decisions, []);
+  const fields = {review_evidence_ref: 'review.md', review_verdict: 'reduce size'};
+  const row = decide(fields);
+  assert.equal(JSON.parse(row.data).review_evidence_ref, ref);
+  assert.equal(JSON.parse(row.data).review_verdict, 'reduce size');
+  assert.equal(decide(fields).revision, 1);
+  assert.throws(() => decide({...fields, review_verdict: ''}), /review_verdict/);
+  assert.equal(decide({...fields, review_verdict: 'defer'}).revision, 2);
+  assert.equal(decide({scope: 'research', case_id: 'unmatched'}).revision, 1);
+  assert.equal(decide({scope: 'audit', case_id: 'verdict-only', review_verdict: 'ok'}).revision, 1);
+
+  assert.throws(() => runT3Ledger(f.root, {op: 'bind_owner', task_id: task.task_id,
+    thread_id: 'critic-service', environment_id: 'environment', native_proof: f.proof('critic-service')}), /service role/);
+});
+
+test('general profile rejects every PR authorization operation before creating PR tables', t => {
+  const f = fixture(t, {domain_profile: 'general'});
+  for (const op of ['approval_policy_record','pr_binding_record','pr_authorization_record','pr_authorization_get',
+    'pr_action_check','pr_action_claim','pr_action_settle','pr_action_reconcile']) {
+    assert.throws(() => runT3Ledger(f.root, {op}), /PR authorization operations are disabled.*"general"/);
+  }
+  assert.deepEqual(f.open().db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'native_pr_%'").all(), []);
+});
+
+test('init-general publishes an empty instance and refuses to overwrite existing state', async t => {
+  const f = fixture(t, {roles: {critic: 'critic-service'}, model_routing: {simple: {model: 'example'}}});
+  const root = join(f.root, 'new'), spec = join(f.root, 'spec.json');
+  const args = ['init-general', '--instance', root, '--file', spec];
+  let result;
+  const output = value => { result = value; };
+  const writeSpec = fields => writeFileSync(spec, JSON.stringify({...f.config, ...fields}));
+  writeSpec({roles: {main: 'hub', decision_report_inbox: 'other'}});
+  await assert.rejects(t3Main(args, {output}), /unified/);
+  writeSpec({domain_guards: {decision_gates: [{scopes: 'trade'}]}});
+  await assert.rejects(t3Main(args, {output}), /scope names/);
+  assert.deepEqual(readdirSync(root), []);
+  const inbox = join(root, 'decision-inbox.json');
+  writeFileSync(inbox, 'existing queue');
+  writeSpec({});
+  await assert.rejects(t3Main(args, {output}), /existing decision-inbox/);
+  assert.equal(readFileSync(inbox, 'utf8'), 'existing queue');
+  rmSync(inbox);
+  await t3Main(args, {output});
+  assert.deepEqual(JSON.parse(readFileSync(inbox)), {schema_version: 2, updated_at: null, active_item: null,
+    open_decisions: [], pending_completions: [], recent_forwarded: [], recent_settled: []});
+  assert.deepEqual(runT3Ledger(root, {op: 'pending'}).tasks, []);
+  await t3Main(['status', '--instance', root], {output});
+  assert.equal(result.domain_profile, 'general');
+  assert.equal(result.role_topology, 'unified_hub');
+  assert.deepEqual(result.service_roles, ['maintenance', 'critic']);
+  assert.deepEqual(result.model_routing, f.config.model_routing);
+  const snapshot = () => readdirSync(root).sort().map(file => readFileSync(join(root, file)));
+  const before = snapshot();
+  await assert.rejects(t3Main(args, {output}), /existing t3-workflow.json/);
+  assert.deepEqual(snapshot(), before);
+
+  writeFileSync(join(root, 't3-workflow.json'), JSON.stringify({...f.config, domain_profile: 'typo'}));
+  await assert.rejects(t3Main(['status', '--instance', root], {output}), /domain_profile must be/);
+  assert.throws(() => runT3Ledger(root, {op: 'pending'}), /domain_profile must be/);
 });

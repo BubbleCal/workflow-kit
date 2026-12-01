@@ -7,6 +7,8 @@ Read the installed `t3-workflow.json` first: source/admission/service pauses and
 scoped migration resumptions take precedence over standing role instructions.
 A workflow refactor is not permission to resume collectors or product work.
 
+See [General domain profile](GENERAL_DOMAIN_PROFILE.md) for non-code instances, service roles and decision review gates.
+
 ## Standard roles
 
 Every installed instance uses **one unified pinned hub conversation** (`工作中心`)

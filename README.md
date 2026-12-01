@@ -1,6 +1,7 @@
 > **T3-native branch:** `t3/` provides a small contract/authority/receipt index;
 > `guards/` provides shared business checks. T3 owns all execution, waiting and
-> attention. Installed native instances need no legacy runtime directory/service.
+> attention. For non-code instances see [General domain profile](GENERAL_DOMAIN_PROFILE.md).
+> Installed native instances need no legacy runtime directory/service.
 > Start with [T3_NATIVE_WORKFLOW.md](T3_NATIVE_WORKFLOW.md). Legacy instructions
 > below do not apply to a T3-native instance.
 

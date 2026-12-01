@@ -1,3 +1,4 @@
+import {domainProfile, decisionGates, roleBindings} from './domain-profile.mjs';
 import {readFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 
@@ -6,6 +7,12 @@ export const STANDARD_ROLES=['main','decision_report_inbox'];
 export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify(v,null,2)+'\n')}={}){
   const command=args[0],option=name=>{const i=args.indexOf('--'+name);return i<0?undefined:args[i+1];};
   const multiOption=name=>{const out=[];for(let i=0;i<args.length;i++)if(args[i]==='--'+name&&args[i+1]!==undefined)out.push(args[i+1]);return out;};
+  if(command==='init-general'){
+    const instance=option('instance'),file=option('file');
+    if(!instance||!file)throw Error('Use t3 init-general --instance <root> --file <spec.json>');
+    const {initGeneral}=await import('./init-general.mjs');
+    output(initGeneral(resolve(instance),JSON.parse(readFileSync(resolve(file),'utf8'))));return;
+  }
   if(command==='ledger'){
     const instance=option('instance'),file=option('file');
     if(!instance||!file)throw Error('Use t3 ledger --instance <T3-native root> --file <operation.json>');
@@ -38,7 +45,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
   if(command==='status'){
     const instance=option('instance');if(!instance)throw Error('Use t3 status --instance <T3-native root>');
     const c=JSON.parse(readFileSync(join(resolve(instance),'t3-workflow.json'),'utf8'));
-    const roles=Object.fromEntries(Object.entries(c.roles??{}).map(([k,v])=>[k,typeof v==='string'?v:v?.thread_id??null]));
+    const roles=roleBindings(c);
     const missing=STANDARD_ROLES.filter(r=>!roles[r]);
     let role_topology='incomplete',upgrade_action=null;
     if(roles.main&&roles.decision_report_inbox){
@@ -62,7 +69,8 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
       }
     }
     if(missing.length)process.exitCode=2;
-    output({project_id:c.project_id,standard_roles:STANDARD_ROLES,role_topology,missing_standard_roles:missing,upgrade_action,roles,
+    output({project_id:c.project_id,domain_profile:domainProfile(c),standard_roles:STANDARD_ROLES,
+      service_roles:Object.keys(roles).filter(role=>!STANDARD_ROLES.includes(role)),decision_gates:decisionGates(c),model_routing:c.model_routing??null,role_topology,missing_standard_roles:missing,upgrade_action,roles,
       decision_location:c.attention?.decision_location??(roles.decision_report_inbox?'decision_report_inbox':null),control_plane:c.control_plane??null,policy_store:c.policy_store??null,
       admission_paused:c.processing===false||c.task_admission?.paused===true,
       resumed_owner_ids:c.migration?.resumption?.target_thread_ids??[],
@@ -78,6 +86,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
   if(['prepare','probe'].includes(command))throw Error('Legacy preparation/transport probes are not part of the native execution profile; use T3 native tools');
 
   output({commands:[
+    't3 init-general --instance <root> --file <spec.json>',
     't3 ledger --instance <root> --file <operation.json>',
     't3 status --instance <root>',
     't3 preflight-handoff --file <handoff.txt> [--task-type implementation|research|exempt]',

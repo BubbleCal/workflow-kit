@@ -229,6 +229,7 @@ function evaluate(l,i,now){
     product_action_performed:false};
 }
 export function nativePrOperation(l,i,{now=Date.now()}={}){
+  need(l.domainProfile!=='general','PR authorization operations are disabled under domain_profile "general"');
   l.db.exec(`CREATE TABLE IF NOT EXISTS native_pr_authorizations(task_id TEXT,pr_url TEXT,head TEXT,data TEXT,PRIMARY KEY(task_id,pr_url,head));
     CREATE TABLE IF NOT EXISTS native_pr_category_authorizations(task_id TEXT,pr_url TEXT,head TEXT,message_id TEXT,data TEXT,PRIMARY KEY(task_id,pr_url,head,message_id));
     CREATE TABLE IF NOT EXISTS native_pr_bindings(task_id TEXT,pr_url TEXT,head TEXT,data TEXT,PRIMARY KEY(task_id,pr_url,head));
