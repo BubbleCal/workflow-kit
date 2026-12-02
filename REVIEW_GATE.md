@@ -10,8 +10,11 @@ Every independent task keeps **one top-level Owner (Worker)** conversation — o
   - **T3 Code instances**: launch new task Workers on the configured fast/standard execution model (`t3-workflow.json -> model_policy.task_workers`), and launch each Gate 1 / Gate 2 review (and re-check) as a **new read-only `delegate_task(role: "review")`** explicitly targeting the instance's frontier reasoning model (`model_policy.gate_reviewers`). Never reuse a prior reviewer thread (`t3_thread_send`), and never pass the Owner's defensive chat history.
   - **Codex instances**: launch each review and re-check as a **new read-only cold-start subagent (`spawn_agent`)** on the configured frontier reasoning model, passing only the concise brief, artifacts/diff/evidence, and any prior round's blocking findings.
   - Preserve existing already-running task owners' models without interruption while still invoking the frontier Reviewer model for upcoming Gate 1 / Gate 2 reviews.
-- **Universal coverage**: **ALL** implementation, architecture, format/API, bugfix, and benchmark/experiment tasks MUST pass **both `Gate 1` and `Gate 2`** (no Gate-1 bypass for small fixes or exploratory spikes).
-  - Pure read-only Q&A/status lookups in the Unified Hub and standing maintenance/cleanup/digest services are exempt.
+- **Risk-Tiered Coverage & Anti-Micro-Task Fragmentation**:
+  - **Tier 1 · High-Risk / Irreversible Boundaries (Mandatory `Gate 1` + `Gate 2` on frontier `astra xhigh`)**: ALL changes touching any of the **4 irreversible boundaries**—(1) live execution, order signing/submission, cash/wallet/collateral ledger, risk budgets, or `KILL_LIVE`/live-control; (2) database schema/migrations, retention/pruning, backup/archive publication, or release/deploy infrastructure; (3) alerting, monitoring, and fault visibility (`ops.py`, `verify/`, `alert_triage/`, gameday monitor); (4) leak-free data collection, replay fidelity, forward Paper protocol integrity, or strategy/model promotion & benchmarks—as well as any non-trivial feature, architecture, or format/API change MUST pass **both `Gate 1` and `Gate 2`**.
+  - **Tier 2 · Low-Risk Fast Lane (Batched + Single-Round Lightweight `Gate 2` Only)**: ONLY **pure documentation/comment updates** and **small test/bugfix patches that strictly do NOT weaken any safety, security, accounting, or data assertion** may skip `Gate 1`, batch with related work, and pass a **single-round lightweight cold-start `Gate 2`** review (record `Gate1=EXEMPT(tier2_low_risk) | Gate2=APPROVE(<ref>, r1)`).
+  - **Anti-Micro-Task Fragmentation**: Do **NOT** split a 1-line unit-test fix or tightly coupled micro-experiment into a standalone T3 task, worktree, PR, and full review cycle; batch related small non-live fixes/experiments into one scoped task/PR.
+  - Pure read-only Q&A/status lookups in the Unified Hub and standing maintenance/cleanup/digest services are exempt (`--task-type exempt`).
   - Pure read-only research/survey tasks (no code or benchmark execution) pass `Gate 2` (frontier Reviewer) before sending `completion` to the Unified Hub.
 
 ---
@@ -73,6 +76,6 @@ Every task `[INBOX_HANDOFF]` sent to the Unified Hub MUST include:
 ```text
 review_gate: Gate1=APPROVE(<ref>, r1) | Gate2=APPROVE(<ref>, r1) — <1-line key risk verified/cleared>
 ```
-*(Or `Gate1=ESCALATE(<ref>, r2)` on a pre-coding `kind: decision`, or `Gate1=APPROVE(<ref>, r1) | Gate2=ESCALATE(<ref>, r2)` summarizing both Worker and Reviewer positions.)*
+*(Or `Gate1=EXEMPT(tier2_low_risk) | Gate2=APPROVE(<ref>, r1)` for Tier-2 pure docs / non-safety-weakening small test fixes, `Gate1=ESCALATE(<ref>, r2)` on a pre-coding `kind: decision`, or `Gate1=APPROVE(<ref>, r1) | Gate2=ESCALATE(<ref>, r2)` summarizing both Worker and Reviewer positions.)*
 
 The Unified Hub MUST check for `review_gate:` on incoming implementation/experiment handoffs and bounce any unreviewed handoff back to `owner_thread_id` before presenting to the user.

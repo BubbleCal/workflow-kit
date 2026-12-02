@@ -61,13 +61,14 @@ export function preflightHandoff(text,{taskType='implementation'}={}){
   if(taskType==='implementation'){
     const hasGate1Approve=/Gate1\s*=\s*APPROVE\b/i.test(gate);
     const hasGate1Escalate=/Gate1\s*=\s*ESCALATE\b/i.test(gate);
-    const hasGate1=hasGate1Approve||hasGate1Escalate;
+    const hasGate1Exempt=/Gate1\s*=\s*EXEMPT\b/i.test(gate);
+    const hasGate1=hasGate1Approve||hasGate1Escalate||hasGate1Exempt;
     const hasGate2=/Gate2\s*=\s*(APPROVE|ESCALATE)\b/i.test(gate);
     const isPreCodingGate1Escalation=kind==='decision'&&hasGate1Escalate;
     if(!gate||!hasGate1||(!isPreCodingGate1Escalation&&!hasGate2)){
       blockers.push({
         code:'missing_review_gate',
-        message:'Implementation/architecture/bugfix/benchmark handoffs require review_gate with both Gate1=APPROVE|ESCALATE and Gate2=APPROVE|ESCALATE receipts (or Gate1=ESCALATE on a pre-coding decision handoff, REVIEW_GATE.md).'
+        message:'Implementation/architecture/bugfix/benchmark handoffs require review_gate with Gate1=APPROVE|ESCALATE|EXEMPT and Gate2=APPROVE|ESCALATE receipts (or Gate1=ESCALATE on a pre-coding decision handoff, REVIEW_GATE.md).'
       });
     }
   }else if(taskType==='research'){

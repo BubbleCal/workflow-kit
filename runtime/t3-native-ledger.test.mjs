@@ -224,3 +224,34 @@ test('original owner reports preserve real wait and completion evidence without 
   assert.throws(()=>f.ledger.report({...done,summary:'Different result'}),/completed native owner/);
   assert.throws(()=>f.ledger.report({...done,native_proof:f.proof('other')}),/original owner/);
 });
+
+test('sync_terminal reconciles settled/completed/cancelled tasks idempotently with evidence proof without altering native attention',t=>{
+  const f=fixture(t);
+  const t1=f.ledger.register({...f.request,canonical_key:'canon:sync:1',native_proof:f.human()}).task;f.bind(t1.task_id);
+  const t2=f.ledger.register({...f.request,canonical_key:'canon:sync:2',native_proof:f.human()}).task;f.ledger.bind({task_id:t2.task_id,thread_id:'owner-2',environment_id:'environment',native_proof:f.proof('owner-2')});
+  const ev=join(f.root,'native-settled-proof.json');
+  writeFileSync(ev,JSON.stringify({settled:[t1.task_id,t2.task_id]}));
+
+  const res=runT3Ledger(f.root,{
+    op:'sync_terminal',
+    evidence_ref:ev,
+    entries:[
+      {task_id:t1.task_id,state:'settled',reason:'Confirmed in inbox'},
+      {task_id:t2.task_id,state:'cancelled',reason:'Superseded'}
+    ]
+  });
+  assert.equal(res.synced_count,2);
+  assert.equal(res.skipped_count,0);
+  assert.equal(res.native_attention_unchanged,true);
+  assert.equal(runT3Ledger(f.root,{op:'get',task_id:t1.task_id}).state,'settled');
+  assert.equal(runT3Ledger(f.root,{op:'get',task_id:t2.task_id}).state,'cancelled');
+
+  // Idempotent second run
+  const res2=runT3Ledger(f.root,{op:'sync_terminal',task_id:t1.task_id,state:'settled',evidence_ref:ev});
+  assert.equal(res2.synced_count,0);
+  assert.equal(res2.skipped_count,1);
+
+  // Rejects non-terminal state and missing evidence file
+  assert.throws(()=>runT3Ledger(f.root,{op:'sync_terminal',task_id:t1.task_id,state:'assigned',evidence_ref:ev}),/Terminal sync state/);
+  assert.throws(()=>runT3Ledger(f.root,{op:'sync_terminal',task_id:t1.task_id,state:'settled',evidence_ref:join(f.root,'missing.json')}),/existing nonempty file/);
+});

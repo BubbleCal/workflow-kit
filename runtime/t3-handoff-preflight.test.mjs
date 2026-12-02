@@ -190,3 +190,19 @@ test('t3 CLI preflight-handoff exits 0 on valid payload and 2 on blocked payload
     assert.equal(process.exitCode,2);
   }finally{process.exitCode=prevExit;}
 });
+
+test('preflightHandoff accepts Tier-2 Gate1=EXEMPT with Gate2=APPROVE and still requires Gate2',()=>{
+  const tier2=VALID_IMPLEMENTATION_HANDOFF.replace(
+    /review_gate:.*/,
+    'review_gate: Gate1=EXEMPT(tier2_low_risk) | Gate2=APPROVE(r1-ref, r1) — pure docs/test fix without weakening assertions'
+  );
+  assert.equal(preflightHandoff(tier2,{taskType:'implementation'}).ok,true);
+
+  const tier2MissingGate2=VALID_IMPLEMENTATION_HANDOFF.replace(
+    /review_gate:.*/,
+    'review_gate: Gate1=EXEMPT(tier2_low_risk) — missing Gate2'
+  );
+  const bad=preflightHandoff(tier2MissingGate2,{taskType:'implementation'});
+  assert.equal(bad.ok,false);
+  assert.ok(bad.blockers.some(b=>b.code==='missing_review_gate'));
+});

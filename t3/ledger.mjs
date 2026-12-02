@@ -256,6 +256,31 @@ export class T3NativeLedger {
     this.db.prepare("UPDATE result_deliveries SET state='observed',receipt=? WHERE delivery_key=?").run(encode({receipt,observation:result,evidence_ref:i.native_proof.evidence_ref}),i.delivery_key);
     return result;
   });}
+  syncTerminal(i){return this.atomic(()=>{
+    const entries=Array.isArray(i.entries)?i.entries:[i];
+    need(entries.length>0,'At least one terminal sync entry is required');
+    const results=[];let synced_count=0,skipped_count=0;
+    for(const entry of entries){
+      const state=String(entry.state??'settled');
+      need(['settled','completed','cancelled'].includes(state),'Terminal sync state must be settled, completed, or cancelled');
+      const evPath=entry.evidence_ref??i.evidence_ref;
+      need(typeof evPath==='string'&&evPath.trim(),'Terminal sync requires evidence_ref');
+      const absEv=resolve(this.root,evPath);
+      const st=statSync(absEv,{throwIfNoEntry:false});
+      need(st?.isFile()&&st.size>0,'Terminal sync evidence_ref must name an existing nonempty file');
+      const task=this.task(entry.task_id);
+      need(task,`Unknown task for terminal sync: ${entry.task_id}`);
+      if(task.state===state){
+        skipped_count++;results.push({task_id:task.task_id,state,updated:false,already_synced:true});continue;
+      }
+      const key=`terminal-sync:${task.task_id}:${state}`;
+      const meta={kind:'terminal_sync',previous_state:task.state,state,settled_at:entry.settled_at??i.settled_at??null,reason:entry.reason??i.reason??null,evidence_ref:absEv,synced_at_utc:new Date().toISOString()};
+      this.db.prepare('INSERT OR IGNORE INTO task_reports VALUES (?,?,?)').run(key,task.task_id,encode(meta));
+      this.db.prepare('UPDATE tasks SET state=? WHERE task_id=?').run(state,task.task_id);
+      synced_count++;results.push({task_id:task.task_id,previous_state:task.state,state,updated:true});
+    }
+    return {synced_count,skipped_count,results,native_attention_unchanged:true};
+  });}
 
 }
 
@@ -269,6 +294,6 @@ export function runT3Ledger(root,input){const ledger=new T3NativeLedger(root);tr
     return {catalog,sources:sources.filter(s=>ids.has(s.task_id)),mappings,automatic_execution:false,source_state:'historical_archive'};
   }
   if(['migration_pause','migration_import','migration_list','migration_resume'].includes(input.op))return migrationOperation(ledger,input);
-  const operations={register:()=>ledger.register(input),register_review:()=>ledger.registerReview(input),bind_owner:()=>ledger.bind(input),report:()=>ledger.report(input),decision:()=>ledger.decision(input),answer:()=>ledger.answer(input),attention:()=>ledger.attention(input),pending:()=>ledger.pending(),get:()=>ledger.task(input.task_id),settle:()=>ledger.settle(input),observe:()=>ledger.observe(input)};
+  const operations={register:()=>ledger.register(input),register_review:()=>ledger.registerReview(input),bind_owner:()=>ledger.bind(input),report:()=>ledger.report(input),decision:()=>ledger.decision(input),answer:()=>ledger.answer(input),attention:()=>ledger.attention(input),pending:()=>ledger.pending(),get:()=>ledger.task(input.task_id),settle:()=>ledger.settle(input),observe:()=>ledger.observe(input),sync_terminal:()=>ledger.syncTerminal(input)};
   need(operations[input.op],'Unknown T3 native ledger operation');return operations[input.op]();
 }finally{ledger.close();}}
