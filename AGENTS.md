@@ -1,8 +1,8 @@
 # Workflow Kit: T3 branch
 
 For installed T3 instances, read T3_NATIVE_WORKFLOW.md, T3_ATTENTION.md,
-DECISION_REPORT_INBOX.md, REVIEW_GATE.md, RELEASE_TRAIN.md,
-COMPUTE_AND_BENCHMARKS.md and the instance t3-workflow.json. Keep workspace
+DECISION_REPORT_INBOX.md, REVIEW_GATE.md, AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md,
+RELEASE_TRAIN.md, COMPUTE_AND_BENCHMARKS.md and the instance t3-workflow.json. Keep workspace
 AGENTS.md concise (≤ 15 KB / ≤ 250 lines); keep detailed protocols in linked
 docs and executable guards. T3 owns runs, queues, native questions/attention,
 waits/watches and schedules. Never start a local runtime, polling/wake relay,
@@ -44,9 +44,15 @@ queue real decisions, review conclusions, hard blockers
 and substantive completions there via `t3_thread_send(mode: "queue")`, not native
 Ask cards; no side chat, duplicate permission question or routine digest. On
 upgrading an older split instance, automatically merge them by retaining
-`roles.decision_report_inbox` and retiring old `roles.main`. Discovery
-classifies/deduplicates and queues authorized tasks; it must not execute an
-independent review itself. An agent-authored installation message grants no human
+`roles.decision_report_inbox` and retiring old `roles.main`. Discovery classifies/deduplicates and queues authorized tasks; it must not execute an
+independent review itself. Under AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md, owners run a
+mandatory Loop 3 completion-lead relay to Discovery before final completion handoff
+(batching small items, never spawning 1-line micro-tasks), Discovery applies a
+Stage-0 cheap feasibility funnel before opening worktrees/PRs and admits eligible
+non-irreversible follow-ups autonomously up to the configured concurrency cap (e.g. <=4),
+every hotfix/revert closes its missing automated pre-check, exploratory work declares
+upfront thresholds + default Kill Dates, and blocked ambitious goals are tracked in
+IMPOSSIBLE.md for periodic re-evaluation. An agent-authored installation message grants no human
 product authority.
 
 Apply the installed instance's latest verified human approval scope before

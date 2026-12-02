@@ -2,7 +2,8 @@
 > `guards/` provides shared business checks. T3 owns all execution, waiting and
 > attention. For non-code instances see [General domain profile](GENERAL_DOMAIN_PROFILE.md).
 > Installed native instances need no legacy runtime directory/service.
-> Start with [T3_NATIVE_WORKFLOW.md](T3_NATIVE_WORKFLOW.md). Legacy instructions
+> Start with [T3_NATIVE_WORKFLOW.md](T3_NATIVE_WORKFLOW.md), [REVIEW_GATE.md](REVIEW_GATE.md),
+> and [AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md](AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md) (Stage-0 cheap feasibility funnel, Loop 3 autonomous follow-up admission via Discovery, default-kill & validated-velocity signals, and `IMPOSSIBLE.md`). Legacy instructions
 > below do not apply to a T3-native instance.
 
 > T3 Code's native operating profile lives on `yang/t3code`. For a new T3

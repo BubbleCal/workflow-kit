@@ -30,6 +30,10 @@ retired old `roles.main` thread, and pointing both `roles.main` and
 `t3 status` exits 0 with `role_topology: "unified_hub"` and
 `missing_standard_roles: []` once both keys point to the unified hub. Discovery
 and Maintenance remain optional services enabled only by actual human authority.
+For autonomous follow-up admission (Loop 3 completion-lead relay into Discovery,
+Plan A direct human launch from the Unified Hub, Stage-0 cheap feasibility funnel,
+default-kill discipline, hotfix-driven pre-check closure, and `IMPOSSIBLE.md`
+capability-frontier tracking), see [AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md](AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md).
 Task owners queue decisions and substantive completions to the hub; they do not
 open native Ask cards.
 
