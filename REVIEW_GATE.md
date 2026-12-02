@@ -23,27 +23,46 @@ Run **before** writing non-trivial code, opening PRs, or launching benchmark job
 1. **Architectural & Cross-Repo Fit**: Does the file layout, data structure, API, or wire design align cleanly with existing repository conventions (avoiding redundant sidecars, ad-hoc wrappers, or duplicated state)?
 2. **Production Grounding (Check-First)**: Are deployment shapes, memory limits, storage tiers, index types, and target query workloads verified read-only rather than guessed?
 3. **Necessity & Scope**: Is any default-off `opt-in` flag or breaking/format version genuinely justified? Does the benchmark plan cover realistic baselines and modifiers?
+4. **Boundary & Threat-Model Statement**: Explicitly record the **asset at risk**, **supported actors**, **data guarantees**, at least **one realistic operational fault**, and the **specific operation that can cause loss**. For an exclusive wallet, list all internal writers and the trust assumption on the finalized RPC when increasing spendable capacity. Treat any stricter threat model as a design proposal with explicit cost and owner rather than silently rewriting the contract.
 
-### Gate 2 · Delivery & Evidence Review (Before Hub Handoff or PR Ready)
-Run **before** sending `[INBOX_HANDOFF]` (`decision` / `completion` / `review_ready`) to the Unified Hub (`工作中心`), marking a PR Ready, or requesting external review. The Owner supplies the exact diff/commit SHA, CI/test receipts, and benchmark reports to a fresh cold-start Reviewer to audit:
+### Gate 2 · Delivery & Evidence Review (Before Merge or Hub Handoff)
+Run **before** merging a PR to `main`, sending `[INBOX_HANDOFF]` (`decision` / `completion` / `review_ready`) to the Unified Hub (`工作中心`), or requesting external review:
+- **CI Sequence (Draft-CI-Suppressed vs Draft-CI-Enabled Repos)**:
+  - In repositories that suppress Draft CI (e.g., `.github/workflows/ci.yml` with `draft == false`), do **not** require Gate 2 before marking Ready or run repeated manual Draft `workflow_dispatch` loops. Instead: complete local scoped/full validation while Draft → **mark the PR Ready ONCE** to trigger a single native CI run and watch natively (`watch_pull_request`, rerunning classified `infra_retryable` failures only within the existing limit in `CI_FAILURES.md`) → complete **independent Gate 2 review on that exact green-CI head before merge/handoff**. Reuse applicable exact-head evidence rather than repeating identical runs.
+  - In repositories where Draft CI runs automatically, Gate 2 runs before marking a PR Ready, merging, or sending `[INBOX_HANDOFF]`.
+  - For **read-only reports** (research/survey/audit deliverables without code changes), verify cited state, claims, denominators, and safety boundaries before `completion`.
+
+The Owner supplies the exact diff/commit SHA, CI/test receipts, and benchmark/evidence reports to a fresh cold-start Reviewer to audit:
 1. **Correctness & Edge Cases**: Logic bugs, concurrency/memory safety, error handling, lifecycle/cleanup integrity, and fast-path preservation under realistic modifiers.
-2. **Evidence & Metric Rigor**: Exact-head CI verified, managed-VM benchmark comparable, wall-clock EOF latency / RSS / QPS led with relative `%` / `×` changes, zero unexplained invariant-violating anomalies.
-3. **Human-Decision Readiness**: Complies with the instance's human authorization boundaries; if proposing `opt-in` / default-off or format changes, explicitly documents concrete costs/unverified risks and old-reader failure behavior.
+2. **Blocking Threshold & Consequence Classification**:
+   - Every **blocking** finding MUST include a reachable path from an accepted/supported input, credible operational fault, or pinned dependency behavior to a concrete wrong outcome under the contract. A synthetic/unit fixture may establish that path; mark production frequency `unknown` unless observed. A malformed input can block if it reaches a supported parser and changes a monetary outcome.
+   - Explicitly distinguish five consequence classes: **false accounting**, **lost incident**, **duplicate notification**, **loss of availability**, and **absent evidence**.
+   - Mark low-impact attribution nuisance and out-of-contract assumptions as **advisory** (non-blocking) unless concrete evidence changes their consequence.
+   - **Non-Waivable Red Line**: Reviewers MUST NEVER waive real-money/financial or data-safety invariants.
+3. **Evidence & Metric Rigor**: Exact-head CI verified, managed-VM benchmark comparable, wall-clock EOF latency / RSS / QPS led with relative `%` / `×` changes, zero unexplained invariant-violating anomalies.
+4. **Human-Decision Readiness**: Complies with the instance's human authorization boundaries; if proposing `opt-in` / default-off or format changes, explicitly documents concrete costs/unverified risks and old-reader failure behavior.
 
 ---
 
 ## Verdict, Convergence & Escalation
 
 Each Reviewer returns exactly one verdict:
-- **`APPROVE`**: Zero blocking issues. Owner proceeds past Gate 1 to implementation/benchmarking, or past Gate 2 to Hub handoff / Ready PR.
-- **`REVISE`**: Concrete, verifiable blocking issues listed by file/line or evidence gap.
+- **`APPROVE`**: Zero blocking issues. Owner proceeds past Gate 1 to implementation/benchmarking, or past Gate 2 to exact-head merge / Hub handoff (or Ready PR where Draft CI runs automatically).
+- **`REVISE`**: Concrete, verifiable blocking issues listed by file/line or evidence gap (each meeting the reachable-path and consequence-classification rules above).
   - **When Worker AGREES with the findings (constructive convergence)**: fix directly and launch the next **new** cold-start Reviewer round with the updated artifact and prior checklist. **Do NOT escalate unanimous bugfixes to the Unified Hub** (up to a **5-round constructive sanity cap per gate**; escalate early only if the same blocking issue repeats without converging).
 - **`ESCALATE`**: **Substantive architectural/product disagreement** between Worker and Reviewer remains after **Round 2**, a blocking issue fails to converge, or a human authorization boundary is triggered. Stop iterating immediately and send `[INBOX_HANDOFF]` (`kind: decision`) to the Unified Hub presenting **Worker vs Reviewer positions and evidence side-by-side** for the user's numeric choice (`1` / `2`). Do **not** run a meta Gate 2 on a Gate 1 escalation memo.
+
+**Convergence & Caller-Sweep Rules**:
+- **First-round full caller sweep**: Round 1 review MUST inspect **all callers** of the disputed decision in one pass rather than surfacing sibling callers one round at a time.
+- **Scoped follow-up rounds**: Later rounds recheck only the original failure, affected callers, and newly introduced consequential regressions.
+- **Permutation bundling & residual nuisance**: Group permutations with the same underlying effect into one finding; present any residual nuisance with its observed impact and explicit owner rather than blocking on cosmetic attribution.
+- Keep agreed repairs within the existing **5-round constructive cap per gate**, use the existing escalation on substantive disagreement or cap exhaustion, and never waive financial or data-safety invariants.
 
 **Strict Anti-Patterns**:
 - Never escalate to the Unified Hub merely because Round 2 found a concrete bug that the Worker already agrees to fix.
 - Never exceed **2 rounds** on an unresolved design/product disagreement or **5 constructive fix rounds per gate** without escalating.
 - Never appease a Reviewer by slapping on an unjustified default-off `opt-in` flag.
+- Never block on out-of-contract assumptions or low-impact attribution nuisance without a contract-level consequence path, and never waive real-money or data-safety invariants.
 - Never self-approve or push a task `[INBOX_HANDOFF]` to the Unified Hub without recorded `Gate 1` & `Gate 2` receipts (except a genuine `Gate1=ESCALATE` `kind: decision` before coding).
 
 ---

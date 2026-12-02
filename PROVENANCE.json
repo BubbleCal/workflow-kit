@@ -1,7 +1,6 @@
 {
   "version": "0.9.1",
   "source": "workflow-kit repository source",
-  "upstream_base_commit": "3e8adbf5c3b698cde4ab895ab5366d573db9b40c",
   "source_files": {
     "guards/approval-scope.mjs": "52fd6f54de6a97d453eb7fba21e74ff5553860a1eba39cafeb347810201a001d",
     "guards/ci-triage.mjs": "4d9d5d0d1783afcca3eefd26d1945134cefa4e3fb377b823d7fa22c2fc17846f",

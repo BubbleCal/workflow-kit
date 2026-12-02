@@ -21,12 +21,16 @@ instance's role-split model policy (fast/standard execution model for Workers,
 strongest frontier reasoning model for Gate 1 & Gate 2 Reviewers). Every
 implementation, architecture, format/API, bugfix or benchmark task MUST pass
 the mandatory two-stage cold-start Reviewer Gate (REVIEW_GATE.md: Gate 1
-design/plan review before coding/benchmarking + Gate 2 diff/evidence review
-before pushing to the Unified Hub or marking a PR Ready; fresh read-only
-`delegate_task(role: "review")` on the frontier Reviewer model each round; when
-Worker agrees with Reviewer's verifiable bug/edge-case fixes, fix directly and
-continue up to 5 constructive rounds/gate without escalating to the Unified Hub;
-`ESCALATE` Worker vs Reviewer side-by-side after Round 2 only on genuine
+design/plan + boundary/threat-model review before coding/benchmarking + Gate 2
+exact-head diff/evidence review before merging to main or pushing to the Unified
+Hub — in Draft-CI-suppressed repos, validate locally, mark Ready once for native
+CI, then run Gate 2 on the exact green head before merge; fresh read-only
+`delegate_task(role: "review")` on the frontier Reviewer model each round;
+blocking findings require a contract-level reachable path & consequence class,
+first round sweeps all callers, and reviewers never waive money/data invariants;
+when Worker agrees with Reviewer's verifiable bug/edge-case fixes, fix directly
+and continue up to 5 constructive rounds/gate without escalating to the Unified
+Hub; `ESCALATE` Worker vs Reviewer side-by-side after Round 2 only on genuine
 disagreement, non-converging stall, or a human approval boundary). Work independently inside
 accepted scope. Every instance uses **one unified pinned hub** (`工作中心`)
 binding both `roles.main` and `roles.decision_report_inbox` to the **same

@@ -108,10 +108,16 @@ unanswered ones until Yang answers or migrates them.
 - **Mandatory Two-Stage Cold-Start Reviewer Gate (`REVIEW_GATE.md`)**:
   every implementation, architecture, format/API, bugfix, or benchmark task
   runs its Worker on the fast/standard execution tier and MUST pass both
-  **Gate 1** (design/plan review before coding/benchmarking) and **Gate 2**
-  (diff/evidence review before pushing to the Unified Hub or marking a PR
-  Ready) via a fresh read-only `delegate_task(role: "review")` on the
-  instance's frontier reasoning Reviewer model. When Reviewer finds verifiable
+  **Gate 1** (design/plan + boundary/threat-model review before
+  coding/benchmarking) and **Gate 2** (exact-head diff/evidence review before
+  merging a PR or pushing to the Unified Hub; in Draft-CI-suppressed repos,
+  validate locally while Draft, mark Ready once for a single native CI run, then
+  pass Gate 2 on the exact green head before merge) via a fresh read-only
+  `delegate_task(role: "review")` on the instance's frontier reasoning Reviewer
+  model. Blocking findings require a reachable path and explicit consequence
+  class (distinguishing false accounting, lost incident, duplicate notification,
+  loss of availability, and absent evidence; Round 1 sweeps all callers;
+  reviewers never waive money/data invariants). When Reviewer finds verifiable
   bugs/edge cases and **Worker agrees to fix them** (no design disagreement and
   no human approval boundary), fix directly and continue up to **5 constructive
   rounds/gate** without escalating to the Unified Hub. Only `ESCALATE` Worker vs
