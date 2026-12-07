@@ -1,7 +1,7 @@
-> **T3 branch:** For an installed T3 instance, use `T3_NATIVE_WORKFLOW.md` and
-> `T3_ATTENTION.md`. Execution, queues, questions, waits and schedules belong to
-> T3. The Codex runtime instructions below apply only to separate legacy profiles;
-> do not run their init/adopt/checkpoint/finish/service commands for a T3 owner.
+> **T3 branch (`yang/t3code`):**
+> - **Brand-new project setup / reconfiguration:** Follow **[INTERACTIVE_SETUP.md](INTERACTIVE_SETUP.md)** (do **not** silently generate an empty "everything off by default" shell). Auto-discover the workspace, models and connectors, run 2–4 short interactive Q&A rounds to let the user pick services, schedules, model routing, review gates, verification policy and approval boundaries, and once the user confirms the blueprint, immediately run `node workflow.mjs t3 init`, bind/pin the Unified Hub and enabled service threads, arm native schedules, and generate a tailored workspace `AGENTS.md`.
+> - **Installed T3 instances:** Follow `T3_NATIVE_WORKFLOW.md` and `T3_ATTENTION.md`. Execution, queues, questions, waits and schedules belong to T3.
+> - **Legacy Codex profiles only:** The instructions below apply only to separate legacy Codex profiles; do not run their `init`/`adopt`/`checkpoint`/`finish`/`service` commands for a T3 owner.
 
 # Native installation and migration
 

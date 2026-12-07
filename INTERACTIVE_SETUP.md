@@ -1,0 +1,138 @@
+# Interactive Setup & Reconfiguration (`T3-Native`)
+
+When a user asks to **configure, install, or reconfigure** `workflow-kit` for a brand-new project (or tune an existing project's workflow), **NEVER silently generate an almost-empty "everything off by default" shell.**
+
+Instead, run a **short, adaptive multi-round interactive interview** so the workflow starts on **Day 1** in the exact shape the user wants — with their chosen services, schedules, model routing, verification policy, review gates, and approval boundaries **enabled and wired up immediately**.
+
+> **Fresh Setup vs. Existing Upgrade Boundary**
+> - **Fresh setup / explicit reconfiguration**: The user's interactive answers and final blueprint confirmation **directly serve as verified human authorization** (`setup_interview` provenance recorded in `t3-workflow.json` and `setup-interview.json`) to create the selected service threads, arm native T3 schedules, enable chosen sources, and configure automation policies right away.
+> - **Routine upgrade / migration of an existing live instance**: Still preserves paused collectors, existing task owners, and historical holds; a code/doc upgrade never silently resumes paused services unless the user explicitly asks to reconfigure them.
+
+---
+
+## Phase 0 — Silent Environment Discovery (Before Asking Any Question)
+
+Inspect the workspace first so you **never ask questions whose answers can be detected automatically**:
+
+1. **Workspace & Git**: Check `project_root`, git repositories (`git remote -v`, default branch, mono-repo vs multi-repo), languages/build files (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, etc.), CI configs (`.github/workflows/`), and whether `AGENTS.md` or `.workflow/t3/t3-workflow.json` already exists.
+   - If `.workflow/t3/t3-workflow.json` already exists, switch to **Reconfiguration Mode** (show current config diff; never run `t3 init` over an existing ledger or wipe tasks).
+2. **T3 Runtime & Available Models**: Call `orchestrator_capabilities` once to read the actually available providers, models, and options on this environment (so you present real model choices, never stale hardcoded names).
+3. **Available Connectors & Tools**: Quietly check which external CLIs/MCPs are reachable (e.g., `gh auth status`, Linear MCP/CLI, Slack MCP, Notion MCP, cloud/VM tools). Only offer sources/integrations that are available (or note which ones need login if selected).
+
+Present a 3-line summary of what you detected when opening Round 1.
+
+---
+
+## Phase 1 — Adaptive Multi-Round Interview (2–4 Short Rounds)
+
+**Interview rules:**
+- Use structured interactive choice tools (`ask_question` when available) or concise numbered options with a clear `(Recommended)` default on every item.
+- Keep each round to **2–4 focused questions** — never dump a 20-question form in one turn.
+- Skip irrelevant follow-up rounds based on earlier answers (e.g., skip PR/CI/Release Train questions for `general` non-code projects; skip external source scopes if Discovery is disabled).
+- If the user's answer reveals new nuance ("我想加一个每日复盘" / "我还有第二个仓"), ask a targeted follow-up round rather than guessing.
+
+### Round 1 — Project Profile, Starting Preset & Scope
+
+1. **Domain profile** (auto-suggest from detected files):
+   - `code` (Recommended for Git/code workspaces): Software engineering with PRs, CI, Review Gate, and code tasks.
+   - `general`: Non-code research, investing, operations, writing, or personal workflows (uses `decision_gates`, disables PR adapters).
+2. **Starting preset** (sets smart defaults for Rounds 2–4, all still customizable):
+   - **`full_autonomous` — 全功能自治模式 (Recommended for active engineering projects)**: Unified Hub (`工作中心`) + Discovery (`任务发现` + Loop 3 auto-follow-ups) + Maintenance (`工作流维护`) + mandatory Gate 1 & Gate 2 cold-start review + CI auto-triage + auto-merge within chosen boundaries + optional Daily Standup.
+   - **`lightweight` — 轻量精简模式**: Unified Hub (`工作中心`) + Review Gate + Maintenance; manual task dispatch from Hub, no background source polling.
+   - **`custom` — 逐项自定义**: Configure every service, schedule, and policy from scratch.
+3. **Working language & repository scope**: Confirm preferred language (`中文` / `English`) and confirm the detected repo(s) (or non-code workspace scope).
+
+### Round 2 — Standing Services, Sources & Schedules (Enabled Immediately)
+
+Always keep the **Unified Hub (`工作中心`)** pinned (`roles.main === roles.decision_report_inbox`). Ask which additional standing services to **create and enable right away**:
+
+1. **Discovery（任务发现）**: Enable now?
+   - If enabled: which sources to scan (`GitHub Issues/PRs`, `Linear`, `Slack`, `Notion` — pre-filtered by detected connectors), scan cadence (Recommended: `15m` or `30m`), active concurrency cap (Recommended: `4`), and whether to enable **Loop 3 autonomous follow-ups** (Stage-0 cheap feasibility probe + non-irreversible follow-up admission).
+2. **Maintenance（工作流维护）**: Enable now?
+   - Recommended cadence: `6h` (active multi-task repos) or `24h` (lightweight repos). Includes `>3h` long-wait audit, human-intervention review, and config/link hygiene.
+3. **Optional Standing Services** (multi-select, only offer relevant ones):
+   - **Daily Standup（每日简报）** on Unified Hub (ask preferred time + timezone, e.g., `22:30 Asia/Shanghai`).
+   - **Architecture Steward（架构治理）** (Recommended for large or multi-repo codebases; e.g., Mon/Thu).
+   - **Release Train（发布传播）** (Offer when multi-repo upstream→downstream adoption is detected).
+   - **Meeting Prep（会议助手）** (Offer when calendar/transcript connectors are detected).
+   - **Periodic Exploration / Research（自主探索）** (Weekly frontier exploration + `IMPOSSIBLE.md` tracking).
+
+### Round 3 — Model Routing, Review Gate & Verification Policy
+
+1. **Model Routing** (populate options from live `orchestrator_capabilities`):
+   - **Unified Hub (`工作中心`)**: strong human-communication model (medium/high reasoning).
+   - **Task Workers**: fast/standard coding & execution model (plus optional frontier reasoning tier for open research / complex cross-repo architecture).
+   - **Cold-Start Gate Reviewer**: strongest frontier reasoning model (`delegate_task(role: "review")`).
+2. **Review Gate Policy** (for `code`; for `general`, ask if any high-stakes decision scopes need `domain_guards.decision_gates`):
+   - `gate1_and_gate2` (Recommended): Cold-start Gate 1 (design/plan before coding) + Gate 2 (exact-head diff/evidence before Ready/merge/handoff), up to 5 constructive rounds, escalate side-by-side after Round 2 on genuine disagreement.
+   - `gate2_only`: Skip Gate 1 planning review; require cold-start Gate 2 diff/evidence review before Ready/merge.
+   - `off`: No mandatory Reviewer Gate (suitable for throwaway prototypes).
+3. **Verification & Test Execution Policy** (`code` projects — tailor to this repo, do NOT blindly force another project's CI/VM rule):
+   - `local_and_ci` (Recommended for most repos): Run fast local lint/unit checks locally; require green project CI for PRs.
+   - `ci_only`: Run correctness tests and test builds in project CI only; keep local workspace for editing & static checks.
+   - `ci_and_managed_vm`: Correctness tests in CI; performance benchmarks on isolated managed VMs (for systems/perf-heavy projects).
+
+### Round 4 — Autonomy, PR Delivery & Human Approval Boundaries
+
+1. **Human Approval Boundaries** (multi-select — which actions MUST stop and ask the user in `工作中心`?):
+   - Breaking / wire-format / public API changes (Recommended)
+   - Production or customer-facing negative impact (perf regression, forced migration, billing/money) (Recommended)
+   - Outbound external messages (Slack messages, GitHub PR comments/reviews, emails) (Recommended)
+   - Destructive / infrastructure / public release actions (force-push, prod deploy, public release) (Recommended)
+   - Custom project-specific red lines (optional freeform)
+2. **PR & Delivery Automation** (`code` projects, multi-select):
+   - Auto-mark Draft PRs Ready once Review Gate + CI are green (Recommended)
+   - Auto-rerun `infra_retryable` CI flakes up to 2× per head SHA (Recommended)
+   - Auto-merge PRs on `APPROVED` + green CI/checks when no approval-boundary item is triggered (Recommended)
+   - Post Ready PR links automatically to a designated Slack review channel (if selected, ask channel ID in Conditional Round)
+   - Enforce a PR review blackout window (off by default; only configure if requested)
+
+### Conditional Scope Round (Only If Needed)
+
+If the user enabled specific external sources or Slack PR delivery and exact scopes weren't auto-detected, ask **one short round** for only the missing details:
+- Target GitHub repos (`owner/repo`)
+- Linear team/project filter
+- Slack channel IDs (read vs PR review delivery)
+- Notion root page / knowledge base IDs
+- Review blackout hours / timezone (if requested)
+
+---
+
+## Phase 2 — Blueprint Confirmation & Day-1 Provisioning
+
+Before creating threads, schedules, or writing config files, present a concise **Configuration Blueprint** summarizing:
+- Profile, preset, language, and repo scope
+- Standing roles to create/pin & exact native schedules to arm immediately
+- Model routing per role
+- Review Gate & verification policy
+- Human approval boundaries & PR automation
+- Files to be created/updated (`.workflow/t3/*`, project `AGENTS.md`)
+
+Ask the user: **"确认按这份蓝图直接初始化并开启上述功能，还是有哪几项想再调整？"**
+If the user requests tweaks, update the blueprint and re-confirm (usually 1 quick turn).
+
+Once confirmed, **execute provisioning end-to-end immediately**:
+
+1. **Create / Bind Native T3 Threads**:
+   - Create (or reuse if explicitly requested) the pinned **Unified Hub (`工作中心`)** thread and read back its verified `threadId`, `projectId`, and `environmentId`.
+   - Create and read back verified threads for every **enabled** standing service (`discovery`, `maintenance`, `architecture_steward`, `release_train`, `meeting_prep`, etc.) using the user's chosen models and Full access.
+2. **Record Interview Provenance & Run `t3 init`**:
+   - Save `<instance>/setup-interview.json` with the confirmed blueprint, detected environment summary, and verbatim user confirmation message ID (`source_message_id`).
+   - Write a clean `spec.json` (see [templates/t3-init-spec.example.json](templates/t3-init-spec.example.json)) and initialize atomically:
+     ```sh
+     node <workflow-kit>/workflow.mjs t3 init --instance <project_root>/.workflow/t3 --file /tmp/t3-init-spec.json
+     ```
+   - Verify with:
+     ```sh
+     node <workflow-kit>/workflow.mjs t3 status --instance <project_root>/.workflow/t3
+     ```
+     Confirm exit code `0`, `role_topology: "unified_hub"`, and `missing_standard_roles: []`.
+3. **Arm Enabled Native Schedules Immediately**:
+   - For every enabled recurring service (`discovery`, `maintenance`, `daily_standup`, `architecture_steward`, `release_train`, etc.), register its native T3 schedule via `schedule_task` bound to the corresponding service thread (or Unified Hub for `daily_standup`), and read back the verified schedule IDs into `t3-workflow.json`.
+4. **Generate / Update Tailored Project `AGENTS.md`**:
+   - Keep ≤ 15 KB / ≤ 250 lines.
+   - Include **only** the policies, standing roles, model routing, verification rules, review gates, and approval boundaries the user actually selected — no unrelated defaults from other projects.
+   - Reference `<workflow-kit>` protocol docs (`T3_NATIVE_WORKFLOW.md`, `DECISION_REPORT_INBOX.md`, `REVIEW_GATE.md`, `AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md`, `INTERACTIVE_SETUP.md`) for full details.
+5. **Deliver Day-1 Readiness Summary**:
+   - Report clickable links to every created/pinned thread, active schedule cadences, enabled features, generated file paths, and `t3 status` readback.
+   - Note that the user can say **"调整工作流配置"** anytime to re-run a targeted interactive update.

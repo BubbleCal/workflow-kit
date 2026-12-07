@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "backend": "t3-native",
+  "domain_profile": "code",
+  "project_id": "<verified-t3-project-id>",
+  "environment_id": "<verified-t3-environment-id>",
+  "project_root": "/absolute/path/to/project",
+  "language": "zh-CN",
+  "repositories": ["owner/repo"],
+  "roles": {
+    "main": {
+      "thread_id": "<unified-hub-thread-id>",
+      "pinned": true,
+      "merged_with_decision_report_inbox": true
+    },
+    "decision_report_inbox": {
+      "thread_id": "<unified-hub-thread-id>",
+      "pinned": true,
+      "merged_with_main": true,
+      "protocol_ref": "<workflow-kit>/DECISION_REPORT_INBOX.md",
+      "state_ref": "<instance>/decision-inbox.json"
+    },
+    "discovery": {
+      "thread_id": "<discovery-thread-id>"
+    },
+    "maintenance": {
+      "thread_id": "<maintenance-thread-id>"
+    }
+  },
+  "model_routing": {
+    "hub": {"providerInstanceId": "<provider>", "model": "<hub-model>"},
+    "worker": {"providerInstanceId": "<provider>", "model": "<worker-model>"},
+    "reviewer": {"providerInstanceId": "<provider>", "model": "<frontier-reviewer-model>"},
+    "research": {"providerInstanceId": "<provider>", "model": "<frontier-research-model>"}
+  },
+  "verification_policy": {
+    "mode": "local_and_ci",
+    "notes": "Run fast unit/lint checks locally; require green project CI before Ready/merge."
+  },
+  "approval_boundaries": {
+    "categories": [
+      "breaking_or_public_api_change",
+      "production_or_user_negative_impact",
+      "outbound_external_message"
+    ],
+    "notes": "Ask the user via Unified Hub only when one of these categories is triggered."
+  },
+  "features": {
+    "review_gate": {
+      "mode": "gate1_and_gate2",
+      "max_constructive_rounds": 5,
+      "escalate_after_round": 2
+    },
+    "discovery": {
+      "enabled": true,
+      "sources": ["github"],
+      "interval_minutes": 15,
+      "concurrency_cap": 4,
+      "loop3_auto_followup": true
+    },
+    "maintenance": {
+      "enabled": true,
+      "interval_hours": 6,
+      "long_wait_threshold_ms": 10800000
+    },
+    "pr_automation": {
+      "auto_ready": true,
+      "auto_rerun_ci": true,
+      "max_infra_retries_per_head": 2,
+      "auto_merge": true,
+      "slack_review_channel": null
+    },
+    "standing_services": {
+      "daily_standup": {"enabled": true, "time": "22:30", "timezone": "Asia/Shanghai"},
+      "architecture_steward": {"enabled": false},
+      "release_train": {"enabled": false},
+      "meeting_prep": {"enabled": false}
+    }
+  },
+  "setup_interview": {
+    "completed": true,
+    "preset": "full_autonomous",
+    "rounds_completed": 4,
+    "confirmed_at": "2026-12-08T00:00:00Z",
+    "source_message_id": "<verified-human-confirmation-message-id>",
+    "evidence_ref": "<instance>/setup-interview.json"
+  }
+}

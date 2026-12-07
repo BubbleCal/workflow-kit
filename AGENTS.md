@@ -1,8 +1,12 @@
 # Workflow Kit: T3 branch
 
-For installed T3 instances, read T3_NATIVE_WORKFLOW.md, T3_ATTENTION.md,
-DECISION_REPORT_INBOX.md, REVIEW_GATE.md, AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md,
-RELEASE_TRAIN.md, COMPUTE_AND_BENCHMARKS.md and the instance t3-workflow.json. Keep workspace
+For brand-new T3 project setup or reconfiguration, read INTERACTIVE_SETUP.md
+(do not silently create an off-by-default empty shell: run Phase 0 workspace/model/connector
+discovery + 2–4 adaptive interactive Q&A rounds, confirm the blueprint, and initialize
+enabled services immediately via `node workflow.mjs t3 init`). For installed T3
+instances, read T3_NATIVE_WORKFLOW.md, T3_ATTENTION.md, DECISION_REPORT_INBOX.md,
+REVIEW_GATE.md, AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md, RELEASE_TRAIN.md,
+COMPUTE_AND_BENCHMARKS.md and the instance t3-workflow.json. Keep workspace
 AGENTS.md concise (≤ 15 KB / ≤ 250 lines); keep detailed protocols in linked
 docs and executable guards. T3 owns runs, queues, native questions/attention,
 waits/watches and schedules. Never start a local runtime, polling/wake relay,
@@ -66,8 +70,11 @@ Preserve all original scope, explicit stops, CI/GK/feedback, designated review,
 channel/window, dependency and expected-head boundaries. Reconcile unknown
 sends before retrying; neither a new key nor a new execution platform clears
 an uncertain receipt. Do not interrupt healthy owners or reset models/settings.
-Never edit T3's own DB. Source polling or schedules stay disabled until actual
-explicit authority resumes them. A workflow refactor is not such a resume.
+Never edit T3's own DB. On existing/migrated instances, paused source polling or
+schedules stay disabled until actual explicit authority resumes them (a workflow
+refactor is not such a resume); on fresh setup or explicit reconfiguration, the
+user's confirmed interactive blueprint (`INTERACTIVE_SETUP.md`) directly authorizes
+enabling all selected services and schedules on Day 1.
 
 Honor the installed instance's verification execution policy. For CI/VM routing,
 run correctness tests (and test builds) in CI and performance measurements/builds

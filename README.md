@@ -1,21 +1,37 @@
-> **T3-native branch:** `t3/` provides a small contract/authority/receipt index;
+> **T3-native branch (`yang/t3code`):** `t3/` provides a small contract/authority/receipt index;
 > `guards/` provides shared business checks. T3 owns all execution, waiting and
-> attention. For non-code instances see [General domain profile](GENERAL_DOMAIN_PROFILE.md).
-> Installed native instances need no legacy runtime directory/service.
-> Start with [T3_NATIVE_WORKFLOW.md](T3_NATIVE_WORKFLOW.md), [REVIEW_GATE.md](REVIEW_GATE.md),
-> and [AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md](AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md) (Stage-0 cheap feasibility funnel, Loop 3 autonomous follow-up admission via Discovery, default-kill & validated-velocity signals, and `IMPOSSIBLE.md`). Legacy instructions
+> attention. For a **brand-new project** (both `code` and `general` non-code domains),
+> start with **[INTERACTIVE_SETUP.md](INTERACTIVE_SETUP.md)** (and optional agent skill
+> [skills/workflow-setup/SKILL.md](skills/workflow-setup/SKILL.md)): the setup agent
+> inspects the workspace first and runs a **multi-round interactive interview** to enable
+> your chosen services, schedules, model routing, review gates, verification policy, and
+> approval boundaries on Day 1 via `node workflow.mjs t3 init`.
+>
+> Core operating specs: [T3_NATIVE_WORKFLOW.md](T3_NATIVE_WORKFLOW.md), [REVIEW_GATE.md](REVIEW_GATE.md),
+> [AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md](AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md), [DECISION_REPORT_INBOX.md](DECISION_REPORT_INBOX.md),
+> and [General domain profile](GENERAL_DOMAIN_PROFILE.md). Legacy Codex runtime instructions
 > below do not apply to a T3-native instance.
 
-> T3 Code's native operating profile lives on `yang/t3code`. For a new T3
-> installation, start with [T3_NATIVE_WORKFLOW.md](T3_NATIVE_WORKFLOW.md): native
-> role chats and scheduling, a separate SQLite task/decision index, and
-> `node workflow.mjs t3 ledger --instance <t3-root> --file <operation.json>`.
-> Keep T3 attention shelves separate from owner execution and business acceptance.
->
-> Migration preparation is separate. Read
-> [T3_MIGRATION.md](T3_MIGRATION.md) for the target architecture, runnable read-only
-> inventory/probe commands, tested transport prototype and remaining cutover work.
-> [T3_ATTENTION.md](T3_ATTENTION.md) specifies the Inbox-first decision workflow.
+## 新项目快速配置（T3-Native 交互式安装）
+
+在全新项目的 T3 对话中直接发送下面这段话，Agent 会先自动探测你的仓库、可用模型和连接器，然后**通过多轮简洁交互提问**帮你决定要开启哪些服务、模型、审查门禁、测试策略和审批红线，确认后一次性配好并直接启用（不再默认全部关闭）：
+
+```text
+请读取 workflow-kit 的 INTERACTIVE_SETUP.md，为当前项目配置 T3-native 工作流。
+先静默探测项目目录、Git 仓库、可用模型和工具连接器，再通过多轮交互提问帮我定制要开启的服务、定时巡检、模型路由、Review Gate、验证策略和人工审批边界；待我确认最终蓝图后，直接执行 t3 init、创建并启用我选中的常驻服务与计划，并生成精简适配的 AGENTS.md。
+```
+
+T3-native CLI 入口：
+
+```sh
+node workflow.mjs t3 init --instance <project>/.workflow/t3 --file spec.json
+node workflow.mjs t3 status --instance <project>/.workflow/t3
+node workflow.mjs t3 ledger --instance <project>/.workflow/t3 --file operation.json
+node workflow.mjs test
+```
+
+> Migration preparation from legacy Codex instances is separate. Read
+> [T3_MIGRATION.md](T3_MIGRATION.md) and [T3_ATTENTION.md](T3_ATTENTION.md).
 > This branch does not switch a running Codex workflow to T3.
 
 0.9.0 supports task difficulty assessment before conversation creation, with a centrally configured model/effort mapping. See [MODEL_SELECTION.md](MODEL_SELECTION.md). Existing conversations keep their selected models.
@@ -39,9 +55,9 @@
 
 后台 Node 程序使用 Codex 原生 queue 提交事件，App 管理会话、执行和审批。它不直连 App Server，不恢复会话、不启动回合、不改模型或权限。队列接收与实际执行分开验证。没有 npm 依赖，需要支持 node:sqlite 的 Node.js；本版验证环境为 Node.js 26.4.0。
 
-## 直接发给安装 Agent
+## 旧版 Codex 运行时安装（Legacy）
 
-填写两个占位符后，在目标 Mac 的 Codex 中发送：
+填写两个占位符后，在目标 Mac 的 Codex 中发送（仅用于旧版 Codex 运行时，T3 新项目请使用上方交互式安装）：
 
 ```text
 请在当前 Mac 为下面的项目安装这份独立工作流，完成原生绑定和验证。

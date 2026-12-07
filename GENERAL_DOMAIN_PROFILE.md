@@ -12,10 +12,14 @@ reserved from ordinary task ownership. Optional `model_routing` records the
 instance's routing preferences.
 
 ```sh
+node workflow.mjs t3 init --instance "$instance" --file spec.json
+# Legacy alias (strictly requires domain_profile: "general"):
 node workflow.mjs t3 init-general --instance "$instance" --file spec.json
 node workflow.mjs t3 status --instance "$instance"
 node workflow.mjs t3 ledger --instance "$instance" --file pending.json
 ```
+
+For brand-new projects, start with [INTERACTIVE_SETUP.md](INTERACTIVE_SETUP.md) so the setup agent interviews the user and configures roles, schedules, model routing, and `decision_gates` immediately on Day 1.
 
 Use `{"op":"pending"}` in `pending.json`. Initialization creates the native
 config, schema-v2 empty inbox and SQLite ledger locally. Existing state is

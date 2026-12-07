@@ -7,7 +7,7 @@ Read the installed `t3-workflow.json` first: source/admission/service pauses and
 scoped migration resumptions take precedence over standing role instructions.
 A workflow refactor is not permission to resume collectors or product work.
 
-See [General domain profile](GENERAL_DOMAIN_PROFILE.md) for non-code instances, service roles and decision review gates.
+See [Interactive Setup & Reconfiguration](INTERACTIVE_SETUP.md) for configuring a brand-new project (or tuning an existing one) through multi-round interactive Q&A and `node workflow.mjs t3 init`, and [General domain profile](GENERAL_DOMAIN_PROFILE.md) for non-code instances, service roles and decision review gates.
 
 ## Standard roles
 
@@ -28,8 +28,13 @@ running owners' queued handoffs continue unbroken), unpinning and settling the
 retired old `roles.main` thread, and pointing both `roles.main` and
 `roles.decision_report_inbox` in `t3-workflow.json` to the retained thread.
 `t3 status` exits 0 with `role_topology: "unified_hub"` and
-`missing_standard_roles: []` once both keys point to the unified hub. Discovery
-and Maintenance remain optional services enabled only by actual human authority.
+`missing_standard_roles: []` once both keys point to the unified hub. Discovery,
+Maintenance, and optional standing services (Daily Standup, Architecture Steward,
+Release Train, Meeting Prep) are configured and enabled immediately during
+**fresh project interactive setup** ([INTERACTIVE_SETUP.md](INTERACTIVE_SETUP.md))
+once the user confirms the setup blueprint (`setup_interview` provenance). On an
+already running/migrated instance, routine upgrades still require explicit human
+authority before resuming any paused service.
 For autonomous follow-up admission (Loop 3 completion-lead relay into Discovery,
 Plan A direct human launch from the Unified Hub, Stage-0 cheap feasibility funnel,
 default-kill discipline, hotfix-driven pre-check closure, and `IMPOSSIBLE.md`
@@ -253,6 +258,7 @@ The retained `runtime/` implementation is for separate legacy profiles only.
 Use the public entrypoint:
 
 ```sh
+node workflow.mjs t3 init --instance /absolute/t3-instance --file /absolute/spec.json
 node workflow.mjs t3 status --instance /absolute/t3-instance
 node workflow.mjs t3 ledger --instance /absolute/t3-instance --file /absolute/operation.json
 ```
