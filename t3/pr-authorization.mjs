@@ -14,19 +14,24 @@ const need=(v,m)=>{if(!v)throw Error(m);},json=p=>JSON.parse(readFileSync(p,'utf
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const fileHash=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
 const unwrap=v=>v.structuredContent??(v.content?JSON.parse(v.content.find(c=>c.type==='text').text):v);
-function readProof(proof){
+function readProof(proof,localRef=proof?.evidence_ref){
   need(proof?.source==='t3code.mcp.t3_thread_read'&&proof.evidence_ref,'Original native T3 proof required');
-  const saved=json(proof.evidence_ref),r=saved.response??saved;
+  const saved=json(localRef),r=saved.response??saved;
   need(!r.isError,'Native read failed');return unwrap(r);
 }
-function directHuman(proof,thread,project,message){
-  const r=readProof(proof),m=r.items?.find(m=>m.messageId===message);
+function directHuman(proof,thread,project,message,localRef=proof?.evidence_ref){
+  const r=readProof(proof,localRef),m=r.items?.find(m=>m.messageId===message);
   need(r.thread?.threadId===thread&&r.thread.projectId===project,'Original owner/project required');
   need(m?.type==='user_message'&&m.createdBy==='user'&&['server','web','mobile'].includes(m.creationSource)&&m.visibility==='local'&&Number.isFinite(Date.parse(m.updatedAt))&&
     (!m.sourceThreadId||m.sourceThreadId===thread)&&!m.textTruncated&&m.text?.trim(),'Direct complete human answer required; agent relays are not authority');
-  return {thread_id:thread,message_id:message,run_id:m.runId,source_at:m.updatedAt,text:m.text,evidence_ref:proof.evidence_ref,evidence_sha256:fileHash(proof.evidence_ref)};
+  return {thread_id:thread,message_id:message,run_id:m.runId,source_at:m.updatedAt,text:m.text,evidence_ref:proof.evidence_ref,evidence_sha256:fileHash(localRef)};
 }
 function migratedOwner(l,i){
+  if(l.relocation){
+    const pr=l.relocation.ownerFor(i);
+    return {owner:pr.owner,repository:pr.repository,pr_number:pr.number,
+      task:{contract:{pull_requests:[{repository:pr.repository,pr_number:pr.number}]}},relocated:pr};
+  }
   const rows=migrationOperation(l,{op:'migration_list'}).filter(r=>r.source_task_id===i.task_id);
   need(rows.length===1,'One exact migration task required');const r=rows[0],owner=r.destination?.threadId;
   need(r.source_host==='local'&&r.destination?.projectId===l.config.project_id&&!r.control_role&&
@@ -39,31 +44,44 @@ function migratedOwner(l,i){
   const task=exported?.tasks?.find(t=>t.runtime_task?.task_id===i.task_id)?.runtime_task;
   return {r,owner,task,exported,repository:pr[1],pr_number:Number(pr[2])};
 }
-function pullRequestProof(proof,i){
+function pullRequestProof(proof,i,localRef=proof?.evidence_ref){
   need(proof?.evidence_ref,'Original GitHub PR/head proof required');
-  const saved=json(proof.evidence_ref),envelope=saved.response??saved;
+  const saved=json(localRef),envelope=saved.response??saved;
   need(!envelope.isError,'GitHub proof returned an error');const pr=unwrap(envelope);
   need((pr.html_url??pr.display_url??pr.url)===i.pr_url&&(pr.head_sha??pr.headRefOid??pr.head?.sha)===i.head_sha&&
     Number(pr.number)===Number(i.pr_url.split('/').at(-1)),'Actual exact GitHub PR/full head required');
-  return {evidence_ref:proof.evidence_ref,evidence_sha256:fileHash(proof.evidence_ref)};
+  return {evidence_ref:proof.evidence_ref,evidence_sha256:fileHash(localRef)};
 }
-function nativeBinding(l,i,o,proof){
+function nativeBinding(l,i,o,proof,history){
   need(proof?.owner_native_proof,'Actual original owner PR association required');
-  const r=readProof(proof.owner_native_proof);
-  need(r.thread?.threadId===o.owner&&r.thread.projectId===l.config.project_id&&r.thread.runtimeMode==='full-access'&&!r.thread.archived&&
+  const ownerProof=proof.owner_native_proof;
+  const original=ref=>history?.resolveEvidence(ref.evidence_ref,ref.evidence_sha256)??ref.evidence_ref;
+  need(proof.pr_native_proof?.evidence_ref,'Original GitHub PR/head proof required');
+  const ownerRef=original(ownerProof),prRef=original(proof.pr_native_proof);
+  const expectedOwner=history?o.relocated.sourceOwner:o.owner;
+  const r=readProof(ownerProof,ownerRef);
+  need(r.thread?.threadId===expectedOwner&&r.thread.projectId===(history?.config??l.config).project_id&&
+    r.thread.runtimeMode==='full-access'&&!r.thread.archived&&
     r.thread.pullRequests?.some(p=>p.url===i.pr_url&&p.repository===o.repository&&p.number===o.pr_number),'Actual original owner/project/native PR association required');
-  return {task_id:i.task_id,pr_url:i.pr_url,head_sha:i.head_sha,owner_thread_id:o.owner,
-    owner_native_proof:{...proof.owner_native_proof,evidence_sha256:fileHash(proof.owner_native_proof.evidence_ref)},
-    pr_native_proof:pullRequestProof(proof.pr_native_proof,i)};
+  return {task_id:i.task_id,pr_url:i.pr_url,head_sha:i.head_sha,owner_thread_id:expectedOwner,
+    owner_native_proof:{...ownerProof,evidence_sha256:fileHash(ownerRef)},
+    pr_native_proof:pullRequestProof(proof.pr_native_proof,i,prRef)};
 }
-function originalTask(l,i){
+function originalTask(l,i,{allowHistoricalHead=false}={}){
   const o=migratedOwner(l,i);
   const saved=l.db.prepare('SELECT data FROM native_pr_bindings WHERE task_id=? AND pr_url=? AND head=?').get(i.task_id,i.pr_url,i.head_sha);
   if(saved){
     const b=JSON.parse(saved.data);
-    for(const p of [b.owner_native_proof,b.pr_native_proof])need(fileHash(p.evidence_ref)===p.evidence_sha256,'Native PR binding evidence changed');
-    need(digest(b)===digest(nativeBinding(l,i,o,b)),'Native PR binding changed');
+    const sourceBinding=o.relocated&&b.owner_thread_id===o.relocated.sourceOwner;
+    // Older heads remain audit and reconciliation evidence. They cannot take
+    // over an unverified head after cutover.
+    if(sourceBinding&&!allowHistoricalHead)need(i.head_sha===o.relocated.head,'No relocated owner for this exact PR head');
+    need(digest(b)===digest(nativeBinding(l,i,o,b,sourceBinding?l.relocation.history:null)),'Native PR binding changed');
     return {...o,binding:b,task:{...o.task,contract:{...o.task?.contract,pull_requests:[{repository:o.repository,pr_number:o.pr_number}]}}};
+  }
+  if(o.relocated){
+    need(allowHistoricalHead||i.head_sha===o.relocated.head,'No relocated owner for this exact PR head without a new binding');
+    return o;
   }
   // Existing v1 evidence remains readable. New native bindings never require
   // enrollment, an accepted runtime row or a frozen contract's PR array.
@@ -118,14 +136,23 @@ function grant(l,i){
     approved_categories:[...new Set(grants.flatMap(g=>g.approved_categories??[]))].sort(),legacy_grants:grants,supersedes:grants.flatMap(g=>g.supersedes)}};
 }
 function verifyGrant(l,i,g,o){
-  need(g.owner_thread_id===o.owner,'Preserve original owner');
+  const historical=o.relocated&&g.owner_thread_id===o.relocated.sourceOwner?l.relocation.history:null;
+  const owner=historical?o.relocated.sourceOwner:o.owner;
+  const config=historical?.config??l.config;
+  const main=typeof config.roles.main==='string'?config.roles.main:config.roles.main.thread_id;
+  need(g.owner_thread_id===owner,'Preserve original owner');
+  if(historical)need(i.head_sha===o.relocated.head,'Historical authorization cannot authorize a new head');
   for(const s of [g.source,g.repair_source,g.maintenance_source].filter(Boolean)){
-    need(fileHash(s.evidence_ref)===s.evidence_sha256,'Native authority evidence changed');
-    const actual=directHuman({source:'t3code.mcp.t3_thread_read',evidence_ref:s.evidence_ref},s===g.maintenance_source?l.roles.main:o.owner,l.config.project_id,s.message_id);
+    const localRef=historical?.resolveEvidence(s.evidence_ref,s.evidence_sha256)??s.evidence_ref;
+    need(fileHash(localRef)===s.evidence_sha256,'Native authority evidence changed');
+    const actual=directHuman({source:'t3code.mcp.t3_thread_read',evidence_ref:s.evidence_ref},s===g.maintenance_source?main:owner,config.project_id,s.message_id,localRef);
     need(digest(actual)===digest(s),'Native authority provenance changed');
   }
   if(g.binding){
-    need(digest(g.binding)===digest(o.binding),'Authorization and native PR binding differ');
+    const expected=o.relocated&&!historical&&o.binding?.owner_thread_id===o.relocated.sourceOwner
+      ?nativeBinding(l,i,o,g.binding)
+      :o.binding;
+    need(digest(g.binding)===digest(expected),'Authorization and native PR binding differ');
     const parsed=permission(g.source,{...i,binding_proof:g.binding,...(g.approved_categories?{approval_categories:g.approved_categories}:{})},policies(l).approval);
     need(parsed.conditional_merge===g.conditional_merge&&parsed.external_review===g.external_review&&parsed.reviewed_personally===g.reviewed_personally&&
       digest(parsed.approved_categories??[])===digest(g.approved_categories??[]),'Native grant must preserve actual human permission');
@@ -173,8 +200,11 @@ function register(l,i){
   if(prior){need(prior.data===JSON.stringify(g),'Native authorization is immutable');return {recorded:false,already_recorded:true,authorization:g};}
   if(binding){
     const old=l.db.prepare('SELECT data FROM native_pr_bindings WHERE task_id=? AND pr_url=? AND head=?').get(i.task_id,i.pr_url,i.head_sha);
-    if(old)need(old.data===JSON.stringify(binding),'Native PR binding is immutable');
-    else l.db.prepare('INSERT INTO native_pr_bindings VALUES (?,?,?,?)').run(i.task_id,i.pr_url,i.head_sha,JSON.stringify(binding));
+    if(old){
+      const previous=JSON.parse(old.data);
+      if(o.relocated&&previous.owner_thread_id===o.relocated.sourceOwner)originalTask(l,i);
+      else need(old.data===JSON.stringify(binding),'Native PR binding is immutable');
+    }else l.db.prepare('INSERT INTO native_pr_bindings VALUES (?,?,?,?)').run(i.task_id,i.pr_url,i.head_sha,JSON.stringify(binding));
   }
   if(category)l.db.prepare('INSERT INTO native_pr_category_authorizations VALUES (?,?,?,?,?)').run(i.task_id,i.pr_url,i.head_sha,source.message_id,JSON.stringify(g));
   else l.db.prepare('INSERT INTO native_pr_authorizations VALUES (?,?,?,?)').run(i.task_id,i.pr_url,i.head_sha,JSON.stringify(g));
@@ -191,17 +221,26 @@ function overlay(p,g){
   policy.merge_authorizations??=[];policy.merge_authorizations.push(...grants.filter(d=>d.decision==='allow_merge'));
   return {policy,nativeAuthorization:d=>grants.some(g=>digest(d)===digest(g))};
 }
-function previousActions(l,root,kind,pr){
+export function priorPrActions(l,kind,pr){
   const relevant=a=>a.kind===kind||['prepared','deferred','claimed','uncertain'].includes(a.state);
   return [...originalActionReceipts(l).filter(a=>{const p=JSON.parse(a.payload);return (p.pr_url??p.message)===pr&&relevant(a);}),
     ...l.db.prepare('SELECT action_key,kind,payload,state,receipt FROM native_pr_actions WHERE pr_url=?').all(pr).filter(relevant)];
 }
+
+export function blockingPrActions(previous){
+  return previous
+    .filter(action=>!['cancelled','failed','not_sent'].includes(action.state))
+    .map(action=>`existing_${action.source??'native'}_action:${action.action_key}:${action.state}`);
+}
+
 
 function evaluate(l,i,now){
   const {g,o}=grant(l,i),p=policies(l),e=i.evidence??{},payload=i.payload??{};
   need(['pr_ready','slack_pr','merge'].includes(i.kind),'Only draft-to-ready, canonical review URL delivery and conditional merge are supported');
   need(payload.expected_head_sha===g.head_sha&&(payload.pr_url??payload.message)===g.pr_url,'Exact authorized PR/head required');
   const {policy,nativeAuthorization}=overlay(p.p,g),reasons=[];
+  if(l.relocation&&l.config.processing!==true)reasons.push('relocation_cutoff_not_activated');
+  if(o.relocated&&!o.relocated.allowedActions.has(i.kind))reasons.push('outside_original_pr_action_scope');
   const approval=p.approval?approvalScope(i.kind,payload,{...e,task_id:i.task_id},p.approval,g,now):null;
   if(approval)reasons.push(...approval.reasons);
   else if(i.kind==='merge'&&g.conditional_merge!==true)reasons.push('native_authorization_external_review_only');
@@ -222,8 +261,8 @@ function evaluate(l,i,now){
   reasons.push(...feedback.gate(o.repository,o.pr_number,g.head_sha).reasons);
   const surface=l.db.prepare('SELECT review_digest FROM feedback_source_versions WHERE repository=? AND pr_number=?').get(o.repository,o.pr_number);
   if(i.kind!=='pr_ready'&&(!surface||surface.review_digest!==reviewSurfaceDigest(e.gatekeeper?.reviews)))reasons.push('Gatekeeper_and_feedback_review_surfaces_differ');
-  const previous=previousActions(l,p.root,i.kind,g.pr_url);
-  for(const a of previous)if(!['cancelled','failed','not_sent'].includes(a.state))reasons.push(`existing_${a.source??'native'}_action:${a.action_key}:${a.state}`);
+  const previous=priorPrActions(l,i.kind,g.pr_url);
+  reasons.push(...blockingPrActions(previous));
   return {allowed:!reasons.length,reasons:[...new Set(reasons)],human_authorization_recognized:true,authorization:g,...(approval?{approval_scope:approval}:{}),
     feedback_status:feedback.status(o.repository,o.pr_number),policy_version:p.version,window:reviewWindowAt(now,rule),previous_actions:previous,
     product_action_performed:false};
@@ -241,7 +280,14 @@ export function nativePrOperation(l,i,{now=Date.now()}={}){
       const o=migratedOwner(l,i);actor(l,i.caller_proof,o.owner);
       const binding=nativeBinding(l,i,o,i.binding_proof);
       const old=l.db.prepare('SELECT data FROM native_pr_bindings WHERE task_id=? AND pr_url=? AND head=?').get(i.task_id,i.pr_url,i.head_sha);
-      if(old){need(old.data===JSON.stringify(binding),'Native PR binding is immutable');return {recorded:false,already_recorded:true,binding};}
+      if(old){
+        const previous=JSON.parse(old.data);
+        if(o.relocated&&previous.owner_thread_id===o.relocated.sourceOwner){
+          originalTask(l,i);
+          return {recorded:false,already_recorded:true,binding:previous};
+        }
+        need(old.data===JSON.stringify(binding),'Native PR binding is immutable');return {recorded:false,already_recorded:true,binding};
+      }
       l.db.prepare('INSERT INTO native_pr_bindings VALUES (?,?,?,?)').run(i.task_id,i.pr_url,i.head_sha,JSON.stringify(binding));
       return {recorded:true,binding,permission_granted:false,product_action_performed:false};
     }
@@ -251,6 +297,7 @@ export function nativePrOperation(l,i,{now=Date.now()}={}){
     }
     if(i.op==='pr_action_check')return evaluate(l,i,now);
     if(i.op==='pr_action_claim'){
+      need(!l.relocation||l.config.processing===true,'Relocation is frozen; claiming is disabled');
       const {o}=grant(l,i);actor(l,i.caller_proof,o.owner);
       const result=evaluate(l,i,now);if(!result.allowed)return {send:false,...result};
       need(i.action_key,'Stable action key required');
@@ -263,7 +310,7 @@ export function nativePrOperation(l,i,{now=Date.now()}={}){
     }
     need(['pr_action_settle','pr_action_reconcile'].includes(i.op),'Unknown native PR operation');
     const row=l.db.prepare('SELECT * FROM native_pr_actions WHERE action_key=?').get(i.action_key);need(row&&row.attempt_id===i.attempt_id,'Exact existing action attempt required');
-    const o=originalTask(l,{task_id:row.task_id,pr_url:row.pr_url,head_sha:JSON.parse(row.payload).expected_head_sha});actor(l,i.caller_proof,o.owner);
+    const o=originalTask(l,{task_id:row.task_id,pr_url:row.pr_url,head_sha:JSON.parse(row.payload).expected_head_sha},{allowHistoricalHead:true});actor(l,i.caller_proof,o.owner);
     need((i.op==='pr_action_settle'&&row.state==='claimed'||i.op==='pr_action_reconcile'&&['claimed','uncertain'].includes(row.state))&&
       ['sent','uncertain'].includes(i.outcome)&&i.receipt_ref,'Exact receipt and unresolved owned attempt required; unsupported non-delivery assertions cannot unlock a retry');
     const proof=json(i.receipt_ref);let verification;

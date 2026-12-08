@@ -9,7 +9,8 @@ import {T3NativeLedger,runT3Ledger} from './t3-native-ledger.mjs';
 import {nativePrOperation} from './t3-pr-authorization.mjs';
 import {passedReviewGates} from './test-fixtures/pr-review.mjs';
 import {detachLegacyRuntime} from '../t3/policy-store.mjs';
-import {spawnSync} from 'node:child_process';
+import {fork,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
 import {approvalPolicyText} from '../t3/approval-policy.mjs';
 
@@ -49,6 +50,50 @@ function fixture(t){
   const ready=kind=>{const c=checkInput(kind);const status=op({...c,feedback_decisions:[]}).feedback_status;const row=status.items[0];c.feedback_decisions[0].digest=row.digest;return c;};
   return {root,l,old,save,proof,human,config,policy,input,op,record,ready,identity,text};
 }
+test('concurrent native claim callers get one permission for a PR action',async t=>{
+  const f=fixture(t);
+  f.record();
+  const input={...f.ready(),op:'pr_action_claim',caller_proof:f.proof('concurrent-owner.json','owner')};
+  const script=join(f.root,'concurrent-claim.mjs');
+  writeFileSync(script,`
+    import {T3NativeLedger} from ${JSON.stringify(new URL('./t3-native-ledger.mjs',import.meta.url).href)};
+    import {nativePrOperation} from ${JSON.stringify(new URL('./t3-pr-authorization.mjs',import.meta.url).href)};
+    const ledger=new T3NativeLedger(process.argv[2]);
+    ledger.db.exec('PRAGMA busy_timeout=5000');
+    process.once('message',({input,now})=>{
+      try {
+        const result=nativePrOperation(ledger,input,{now});
+        process.send({send:result.send,duplicate:result.reasons?.some(reason=>reason.endsWith(':claimed'))??false});
+      } catch (error) {
+        process.send({error:error.message});
+      } finally {
+        ledger.close();
+        process.disconnect();
+      }
+    });
+    process.send('ready');
+  `);
+  const children=['first','second'].map(()=>fork(script,[f.root],{
+    env:{...process.env,T3CODE_THREAD_ID:'owner'},stdio:['ignore','ignore','ignore','ipc'],
+  }));
+  t.after(()=>children.forEach(child=>{if(child.exitCode===null)child.kill();}));
+  const exits=children.map(child=>once(child,'exit'));
+  await Promise.all(children.map(async child=>{
+    const [status]=await once(child,'message');
+    assert.equal(status,'ready');
+  }));
+  const results=await Promise.all(children.map(async (child,index)=>{
+    const reply=once(child,'message');
+    child.send({input:{...input,action_key:`concurrent-${index}`},now:NOW});
+    const [result]=await reply;
+    return result;
+  }));
+  assert.deepEqual(await Promise.all(exits),[[0,null],[0,null]]);
+  assert.deepEqual(results.map(result=>result.send).sort(),[false,true]);
+  assert.equal(results.find(result=>!result.send).duplicate,true);
+  assert.equal(f.l.db.prepare("SELECT count(*) AS total FROM native_pr_actions WHERE state='claimed'").get().total,1);
+});
+
 test('public native record preserves exact source and is idempotent without rewriting old Main/policy',t=>{
   const f=fixture(t),before=readFileSync(join(f.root,'channels.json'),'utf8');
   const r=runT3Ledger(f.root,f.input);assert.equal(r.recorded,true);assert.equal(f.record().already_recorded,true);
@@ -451,4 +496,643 @@ test('native conversion rejects an agent relay, wrong project/caller, active old
   items[0].createdBy='user';items[0].creationSource='web';input.native_proof=f.proof('refuse.json','maintenance',items);
   assert.throws(()=>detachLegacyRuntime(f.root,input),/Legacy processing must stay off/);
   process.env.T3CODE_THREAD_ID='other';assert.throws(()=>detachLegacyRuntime(f.root,input),/designated native Maintenance/);
+});
+
+test('a relocated public ledger fails closed while frozen and permits only the exact active owner and head', t => {
+  t.mock.timers.enable({apis:['Date'],now:NOW});
+  const f = scopeFixture(t);
+  const originalInput = f.current('merge');
+  const originalReady=f.current('pr_ready'), originalSlack=f.current('slack_pr');
+  const saveRef = (name, value) => {
+    const path = f.save(name, value);
+    return { path: name, sha256: sha(path) };
+  };
+  const oldReviewAuthority=f.proof('source-auto-review-approval.json','main',[{
+    type:'user_message',messageId:'auto-review-scope',createdBy:'user',creationSource:'web',
+    visibility:'local',textTruncated:false,text:'Automatically admit read-only review requests',
+  }]);
+  const autoReviews={enabled:true,authority:{source_message_id:'auto-review-scope',
+    verbatim_text:'Automatically admit read-only review requests',native_proof:oldReviewAuthority}};
+  const sourceConfig = {
+    ...f.l.config, environment_id: 'source-env',
+    task_admission:{paused:false,automatic_reviews:autoReviews},
+    sources:{github:{enabled:true,account:{login:'author'},scope:{repositories:['example/service']}}},
+    roles: {main:'main',decision_report_inbox:'main',maintenance:'maintenance',discovery:'discovery'},
+  };
+  const target = {
+    ...sourceConfig, project_id: 'new-project', environment_id: 'target-env',
+    roles: {main:'new-main',decision_report_inbox:'new-main',maintenance:'new-maintenance',discovery:'new-discovery'},
+    processing:false, task_admission:{paused:true,automatic_reviews:autoReviews},
+    migration_stage2:{source_project_id:'project',source_environment_id:'source-env',activation_blocked:true},
+  };
+  const user = (messageId, text) => ({
+    messageId, text, type:'user_message', createdBy:'user', creationSource:'web', visibility:'local', textTruncated:false,
+    updatedAt: new Date(NOW).toISOString(),
+  });
+  const sourceResponse = {
+    source:'t3code.mcp.t3_thread_read',
+    response:{thread:{threadId:'main',projectId:'project'},items:[
+      {position:10,type:'assistant_message',createdBy:'agent',visibility:'local',textTruncated:false,
+        text:'Destination new-project. Reply CONFIRM_CUTOVER to proceed immediately, or DEFER_CUTOVER to drain the queue first.'},
+      {...user('start','CONFIRM_CUTOVER'),position:12},
+    ]},
+  };
+  const origApproval=f.policyInput.native_proof.evidence_ref;
+  const originalBinding=f.l.db.prepare('SELECT data FROM native_pr_bindings').get().data;
+  const originalBindingProofs=Object.values(JSON.parse(originalBinding))
+    .filter(proof=>proof?.evidence_ref)
+    .map(proof=>[proof.evidence_ref,{path:proof.evidence_ref.split('/').at(-1),sha256:proof.evidence_sha256}]);
+  const provenance = {
+    sourceConfig: saveRef('original-source.json',sourceConfig),
+    approvalContext: saveRef('approved-context.json',sourceResponse),
+    targetReadback: saveRef('target-first-readback.json',{native_target:{project_id:'new-project',threads:0,enabled_schedules:0}}),
+    proofManifest:saveRef('old-proof-index.json',{
+      ...Object.fromEntries(originalBindingProofs),
+      [origApproval]:{path:'scope-human.json',sha256:sha(origApproval)},
+      [oldReviewAuthority.evidence_ref]:{path:'source-auto-review-approval.json',sha256:sha(oldReviewAuthority.evidence_ref)},
+    }),
+    cutoverMessageId:'start',approvalPhrase:'CONFIRM_CUTOVER',transferRoot:f.root,
+  };
+  function nativeThread(threadId, projectId, environmentId, extra={}) {
+    return {threadId,projectId,link:`[Fixture](t3-thread://v2/${environmentId}/${threadId})`,
+      archived:false,runtimeMode:'full-access',runCount:0,itemCount:0,...extra};
+  }
+  const roles=['main','maintenance','discovery','owner'];
+  const bindings=roles.map(role=>{
+    const pr=role==='owner'?{pullRequests:[{url,watching:false,repository:'example/service',number:14}]}:{};
+    return {
+      source:saveRef(`from-${role}.json`,{source:'t3code.mcp.t3_thread_read',thread:nativeThread(role,'project','source-env',pr)}),
+      target:saveRef(`to-${role}.json`,{source:'t3code.mcp.t3_thread_read',thread:nativeThread('new-'+role,'new-project','target-env',pr)}),
+      ...(role==='owner'?{pullRequests:[{taskId:'T-014',prUrl:url,head,headProof:saveRef('observed-head.json',{source:'github.gh.api',apiPath:'repos/example/service/pulls/14',
+          observedAt:new Date(NOW-2000).toISOString(),response:{html_url:url,number:14,head:{sha:head}}}),
+        allowedActions:['pr_ready','slack_pr','merge'], scopeMessageId:'launch-scope',
+        scopeProof:saveRef('source-task-scope.json',{source:'t3code.mcp.t3_thread_read',
+          observedAt:new Date(NOW-2000).toISOString(),pages:[
+            {request:{threadId:'owner',view:'messages',afterPosition:-1},response:{thread:nativeThread('owner','project','source-env'),
+              hasMore:true,nextPosition:0,items:[{...user('launch-scope','Implement this change. Own its PR through review and merge.'),position:0}]}},
+            {request:{threadId:'owner',view:'messages',afterPosition:0},response:{thread:nativeThread('owner','project','source-env'),
+              hasMore:false,nextPosition:null,items:[{...user('later-scope','Keep the approved delivery gates.'),position:5}]}},
+          ]})}]}:{}),
+    };
+  });
+  const controllerProof=saveRef('native-cutover-controller.json',{source:'t3code.mcp.t3_thread_read',response:{
+    thread:nativeThread('controller','project','source-env'),items:[{
+      ...user('start-relay','[INBOX_DECISION_REPLY] CONFIRM_CUTOVER new-project target-env'),createdBy:'agent',creationSource:'mcp',senderThreadId:'main',
+    }],
+  }});
+  target.relocation_contract=saveRef('sealed-contract.json',{schema_version:1,provenance,bindings,controllerProof,sourceScheduleIds:['source-schedule']});
+  f.save('t3-workflow.json',target);
+  const invoke=op=>runT3Ledger(f.root,op);
+  const caller={source:'t3code.mcp.t3_thread_read',evidence_ref:join(f.root,'to-owner.json')};
+  const input={...originalInput,op:'pr_action_claim',action_key:'moved-merge',caller_proof:caller,
+    evidence:{...originalInput.evidence,executor_thread_id:'new-owner',
+      pr_impact:{...originalInput.evidence.pr_impact,owner_thread_id:'new-owner'}}};
+  assert.throws(()=>invoke(input),/Relocation is frozen/);
+  assert.equal(f.l.db.prepare('SELECT count(*) AS n FROM native_pr_actions').get().n,0);
+  assert.equal(invoke({op:'source_lookup',task_id:'T-014'}).automatic_execution,false);
+  target.processing=true;
+  target.task_admission.paused=false;
+  target.migration_stage2.activation_blocked=false;
+  f.save('t3-workflow.json',target);
+  assert.throws(()=>invoke(input),/undefined|cutoff/);
+  const freeze={freeze_id:'fixture-freeze',observedAt:new Date(NOW-400).toISOString()};
+  target.relocation_cutoff=saveRef('native-cutoff-proof.json',{freeze_id:freeze.freeze_id,
+    source_project_id:'project',source_environment_id:'source-env',target_project_id:'new-project',target_environment_id:'target-env',
+    contract_sha256:target.relocation_contract.sha256,cutoff_at:new Date(NOW-3000).toISOString(),sealed_at:new Date(NOW).toISOString(),
+    scopeReviewRunId:'review-run',
+    scopeReview:saveRef('scope-review.json',{source:'t3code.mcp.t3_thread_read',request:{threadId:'reviewer',view:'messages'},observedAt:freeze.observedAt,response:{
+      thread:nativeThread('reviewer','project','source-env',{parentThreadId:'controller',relationshipToParent:'subagent',
+        providerInstanceId:'codex',model:'gpt-6.2-astra',latestRunId:'review-run'}),
+      items:[{type:'assistant_message',createdBy:'agent',creationSource:'provider',visibility:'local',textTruncated:false,
+        runId:'review-run',position:1,status:'completed',text:'APPROVE MIGRATION PR SCOPE '+target.relocation_contract.sha256}],
+      recentRuns:[{runId:'review-run',status:'completed',providerInstanceId:'codex',model:'gpt-6.2-astra',executedModel:'gpt-6.2-astra',
+        requestedAt:new Date(NOW-1500).toISOString(),completedAt:new Date(NOW-1000).toISOString()}],
+    }}),
+    schedules:saveRef('frozen-native-schedules.json',{...freeze,source:'t3code.mcp.list_scheduled_tasks',project_id:'project',environment_id:'source-env',
+      response:{tasks:[{scheduledTaskId:'source-schedule',enabled:false,schedule:{type:'interval'}}]}}),
+    owners:saveRef('frozen-native-owners.json',{...freeze,source:'t3code.mcp.relocation_owner_readbacks',project_id:'project',environment_id:'source-env',
+      response:{threads:[...roles.map(role=>nativeThread(role,'project','source-env')),
+        nativeThread('controller','project','source-env',{status:'running',activeRunId:'controller-run'})]}}),
+    projectInventory:saveRef('all-source-threads.json',{...freeze,source:'t3code.mcp.t3_thread_list_complete',project_id:'project',environment_id:'source-env',
+      response:{threads:roles.map(role=>nativeThread(role,'project','source-env')),total:roles.length,requiredOwnerIds:roles}}),
+  });
+  f.save('t3-workflow.json',target);
+  const cutoff=JSON.parse(readFileSync(join(f.root,target.relocation_cutoff.path),'utf8'));
+  const testCutoff=JSON.parse(JSON.stringify(cutoff));
+  testCutoff.schedules=saveRef('source-still-live.json',{...freeze,source:'t3code.mcp.list_scheduled_tasks',
+    project_id:'project',environment_id:'source-env',response:{tasks:[
+      {scheduledTaskId:'source-schedule',enabled:true,schedule:{type:'interval'}},
+    ]}});
+  const oldCutoff=target.relocation_cutoff;
+  for(const field of ['owners','schedules','projectInventory']){
+    const previous=JSON.parse(readFileSync(join(f.root,cutoff[field].path),'utf8'));
+    const stale=saveRef('stale-source-cutoff-read.json',{...previous,observedAt:new Date(NOW-10000).toISOString()});
+    target.relocation_cutoff=saveRef('stale-source-cutoff.json',{...cutoff,[field]:stale});
+    f.save('t3-workflow.json',target);
+    assert.throws(()=>invoke(input),/not from the current freeze window/);
+  }
+  const sourceReview=JSON.parse(readFileSync(join(f.root,cutoff.scopeReview.path),'utf8'));
+  for(const wrong of ['revised','model','run','item','offset']){
+    const mutated=structuredClone(sourceReview);
+    if(wrong==='revised')mutated.response.items.push({...mutated.response.items[0],position:7,text:'REVISE'});
+    if(wrong==='model')mutated.response.recentRuns[0].executedModel='other-model';
+    if(wrong==='run')mutated.response.thread.latestRunId='other-run';
+    if(wrong==='item')mutated.request.itemId='earlier-approval';
+    if(wrong==='offset')mutated.request.textOffset=0;
+    target.relocation_cutoff=saveRef('wrong-review-cutoff.json',{...cutoff,scopeReview:saveRef('wrong-final-review.json',mutated)});
+    f.save('t3-workflow.json',target);
+    assert.throws(()=>invoke(input),/designated review run final output|native message list request/);
+  }
+  const completeContract=target.relocation_contract;
+  for(const issue of ['missing','truncated','item','offset']){
+    const incomplete=JSON.parse(readFileSync(join(f.root,bindings.at(-1).pullRequests[0].scopeProof.path),'utf8'));
+    if(issue==='missing')incomplete.pages.pop();
+    if(issue==='truncated')incomplete.pages[1].response.items[0].textTruncated=true;
+    if(issue==='item'||issue==='offset'){
+      incomplete.pages.pop();
+      incomplete.pages[0].response.hasMore=false;
+      if(issue==='item')incomplete.pages[0].request.itemId='launch-scope';
+      else incomplete.pages[0].request.textOffset=0;
+    }
+    const incompleteBindings=structuredClone(bindings);
+    incompleteBindings.at(-1).pullRequests[0].scopeProof=saveRef('incomplete-scope.json',incomplete);
+    target.relocation_contract=saveRef('incomplete-scope-contract.json',{schema_version:1,provenance,
+      bindings:incompleteBindings,controllerProof,sourceScheduleIds:['source-schedule']});
+    f.save('t3-workflow.json',target);
+    assert.throws(()=>invoke(input),/pagination is incomplete|Full text required|native message list request/);
+  }
+  target.relocation_contract=completeContract;
+  target.relocation_cutoff=saveRef('blocked-cutoff.json',testCutoff);
+  f.save('t3-workflow.json',target);
+  assert.throws(()=>invoke(input),/Source trigger remains active/);
+  const manifest=JSON.parse(readFileSync(join(f.root,cutoff.projectInventory.path),'utf8'));
+  const laterOwner=nativeThread('late-waiter','project','source-env',{status:'waiting',settled:false,pendingBackgroundTasks:[{kind:'monitor'}]});
+  const proof=JSON.parse(readFileSync(join(f.root,cutoff.owners.path),'utf8'));
+  const lateOwnerInventory=saveRef('inventory-late-waiter.json',{...manifest,response:{...manifest.response,
+    threads:[...manifest.response.threads,laterOwner],total:manifest.response.total+1}});
+  const lateOwnerObservation=saveRef('readback-late-waiter.json',{...proof,response:{threads:[...proof.response.threads,laterOwner]}});
+  target.relocation_cutoff=saveRef('cutoff-late-waiter.json',{...cutoff,projectInventory:lateOwnerInventory,owners:lateOwnerObservation});
+  f.save('t3-workflow.json',target);
+  assert.throws(()=>invoke(input),/Live source responsibility missing/);
+  for(const extra of [{status:'running'},{pullRequests:[{url,watching:true}]}]){
+    const threads=[...manifest.response.threads,nativeThread('new-source-owner','project','source-env',extra)];
+    const projectInventory=saveRef('unfrozen-source-inventory.json',{...manifest,
+      response:{threads,total:threads.length,requiredOwnerIds:roles}});
+    target.relocation_cutoff=saveRef('unfrozen-source-cutoff.json',{...cutoff,projectInventory});
+    f.save('t3-workflow.json',target);
+    assert.throws(()=>invoke(input),/Unfrozen source activity/);
+  }
+  target.relocation_cutoff=oldCutoff;
+  f.save('t3-workflow.json',target);
+  assert.throws(()=>invoke({...input,head_sha:'b'.repeat(40)}),/exact PR head/);
+  target.relocation_cutoff=saveRef('late-freeze.json',{...cutoff,cutoff_at:new Date(NOW-1500).toISOString()});
+  f.save('t3-workflow.json',target);
+  assert.throws(()=>invoke(input),/GitHub head was not observed inside/);
+  target.relocation_cutoff=saveRef('unreviewed-scope.json',{...cutoff,scopeReview:undefined});
+  f.save('t3-workflow.json',target);
+  assert.throws(()=>invoke(input),/Nonempty migrated PR scope requires independent review/);
+  target.relocation_cutoff=oldCutoff;
+  f.save('t3-workflow.json',target);
+  assert.throws(()=>invoke(input),/Actual original native caller/);
+  process.env.T3CODE_THREAD_ID='new-owner';
+  const changedHead='b'.repeat(40);
+  const targetBinding={owner_native_proof:caller,pr_native_proof:{evidence_ref:f.save('target-full-pr-head.json',{url,head_sha:head,number:14})}};
+  assert.equal(invoke({op:'pr_binding_record',...f.identity,caller_proof:caller,binding_proof:targetBinding}).already_recorded,true);
+  assert.equal(f.l.db.prepare('SELECT data FROM native_pr_bindings WHERE head=?').get(head).data,originalBinding);
+  const changedIdentity={...f.identity,head_sha:changedHead};
+  assert.throws(()=>invoke({op:'pr_binding_record',...changedIdentity,caller_proof:caller,binding_proof:targetBinding}),/exact GitHub PR/);
+  const changedBinding={...targetBinding,pr_native_proof:{evidence_ref:f.save('new-current-pr-head.json',{url,head_sha:changedHead,number:14})}};
+  assert.equal(invoke({op:'pr_binding_record',...changedIdentity,caller_proof:caller,binding_proof:changedBinding}).recorded,true);
+  const renewal=invoke({op:'pr_authorization_get',...changedIdentity}).authorization;
+  assert.equal(renewal.owner_thread_id,'new-owner');
+  assert.equal(renewal.protocol,'t3_standing_scope_v1');
+  assert.equal(renewal.external_review,false);
+  assert.equal(renewal.head_sha,changedHead);
+  const relocateAction=(base,action_key)=>({...base,op:'pr_action_claim',action_key,caller_proof:caller,
+    evidence:{...base.evidence,executor_thread_id:'new-owner',
+      pr_impact:{...base.evidence.pr_impact,owner_thread_id:'new-owner'}}});
+  const ready=relocateAction(originalReady,'moved-ready');
+  ready.payload.operation='mark_ready';
+  ready.evidence.pr_draft=true;
+  ready.evidence.applicable_ci.phase='pre_ready';
+  delete ready.evidence.gatekeeper;
+  const originalContract=target.relocation_contract;
+  const originalCutoff=target.relocation_cutoff;
+  const heldBindings=structuredClone(bindings);
+  const readOnly=heldBindings.at(-1).pullRequests[0];
+  readOnly.allowedActions=[];
+  readOnly.scopeProof=saveRef('source-readonly-task.json',{source:'t3code.mcp.t3_thread_read',pages:[
+    {request:{threadId:'owner',view:'messages',afterPosition:-1},response:{thread:nativeThread('owner','project','source-env'),
+      hasMore:true,nextPosition:0,items:[{...user('launch-scope','Read-only review. Do not change PR state.'),position:0}]}},
+  ]});
+  target.relocation_contract=saveRef('read-only-binding.json',{schema_version:1,provenance,
+    bindings:heldBindings,controllerProof,sourceScheduleIds:['source-schedule']});
+  target.relocation_cutoff=saveRef('read-only-binding-cutoff.json',{...cutoff,contract_sha256:target.relocation_contract.sha256});
+  f.save('t3-workflow.json',target);
+  assert.ok(invoke({...ready,op:'pr_action_check'}).reasons.includes('outside_original_pr_action_scope'));
+  assert.equal(invoke(ready).send,false);
+  target.relocation_contract=originalContract;
+  target.relocation_cutoff=originalCutoff;
+  f.save('t3-workflow.json',target);
+  const readyPermit=invoke(ready);
+  assert.equal(readyPermit.send,true,JSON.stringify(readyPermit.reasons));
+  assert.equal(invoke({op:'pr_action_settle',action_key:readyPermit.action_key,attempt_id:readyPermit.attempt_id,
+    caller_proof:caller,outcome:'sent',receipt_ref:f.save('marked-ready.json',{url,head_sha:head,draft:false,state:'open'})}).state,'sent');
+  assert.equal(invoke({...ready,action_key:'duplicate-ready'}).send,false);
+  const slack=relocateAction(originalSlack,'moved-slack');
+  assert.ok(invoke(slack).reasons.includes('Yang_authorization_required:slack_message'));
+  const result=invoke(input);
+  assert.equal(result.send,true,JSON.stringify(result.reasons));
+  assert.equal(invoke({...input,action_key:'duplicate-rebinding'}).send,false);
+  const ambiguous=f.save('ambiguous-provider-effect.json',{transport_error:true});
+  assert.equal(invoke({op:'pr_action_settle',action_key:result.action_key,attempt_id:result.attempt_id,
+    caller_proof:caller,outcome:'uncertain',receipt_ref:ambiguous}).state,'uncertain');
+  assert.equal(invoke({...input,action_key:'retry-after-unknown'}).send,false);
+  const merged=f.save('verified-merge.json',{expected_head_sha:head,pr_url:url,response:{merged:true,sha:'c'.repeat(40)}});
+  assert.equal(invoke({op:'pr_action_reconcile',action_key:result.action_key,attempt_id:result.attempt_id,
+    caller_proof:caller,outcome:'sent',receipt_ref:merged}).state,'sent');
+  assert.equal(invoke({...input,action_key:'retry-after-reconcile'}).send,false);
+
+  const slackText=`${url} head ${head}\n允许发送 Slack 消息`;
+  const slackProof={source:'t3code.mcp.t3_thread_read',evidence_ref:f.save('target-slack-approval.json',{
+    thread:nativeThread('new-owner','new-project','target-env'),items:[user('target-slack-direct',slackText)],
+  })};
+  assert.equal(invoke({op:'pr_authorization_record',...f.identity,caller_proof:caller,native_proof:slackProof,
+    source_message_id:'target-slack-direct',approval_categories:['slack_message'],binding_proof:{
+      owner_native_proof:caller,pr_native_proof:{evidence_ref:f.save('target-full-pr-head.json',{url,head_sha:head,number:14})},
+    }}).recorded,true);
+  slack.evidence.authorization_ref=slackProof.evidence_ref;
+  const slackPermit=invoke(slack);
+  assert.equal(slackPermit.send,true,JSON.stringify(slackPermit.reasons));
+  const slackReceipt=f.save('target-slack-receipt.json',{ok:true,channel:'CDEFAULT',ts:'123.456',message:{text:url}});
+  assert.equal(invoke({op:'pr_action_settle',action_key:slackPermit.action_key,attempt_id:slackPermit.attempt_id,
+    caller_proof:caller,outcome:'sent',receipt_ref:slackReceipt}).state,'sent');
+  assert.equal(invoke({...slack,action_key:'duplicate-slack'}).send,false);
+
+  const newProof=(id, destination, items=[])=>({source:'t3code.mcp.t3_thread_read',
+    evidence_ref:f.save(id+'.json',{thread:nativeThread(destination,'new-project','target-env',{
+      createdBy:'agent',creationSource:'mcp',providerInstanceId:'codex',model:'sol',
+    }),items})});
+  mkdirSync(join(f.root,'discovery'));
+  const candidate='github:example/service:14';
+  const requestEvidence=f.save('source-review-request.json',{html_url:url,state:'open',requested_reviewers:[{login:'author'}]});
+  f.save('discovery/candidates.json',{items:{[candidate]:{
+    canonical_id:candidate,disposition:'candidate',source:'github',source_url:url,state:'open',is_pr:true,
+    metadata_pending:false,evidence_refs:[requestEvidence],
+  }}});
+  const admitted=invoke({op:'register_review',candidate_id:candidate,review_kind:'pull_request',
+    target_url:url,request_evidence_ref:requestEvidence}).task;
+  assert.equal(admitted.data.project_id,'new-project');
+  assert.equal(admitted.data.source.thread_id,'main');
+  assert.equal(admitted.data.review.read_only,true);
+  const task=invoke({op:'register',canonical_key:'fresh-after-cutoff',objective:'Complete the original work',
+    requirements:['Record next step'],workspace:f.root,project_id:'new-project',source_message_id:'request',
+    verbatim_text:'Continue',native_proof:newProof('new-request','new-main',[user('request','Continue')])}).task;
+  const taskOwner='fresh-native-owner';
+  const linked=invoke({op:'bind_owner',task_id:task.task_id,environment_id:'target-env',thread_id:taskOwner,
+    native_proof:newProof('fresh-owner',taskOwner)});
+  assert.equal(linked.owner.thread_id,taskOwner);
+  invoke({op:'decision',task_id:task.task_id,case_id:'relocated-decision',question:'Continue?',
+    recommendation:'yes',options:[{id:'1',label:'Continue'}],evidence_refs:['fixture']});
+  const answer=invoke({op:'answer',case_id:'relocated-decision',expected_revision:1,
+    option_id:'1',source_message_id:'reply',verbatim_text:'1',
+    native_proof:newProof('new-reply','new-main',[user('reply','1')])});
+  assert.equal(answer.native.arguments.threadId,taskOwner);
+  assert.equal(answer.native.arguments.environmentId,'target-env');
+  const receipt={threadId:taskOwner,messageId:'accepted-delivery',runId:'native-run',delivery:'queued'};
+  assert.equal(invoke({op:'settle',delivery_key:answer.delivery_key,native_result:receipt}).accepted,true);
+  assert.equal(invoke({op:'settle',delivery_key:answer.delivery_key,native_result:receipt}).already_accepted,true);
+  const owner=nativeThread(taskOwner,'new-project','target-env',{providerInstanceId:'codex',model:'sol'});
+  const observed=f.save('target-decision-native-execution.json',{thread:owner,
+    items:[{type:'user_message',messageId:receipt.messageId,runId:receipt.runId,createdBy:'agent',
+      creationSource:'mcp',text:answer.native.arguments.message,textTruncated:false}],
+    recentRuns:[{runId:receipt.runId,providerInstanceId:'codex',model:'sol',status:'completed',
+      startedAt:new Date(NOW).toISOString(),completedAt:new Date(NOW+1000).toISOString()}]});
+  assert.equal(invoke({op:'observe',delivery_key:answer.delivery_key,
+    native_proof:{source:'t3code.mcp.t3_thread_read',evidence_ref:observed}}).execution_started,true);
+
+  // Post-cutover standing role succession, mutual exclusion, legacy decision answer hardening,
+  // and activate -> rotate -> pause lifecycle.
+  t.mock.timers.tick(60000);
+  const cli=(op)=>{
+    const opFile=f.save('cli-op.json',op);
+    const cliPath=fileURLToPath(new URL('../workflow.mjs',import.meta.url));
+    const res=spawnSync(process.execPath,[cliPath,'t3','ledger','--instance',f.root,'--file',opFile],{encoding:'utf8'});
+    assert.equal(res.status,0,res.stderr||res.stdout);
+    return JSON.parse(res.stdout);
+  };
+  const makeSuccession=(tag,{roles:sRoles,fromId,toId,provider='alt-provider',requiredProvider='alt-provider',
+    parentId='new-maintenance',authAtMs,launchAtMs,handoffAtMs,reviewAtMs,fromSettled=true,fromArchived=false,
+    fromActiveRun=null,toSettled=false,authCreatedBy='user',authSource='web',handoffRunId='rot-run',authRunId='rot-run',
+    handoffText,launchSender,reviewRunCount=1,reviewRecentRuns,reviewHasMore=false,reviewAfterPosition=-1,
+    reviewExtraItems=[],reviewModel='gpt-6.2-astra',reviewApproveHash}={})=>{
+    const authText=`Rotate ${sRoles.join(',')} to a new thread on ${requiredProvider??'default'}`;
+    const fromProof=saveRef(`succ-from-${tag}.json`,{
+      source:'t3code.mcp.t3_thread_read',
+      request:{threadId:fromId,view:'messages',afterPosition:10},
+      response:{
+        thread:nativeThread(fromId,'new-project','target-env',{
+          settled:fromSettled,archived:fromArchived,activeRunId:fromActiveRun,
+          createdAt:new Date(NOW-500).toISOString(),
+        }),
+        items:[
+          {position:11,type:'user_message',messageId:`auth-${tag}`,runId:authRunId,createdBy:authCreatedBy,
+            creationSource:authSource,visibility:'local',textTruncated:false,sourceThreadId:fromId,
+            updatedAt:new Date(authAtMs).toISOString(),text:authText},
+          {position:12,type:'assistant_message',messageId:`handoff-${tag}`,runId:handoffRunId,createdBy:'agent',
+            creationSource:'provider',visibility:'local',status:'completed',textTruncated:false,
+            updatedAt:new Date(handoffAtMs).toISOString(),text:handoffText??`Handed over to ${toId}`},
+        ],
+      },
+    });
+    const toProof=saveRef(`succ-to-${tag}.json`,{
+      source:'t3code.mcp.t3_thread_read',
+      request:{threadId:toId,view:'messages',afterPosition:-1},
+      response:{
+        thread:nativeThread(toId,'new-project','target-env',{providerInstanceId:provider,model:'alt-model',settled:toSettled}),
+        items:[
+          {position:0,type:'user_message',messageId:`launch-${tag}`,runId:`${toId}-r1`,createdBy:'agent',
+            creationSource:'mcp',visibility:'local',senderThreadId:launchSender===undefined?fromId:launchSender,
+            textTruncated:false,updatedAt:new Date(launchAtMs).toISOString(),text:`Take over ${sRoles.join(',')}`},
+        ],
+      },
+    });
+    const record=saveRef(`succ-record-${tag}.json`,{
+      schema_version:1,project_id:'new-project',environment_id:'target-env',roles:sRoles,
+      from_thread_id:fromId,to_thread_id:toId,required_provider_instance_id:requiredProvider,
+      authorization_message_id:`auth-${tag}`,verbatim_text:authText,handoff_message_id:`handoff-${tag}`,
+      from_proof:fromProof,to_proof:toProof,
+    });
+    const revRunId=`rev-run-${tag}`;
+    const revThreadId=`rev-thread-${tag}`;
+    const runs=reviewRecentRuns??[{runId:revRunId,ordinal:1,status:'completed',providerInstanceId:'codex',
+      model:reviewModel,executedModel:reviewModel,
+      requestedAt:new Date(reviewAtMs).toISOString(),completedAt:new Date(reviewAtMs+500).toISOString()}];
+    const reviewProof=saveRef(`succ-review-${tag}.json`,{
+      source:'t3code.mcp.t3_thread_read',
+      request:{threadId:revThreadId,view:'messages',afterPosition:reviewAfterPosition},
+      response:{
+        thread:nativeThread(revThreadId,'new-project','target-env',{
+          parentThreadId:parentId,relationshipToParent:'subagent',providerInstanceId:'codex',model:reviewModel,
+          latestRunId:revRunId,runCount:reviewRunCount,
+        }),
+        hasMore:reviewHasMore,
+        recentRuns:runs,
+        items:[
+          {position:0,type:'user_message',runId:revRunId,createdBy:'agent',creationSource:'mcp',
+            visibility:'local',textTruncated:false,text:'Audit role succession'},
+          {position:1,type:'assistant_message',runId:revRunId,createdBy:'agent',creationSource:'provider',
+            visibility:'local',status:'completed',textTruncated:false,
+            text:`APPROVE ROLE SUCCESSION ${reviewApproveHash??record.sha256}`},
+          ...reviewExtraItems,
+        ],
+      },
+    });
+    return {record,review:{...reviewProof,run_id:revRunId}};
+  };
+
+  // Pre-rotation decision under legacy main route (stores discussion_thread_id = 'new-main').
+  const legacySaved=structuredClone(target);
+  const legacyTarget={...target,control_plane:{...target.control_plane,execution:'legacy'},attention:{decision_location:'main'}};
+  f.save('t3-workflow.json',legacyTarget);
+  invoke({op:'decision',task_id:task.task_id,case_id:'pre-rotation-legacy-decision',question:'Legacy route?',
+    recommendation:'yes',options:[{id:'1',label:'Yes'}],evidence_refs:['fixture'],discussion_thread_id:'new-main'});
+  f.save('t3-workflow.json',legacySaved);
+
+  // Valid succession of main + decision_report_inbox from new-main -> hub-v2.
+  const succ1=makeSuccession('hub-v2',{
+    roles:['main','decision_report_inbox'],fromId:'new-main',toId:'hub-v2',
+    authAtMs:NOW+1000,launchAtMs:NOW+2000,handoffAtMs:NOW+3000,reviewAtMs:NOW+4000,
+  });
+  const rotated={...target,roles:{...target.roles,main:'hub-v2',decision_report_inbox:'hub-v2'},
+    relocation_role_successions:[succ1]};
+  f.save('t3-workflow.json',rotated);
+
+  // Public CLI source_lookup and idempotent double register_review on rotated relocated instance.
+  const lookupOut=cli({op:'source_lookup',task_id:'T-014'});
+  assert.equal(lookupOut.automatic_execution,false);
+  assert.equal(lookupOut.source_state,'historical_archive');
+  assert.ok(Array.isArray(lookupOut.catalog));
+  const url2='https://github.com/example/service/pull/99';
+  const cand2='github:example/service:99';
+  const req2=f.save('source-review-request-99.json',{html_url:url2,state:'open',requested_reviewers:[{login:'author'}]});
+  f.save('discovery/candidates.json',{items:{
+    [candidate]:{canonical_id:candidate,disposition:'candidate',source:'github',source_url:url,state:'open',is_pr:true,metadata_pending:false,evidence_refs:[requestEvidence]},
+    [cand2]:{canonical_id:cand2,disposition:'candidate',source:'github',source_url:url2,state:'open',is_pr:true,metadata_pending:false,evidence_refs:[req2]},
+  }});
+  const regFirst=cli({op:'register_review',candidate_id:cand2,review_kind:'pull_request',target_url:url2,request_evidence_ref:req2});
+  const regSecond=cli({op:'register_review',candidate_id:cand2,review_kind:'pull_request',target_url:url2,request_evidence_ref:req2});
+  assert.equal(regFirst.created,true);
+  assert.equal(regSecond.created,false);
+  assert.equal(regSecond.task.task_id,regFirst.task.task_id);
+  assert.equal(regFirst.task.data.project_id,'new-project');
+
+  // Mutual exclusion: retired hub rejected by register, bind_owner, and legacy-route answer;
+  // successor hub rejected from claiming original relocated PR; active hub & owner accepted.
+  assert.throws(()=>invoke({op:'register',canonical_key:'from-retired-hub',objective:'No',
+    requirements:['No'],workspace:f.root,project_id:'new-project',source_message_id:'ret-req',
+    verbatim_text:'No',native_proof:newProof('ret-req-proof','new-main',[user('ret-req','No')])}),/different workflow conversation/);
+  assert.throws(()=>invoke({op:'bind_owner',task_id:regFirst.task.task_id,environment_id:'target-env',thread_id:'new-main',
+    native_proof:newProof('bind-retired','new-main')}),/service role cannot become/);
+  assert.throws(()=>invoke({op:'bind_owner',task_id:regFirst.task.task_id,environment_id:'target-env',thread_id:'settled-worker',
+    native_proof:{source:'t3code.mcp.t3_thread_read',evidence_ref:f.save('settled-worker.json',{
+      thread:nativeThread('settled-worker','new-project','target-env',{createdBy:'agent',creationSource:'mcp',providerInstanceId:'codex',model:'sol',settled:true}),
+      items:[],
+    })}}),/settled or archived/);
+
+  const rotatedLegacy={...rotated,control_plane:{...rotated.control_plane,execution:'legacy'},attention:{decision_location:'main'}};
+  f.save('t3-workflow.json',rotatedLegacy);
+  assert.throws(()=>invoke({op:'answer',case_id:'pre-rotation-legacy-decision',expected_revision:1,
+    option_id:'1',source_message_id:'old-hub-ans',verbatim_text:'1',
+    native_proof:newProof('old-hub-ans','new-main',[user('old-hub-ans','1')])}),/different workflow conversation/);
+  const ansFromNewHub=invoke({op:'answer',case_id:'pre-rotation-legacy-decision',expected_revision:1,
+    option_id:'1',source_message_id:'new-hub-ans',verbatim_text:'1',
+    native_proof:newProof('new-hub-ans','hub-v2',[user('new-hub-ans','1')])});
+  assert.equal(ansFromNewHub.answered,true);
+  invoke({op:'decision',task_id:task.task_id,case_id:'pre-rotation-owner-decision',question:'Owner answer?',
+    recommendation:'yes',options:[{id:'1',label:'Yes'}],evidence_refs:['fixture'],discussion_thread_id:'new-main'});
+  const ansFromOwner=invoke({op:'answer',case_id:'pre-rotation-owner-decision',expected_revision:1,
+    option_id:'1',source_message_id:'owner-ans',verbatim_text:'1',
+    native_proof:newProof('owner-ans',taskOwner,[user('owner-ans','1')])});
+  assert.equal(ansFromOwner.answered,true);
+  f.save('t3-workflow.json',rotated);
+
+  // Successor hub cannot claim an original relocated PR action.
+  const hubCaller={source:'t3code.mcp.t3_thread_read',evidence_ref:join(f.root,'succ-to-hub-v2.json')};
+  process.env.T3CODE_THREAD_ID='hub-v2';
+  assert.throws(()=>invoke({...originalReady,op:'pr_action_claim',action_key:'hub-claim',caller_proof:hubCaller}),
+    /Actual original native caller/);
+  process.env.T3CODE_THREAD_ID='new-owner';
+
+  // Existing post-cutover product task owner cannot become a role successor.
+  const badOwnerSucc=makeSuccession('owner-conflict',{
+    roles:['main','decision_report_inbox'],fromId:'new-main',toId:taskOwner,
+    authAtMs:NOW+1000,launchAtMs:NOW+2000,handoffAtMs:NOW+3000,reviewAtMs:NOW+4000,
+  });
+  f.save('t3-workflow.json',{...target,roles:{...target.roles,main:taskOwner,decision_report_inbox:taskOwner},
+    relocation_role_successions:[badOwnerSucc]});
+  assert.throws(()=>invoke({op:'pending'}),/product task owner cannot hold or succeed/);
+
+  // Multi-hop role succession (hub-v2 -> hub-v3).
+  const succ2=makeSuccession('hub-v3',{
+    roles:['main','decision_report_inbox'],fromId:'hub-v2',toId:'hub-v3',
+    authAtMs:NOW+6000,launchAtMs:NOW+7000,handoffAtMs:NOW+8000,reviewAtMs:NOW+9000,
+  });
+  const rotated2={...target,roles:{...target.roles,main:'hub-v3',decision_report_inbox:'hub-v3'},
+    relocation_role_successions:[succ1,succ2]};
+  f.save('t3-workflow.json',rotated2);
+  assert.equal(invoke({op:'source_lookup',task_id:'T-014'}).source_state,'historical_archive');
+
+  // Activate -> rotate -> pause (processing: false): read/pending/settle/reconcile continue working,
+  // including settling/reconciling a pre-cutoff historical head while new claims on that head remain blocked.
+  const oldHead='9'.repeat(40);
+  f.l.db.prepare("INSERT INTO native_pr_actions VALUES (?,?,?,?,?,'claimed',?,?,NULL)").run(
+    'paused-inflight-old-head',f.identity.task_id,url,'merge',JSON.stringify({expected_head_sha:oldHead,pr_url:url,merge_method:'squash'}),
+    'inflight-old-head-1',NOW+120000);
+  const oldHeadMerged=f.save('verified-old-head-merge.json',{expected_head_sha:oldHead,pr_url:url,response:{merged:true,sha:'d'.repeat(40)}});
+  const pausedAfterRotation={...rotated,processing:false};
+  f.save('t3-workflow.json',pausedAfterRotation);
+  assert.equal(invoke({op:'source_lookup',task_id:'T-014'}).source_state,'historical_archive');
+  assert.ok(Array.isArray(invoke({op:'pending'}).tasks));
+  assert.equal(invoke({op:'pr_action_settle',action_key:'paused-inflight-old-head',attempt_id:'inflight-old-head-1',
+    caller_proof:caller,outcome:'uncertain',receipt_ref:ambiguous}).state,'uncertain');
+  assert.equal(invoke({op:'pr_action_reconcile',action_key:'paused-inflight-old-head',attempt_id:'inflight-old-head-1',
+    caller_proof:caller,outcome:'sent',receipt_ref:oldHeadMerged}).state,'sent');
+  assert.throws(()=>invoke({op:'register_review',candidate_id:cand2,review_kind:'pull_request',target_url:url2,request_evidence_ref:req2}),/Workflow paused/);
+  assert.throws(()=>invoke({...input,action_key:'paused-claim'}),/Relocation is frozen/);
+  assert.ok(invoke({...input,op:'pr_action_check'}).reasons.includes('relocation_cutoff_not_activated'));
+
+  // Active instance still rejects claiming a new action on the historical pre-cutoff head.
+  f.save('t3-workflow.json',rotated);
+  assert.throws(()=>invoke({...input,head_sha:oldHead,action_key:'new-claim-old-head',
+    payload:{...input.payload,expected_head_sha:oldHead}}),/exact PR head/);
+
+  // Incomplete relocation configuration (missing relocation_contract) fails closed.
+  for(const stripped of [
+    (()=>{const c={...rotated};delete c.relocation_contract;return c;})(),
+    (()=>{const c={...rotated};delete c.relocation_contract;delete c.relocation_cutoff;delete c.migration_stage2;return c;})(),
+  ]){
+    f.save('t3-workflow.json',stripped);
+    assert.throws(()=>invoke({op:'pending'}),/Incomplete relocation configuration/);
+  }
+
+  const missingProcessing={...rotated};delete missingProcessing.processing;
+  f.save('t3-workflow.json',missingProcessing);
+  assert.throws(()=>invoke({op:'pending'}),/explicit boolean processing state/);
+
+  // Negative succession checks: pre-activation freeze, wrong provider, non-human auth, wrong runId,
+  // wrong senderThreadId, unsettled predecessor, orphaned role, cycle/reuse, multi-run/partial/foreign review.
+  f.save('t3-workflow.json',{...rotated,processing:false,migration_stage2:{...target.migration_stage2,activation_blocked:true}});
+  assert.throws(()=>invoke({op:'pending'}),/requires an activated relocation/);
+
+  const negCases=[
+    ['wrong-provider',{provider:'wrong-provider'},/provider must match/],
+    ['non-human-auth',{authCreatedBy:'agent',authSource:'mcp'},/direct complete human authorization/],
+    ['wrong-handoff-run',{handoffRunId:'other-run'},/same run/],
+    ['missing-to-in-handoff',{handoffText:'Done without naming successor'},/same run/],
+    ['wrong-sender',{launchSender:'some-other-thread'},/natively launched by its predecessor/],
+    ['unsettled-from',{fromSettled:false,fromArchived:false},/settled or archived/],
+    ['active-from',{fromActiveRun:'still-running'},/settled or archived/],
+    ['settled-successor',{toSettled:true},/active unsettled full-access thread/],
+    ['wrong-review-sha',{reviewApproveHash:'0'.repeat(64)},/cold-start single-run independent review/],
+    ['multi-run-review',{reviewRunCount:2},/cold-start single-run independent review/],
+    ['two-recent-runs',{reviewRecentRuns:[
+      {runId:'rev-run-two-recent-runs',ordinal:1,status:'completed',providerInstanceId:'codex',model:'gpt-6.2-astra',executedModel:'gpt-6.2-astra',
+        requestedAt:new Date(NOW+4000).toISOString(),completedAt:new Date(NOW+4500).toISOString()},
+      {runId:'earlier-run',ordinal:0,status:'completed',providerInstanceId:'codex',model:'gpt-6.2-astra',executedModel:'gpt-6.2-astra',
+        requestedAt:new Date(NOW+3500).toISOString(),completedAt:new Date(NOW+3600).toISOString()},
+    ]},/cold-start single-run independent review/],
+    ['partial-review',{reviewHasMore:true},/transcript must be complete/],
+    ['offset-review',{reviewAfterPosition:0},/native message list request/],
+    ['foreign-item-run',{reviewExtraItems:[{position:2,type:'user_message',runId:'other-run',createdBy:'agent',creationSource:'mcp',visibility:'local',textTruncated:false,text:'extra'}]},/cold-start single-run independent review/],
+    ['wrong-review-model',{reviewModel:'other-model'},/cold-start single-run independent review/],
+    ['wrong-review-parent',{parentId:'new-owner'},/cold-start single-run independent review/],
+    ['reuse-existing-target',{toId:'new-discovery'},/reuse an existing or prior target thread/],
+  ];
+  for(const [tag,opts,pattern] of negCases){
+    const bad=makeSuccession(tag,{
+      roles:['main','decision_report_inbox'],fromId:'new-main',toId:`hub-${tag}`,
+      authAtMs:NOW+1000,launchAtMs:NOW+2000,handoffAtMs:NOW+3000,reviewAtMs:NOW+4000,...opts,
+    });
+    const toId=opts.toId??`hub-${tag}`;
+    f.save('t3-workflow.json',{...target,roles:{...target.roles,main:toId,decision_report_inbox:toId},
+      relocation_role_successions:[bad]});
+    assert.throws(()=>invoke({op:'pending'}),pattern,`expected rejection for ${tag}`);
+  }
+  // Orphaned role left on retired predecessor (only rotates main, leaving decision_report_inbox on new-main).
+  const partialRole=makeSuccession('orphan',{
+    roles:['main'],fromId:'new-main',toId:'hub-orphan',
+    authAtMs:NOW+1000,launchAtMs:NOW+2000,handoffAtMs:NOW+3000,reviewAtMs:NOW+4000,
+  });
+  f.save('t3-workflow.json',{...target,roles:{...target.roles,main:'hub-orphan',decision_report_inbox:'new-main'},
+    relocation_role_successions:[partialRole]});
+  assert.throws(()=>invoke({op:'pending'}),/Unified Hub roles|Retired service role cannot remain bound/);
+
+  // Splitting unified Hub (main -> hub-split-a, decision_report_inbox -> hub-split-b) is rejected.
+  const splitA=makeSuccession('split-a',{
+    roles:['main'],fromId:'new-main',toId:'hub-split-a',
+    authAtMs:NOW+1000,launchAtMs:NOW+2000,handoffAtMs:NOW+3000,reviewAtMs:NOW+4000,
+  });
+  const splitB=makeSuccession('split-b',{
+    roles:['decision_report_inbox'],fromId:'new-main',toId:'hub-split-b',
+    authAtMs:NOW+1000,launchAtMs:NOW+2000,handoffAtMs:NOW+3000,reviewAtMs:NOW+4000,
+  });
+  f.save('t3-workflow.json',{...target,roles:{...target.roles,main:'hub-split-a',decision_report_inbox:'hub-split-b'},
+    relocation_role_successions:[splitA,splitB]});
+  assert.throws(()=>invoke({op:'pending'}),/Unified Hub roles main and decision_report_inbox must remain bound to the same thread/);
+
+  // Affirmative cutover phrase check: selecting the defer option (even though present in the question)
+  // is rejected; legacy sealed contracts without provenance.approvalPhrase require a cold-start
+  // independently reviewed relocation_cutover_approval record.
+  const deferContext=saveRef('defer-context.json',{
+    source:'t3code.mcp.t3_thread_read',
+    response:{thread:{threadId:'main',projectId:'project'},items:[
+      {position:10,type:'assistant_message',createdBy:'agent',visibility:'local',textTruncated:false,
+        text:'Destination new-project. Reply CONFIRM_CUTOVER to proceed immediately, or DEFER_CUTOVER to drain the queue first.'},
+      {...user('start','DEFER_CUTOVER'),position:12},
+    ]},
+  });
+  const deferContract=saveRef('defer-contract.json',{schema_version:1,
+    provenance:{...provenance,approvalContext:deferContext},bindings,controllerProof,sourceScheduleIds:['source-schedule']});
+  f.save('t3-workflow.json',{...target,processing:false,relocation_contract:deferContract,
+    migration_stage2:{...target.migration_stage2,activation_blocked:true}});
+  assert.throws(()=>invoke({op:'pending'}),/matching the affirmative phrase/);
+
+  const legacyProv={...provenance};delete legacyProv.approvalPhrase;
+  const legacyContract=saveRef('legacy-no-phrase-contract.json',{schema_version:1,
+    provenance:legacyProv,bindings,controllerProof,sourceScheduleIds:['source-schedule']});
+  f.save('t3-workflow.json',{...target,processing:false,relocation_contract:legacyContract,
+    migration_stage2:{...target.migration_stage2,activation_blocked:true}});
+  assert.throws(()=>invoke({op:'pending'}),/verified affirmative cutover phrase/);
+
+  const phraseRecord=saveRef('cutover-phrase-rec.json',{
+    schema_version:1,project_id:'new-project',environment_id:'target-env',
+    contract_sha256:legacyContract.sha256,approval_context_sha256:provenance.approvalContext.sha256,
+    cutover_message_id:'start',approval_phrase:'CONFIRM_CUTOVER',
+  });
+  const phraseReview=saveRef('cutover-phrase-rev.json',{
+    source:'t3code.mcp.t3_thread_read',
+    request:{threadId:'phrase-rev',view:'messages',afterPosition:-1},
+    response:{
+      thread:nativeThread('phrase-rev','new-project','target-env',{
+        parentThreadId:'new-maintenance',relationshipToParent:'subagent',providerInstanceId:'codex',
+        model:'gpt-6.2-astra',latestRunId:'phrase-rev-run',runCount:1,
+      }),
+      hasMore:false,
+      recentRuns:[{runId:'phrase-rev-run',ordinal:1,status:'completed',providerInstanceId:'codex',
+        model:'gpt-6.2-astra',executedModel:'gpt-6.2-astra',
+        requestedAt:new Date(NOW+1000).toISOString(),completedAt:new Date(NOW+1500).toISOString()}],
+      items:[
+        {position:0,type:'user_message',runId:'phrase-rev-run',createdBy:'agent',creationSource:'mcp',
+          visibility:'local',textTruncated:false,text:'Verify cutover phrase'},
+        {position:1,type:'assistant_message',runId:'phrase-rev-run',createdBy:'agent',creationSource:'provider',
+          visibility:'local',status:'completed',textTruncated:false,
+          text:`APPROVE CUTOVER PHRASE ${phraseRecord.sha256}`},
+      ],
+    },
+  });
+  f.save('t3-workflow.json',{...target,processing:false,relocation_contract:legacyContract,
+    relocation_cutover_approval:{record:phraseRecord,review:{...phraseReview,run_id:'phrase-rev-run'}},
+    migration_stage2:{...target.migration_stage2,activation_blocked:true}});
+  assert.equal(invoke({op:'source_lookup',task_id:'T-014'}).source_state,'historical_archive');
 });

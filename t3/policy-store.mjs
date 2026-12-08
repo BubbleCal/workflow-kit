@@ -21,14 +21,18 @@ export function historicalPath(ledger,path){
   if(!ref)return path;
   const p=localPath(ledger.root,ref.path);need(hash(readFileSync(p))===ref.sha256,'Original source archive changed');return p;
 }
-export function readPrPolicy(ledger){
+export function readPrPolicy(ledger,options){
+  if(ledger.relocation){
+    const {config,resolveEvidence}=ledger.relocation.history;
+    return readPrPolicy({root:ledger.root,config},{resolveEvidence});
+  }
   const store=ledger.config.policy_store;
   if(store){
     need(store.schema_version===1&&store.legacy_runtime_required===false,'Unsupported native policy store');
     const value=artifact(ledger.root,store.pr_policy);
     need(value.project_id===ledger.config.project_id,'Policy snapshot belongs to another project');
     const {b,p,window,dependency}=value.policy;
-    const approval=readApprovalPolicy(ledger);
+    const approval=readApprovalPolicy(ledger,options);
     return {b,p,window,dependency,approval,version:hash(JSON.stringify({b,p,window,dependency,...(approval?{approval}:{})})),source:'instance_policy'};
   }
   need(ledger.config.control_plane?.legacy_runtime_required!==false,'Native instance policy is missing; never fall back to the legacy runtime');
@@ -39,6 +43,7 @@ export function readPrPolicy(ledger){
   return {root,b,p,window,dependency,version:hash(JSON.stringify({b,p,window,dependency})),source:'legacy_transition'};
 }
 export function originalActionReceipts(ledger){
+  if(ledger.relocation) return originalActionReceipts({root:ledger.root,config:ledger.relocation.history.config});
   const store=ledger.config.policy_store;
   if(store){
     const a=artifact(ledger.root,store.legacy_action_receipts);
@@ -51,6 +56,7 @@ export function originalActionReceipts(ledger){
   try{return db.prepare("SELECT * FROM actions WHERE kind IN ('slack_pr','merge','pr_ready')").all().map(a=>({...a,source:'legacy_read_only'}));}finally{db.close();}
 }
 export function originalSourceIndex(ledger){
+  if(ledger.relocation) return originalSourceIndex({root:ledger.root,config:ledger.relocation.history.config});
   need(ledger.config.policy_store?.original_task_source_index,'Archive the original source index first');
   const index=artifact(ledger.root,ledger.config.policy_store.original_task_source_index);
   need(index.project_id===ledger.config.project_id,'Source index belongs to another project');return index;

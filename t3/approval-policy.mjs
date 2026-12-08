@@ -7,8 +7,8 @@ const need=(v,m)=>{if(!v)throw Error(m);};
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const role=(c,k)=>typeof c.roles[k]==='string'?c.roles[k]:c.roles[k].thread_id;
 const unwrap=r=>r.structuredContent??(r.content?JSON.parse(r.content.find(c=>c.type==='text').text):r);
-function authority(c,ref,message){
-  const bytes=readFileSync(ref),saved=JSON.parse(bytes),envelope=saved.response??saved;
+function authority(c,ref,message,localProof=ref){
+  const bytes=readFileSync(localProof),saved=JSON.parse(bytes),envelope=saved.response??saved;
   need(!envelope.isError,'Native approval policy read failed');
   const r=unwrap(envelope),m=r.items?.find(m=>m.messageId===message);
   need(r.thread?.projectId===c.project_id&&[role(c,'main'),role(c,'maintenance')].includes(r.thread.threadId), 'Approval policy must come from this project Main or Maintenance');
@@ -17,12 +17,13 @@ function authority(c,ref,message){
     'Actual complete direct human three-category approval instruction required');
   return {thread_id:r.thread.threadId,message_id:m.messageId,source_at:m.updatedAt,verbatim_text:m.text,evidence_ref:ref,evidence_sha256:hash(bytes)};
 }
-export function readApprovalPolicy(l){
+export function readApprovalPolicy(l,{resolveEvidence}={}){
   const ref=l.config.approval_policy;if(!ref)return null;
   const path=resolve(l.root,ref.path);need(!relative(l.root,path).startsWith('..'),'Approval policy must stay in this instance');
   const bytes=readFileSync(path);need(hash(bytes)===ref.sha256,'Approval policy changed; reconcile explicitly');
   const p=JSON.parse(bytes);need(p.protocol==='t3_three_category_approval_v1'&&p.project_id===l.config.project_id,'Invalid native approval policy/project');
-  need(JSON.stringify(authority(l.config,p.source.evidence_ref,p.source.message_id))===JSON.stringify(p.source),'Approval policy human provenance changed');
+  const proofPath=resolveEvidence?.(p.source.evidence_ref,p.source.evidence_sha256);
+  need(JSON.stringify(authority(l.config,p.source.evidence_ref,p.source.message_id,proofPath))===JSON.stringify(p.source),'Approval policy human provenance changed');
   return p;
 }
 export function recordApprovalPolicy(l,i){

@@ -19,13 +19,17 @@ function authority(ledger){
   need(a.thread?.id==='01a1acc4-a8af-7b72-87a7-30209ea4c70c'&&text?.includes('所有任务暂停')&&text.includes(m.exempt_thread_id),'Original complete Codex human migration authority required');
   return {source:'codex_native',thread_id:a.thread.id,message_id:message.id,verbatim_text:text,evidence_ref:m.authority_ref,manifest_sha256:m.manifest_sha256};
 }
+export function readMigrationRecords(ledger,summary=false){
+    const resumptions=new Map(ledger.db.prepare('SELECT source_key,data FROM migration_resumptions').all().map(r=>[r.source_key,JSON.parse(r.data)]));
+    const rows=ledger.db.prepare('SELECT source_key,data FROM migration_records ORDER BY source_key').all().map(r=>({source_key:r.source_key,...JSON.parse(r.data),...(resumptions.has(r.source_key)?{resumption:resumptions.get(r.source_key)}:{})}));
+    return summary?rows.map(r=>({source_key:r.source_key,disposition:r.disposition,source_host:r.source_host,source_thread_id:r.source_thread_id,source_task_id:r.source_task_id,target_thread_id:r.destination?.threadId??null,source_title:r.source_title})):rows;
+}
+
 export function migrationOperation(ledger,input){
   const source=authority(ledger);
   ledger.db.exec('CREATE TABLE IF NOT EXISTS migration_records(source_key TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS migration_task_holds(task_id TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS migration_resumptions(source_key TEXT PRIMARY KEY,data TEXT NOT NULL)');
   if(input.op==='migration_list'){
-    const resumptions=new Map(ledger.db.prepare('SELECT source_key,data FROM migration_resumptions').all().map(r=>[r.source_key,JSON.parse(r.data)]));
-    const rows=ledger.db.prepare('SELECT source_key,data FROM migration_records ORDER BY source_key').all().map(r=>({source_key:r.source_key,...JSON.parse(r.data),...(resumptions.has(r.source_key)?{resumption:resumptions.get(r.source_key)}:{})}));
-    return input.summary?rows.map(r=>({source_key:r.source_key,disposition:r.disposition,source_host:r.source_host,source_thread_id:r.source_thread_id,source_task_id:r.source_task_id,target_thread_id:r.destination?.threadId??null,source_title:r.source_title})):rows;
+    return readMigrationRecords(ledger,input.summary);
   }
   return ledger.atomic(()=>{
     if(input.op==='migration_resume'){

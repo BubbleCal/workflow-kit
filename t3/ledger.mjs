@@ -5,7 +5,8 @@ import {readFileSync,statSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {inspectT3Execution} from './native-evidence.mjs';
-import {migrationOperation} from './migration.mjs';
+import {migrationOperation,readMigrationRecords} from './migration.mjs';
+import {loadRelocation} from './relocation-runtime.mjs';
 import {nativePrOperation} from './pr-authorization.mjs';
 
 const encode=JSON.stringify,hash=v=>createHash('sha256').update(encode(v)).digest('hex');
@@ -46,6 +47,7 @@ export class T3NativeLedger {
   constructor(root){
     this.root=resolve(root);this.config=JSON.parse(readFileSync(join(this.root,'t3-workflow.json'),'utf8'));
     need(['t3code','t3-native'].includes(this.config.backend)&&this.config.project_id&&this.config.roles?.main,'Verified T3-native instance configuration required');
+    this.relocation=loadRelocation(this.root,this.config);
     this.nativeControl=this.config.control_plane?.execution==='t3_native';
     this.roles=roleBindings(this.config);
     this.domainProfile=domainProfile(this.config);
@@ -56,6 +58,12 @@ export class T3NativeLedger {
       CREATE TABLE IF NOT EXISTS task_reports(report_key TEXT PRIMARY KEY,task_id TEXT NOT NULL,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS decision_history(case_id TEXT NOT NULL,revision INTEGER NOT NULL,snapshot TEXT NOT NULL,PRIMARY KEY(case_id,revision));
       CREATE TABLE IF NOT EXISTS result_deliveries(delivery_key TEXT PRIMARY KEY,case_id TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT);`);
+    if(this.relocation?.roleThreads?.size){
+      for(const row of this.db.prepare('SELECT task_id,owner FROM tasks WHERE owner IS NOT NULL').all()){
+        const ownerId=JSON.parse(row.owner)?.thread_id;
+        need(!this.relocation.roleThreads.has(ownerId),'A product task owner cannot hold or succeed a relocated service role');
+      }
+    }
   }
   close(){this.db.close();}
   // Standard Decision & Report Inbox routing applies whenever its role is bound;
@@ -88,7 +96,21 @@ export class T3NativeLedger {
     need(this.config.processing!==false&&!this.config.task_admission?.paused,'Workflow paused; no new product admission');
     const policy=this.config.task_admission?.automatic_reviews,grant=policy?.authority;
     need(policy?.enabled===true&&grant,'Automatic review admission requires standing human authority');
-    const source=human(grant.native_proof,{threads:[this.roles.main,this.roles.maintenance].filter(Boolean),project_id:this.config.project_id,excluded:this.config.authority?.agent_authored_message_ids??[],message_id:grant.source_message_id,text:grant.verbatim_text});
+    const historical=this.relocation?.history;
+    const authorityConfig=historical?.config??this.config;
+    const authorityRoles=historical?roleBindings(authorityConfig):this.roles;
+    const original=authorityConfig.task_admission?.automatic_reviews?.authority;
+    let proof=grant.native_proof;
+    if(historical){
+      need(authorityConfig.task_admission.automatic_reviews.enabled===true&&original&&
+        original.source_message_id===grant.source_message_id&&original.verbatim_text===grant.verbatim_text,
+        'Relocated review admission requires the same original standing authority');
+      proof={...original.native_proof,evidence_ref:historical.resolveEvidence(original.native_proof.evidence_ref)};
+    }
+    const source=human(proof,{threads:[authorityRoles.main,authorityRoles.maintenance].filter(Boolean),
+      project_id:authorityConfig.project_id,excluded:authorityConfig.authority?.agent_authored_message_ids??[],
+      message_id:grant.source_message_id,text:grant.verbatim_text});
+    if(historical)source.evidence_ref=original.native_proof.evidence_ref;
     need(['pull_request','document'].includes(i.review_kind),'Use an authorized read-only review kind');
     const index=JSON.parse(readFileSync(join(this.root,'discovery/candidates.json'),'utf8'));
     const c=index.items?.[i.candidate_id];
@@ -124,7 +146,8 @@ export class T3NativeLedger {
   bind(i){return this.atomic(()=>{
     const task=this.task(i.task_id),r=nativeRead(i.native_proof),t=r.thread;
     need(task&&t.threadId===i.thread_id&&t.projectId===task.data.project_id&&t.createdBy==='agent'&&t.creationSource==='mcp','Original native ordinary-owner creation/project proof required');
-    need(!Object.values(this.roles).includes(t.threadId),'A service role cannot become a product execution owner');
+    need(!Object.values(this.roles).includes(t.threadId)&&!this.relocation?.retiredRoles?.has(t.threadId),'A service role cannot become a product execution owner');
+    need(t.archived!==true&&t.settled!==true,'A settled or archived thread cannot become a product execution owner');
     if(this.config.task_admission?.independent_task_threads===true)need(!this.db.prepare('SELECT task_id,owner FROM tasks WHERE owner IS NOT NULL').all().some(row=>row.task_id!==task.task_id&&JSON.parse(row.owner).thread_id===t.threadId),'Independent tasks require separate owner threads');
     const owner={environment_id:i.environment_id,thread_id:t.threadId,provider_instance_id:t.providerInstanceId,model:t.model,runtime_mode:t.runtimeMode,evidence_ref:i.native_proof.evidence_ref};
     need(owner.environment_id===this.config.environment_id&&owner.provider_instance_id&&owner.model&&owner.runtime_mode==='full-access','Verified same-environment owner and actual Full access required');
@@ -188,8 +211,10 @@ export class T3NativeLedger {
     const c=this.db.prepare('SELECT * FROM decisions WHERE case_id=?').get(i.case_id);need(c&&c.revision===i.expected_revision,'Decision revision changed');
     const data=JSON.parse(c.data),task=this.task(c.task_id);need(task?.owner&&task.version===data.task_version,'Current original task owner and contract required');
     const location=this.decisionLocation();
-    const threads=location==='decision_report_inbox'?[this.roles.decision_report_inbox,task.owner.thread_id]
-      :this.nativeControl||location==='owner_thread'?[task.owner.thread_id]:[this.roles.main,task.owner.thread_id,data.discussion_thread_id].filter(Boolean);
+    const retired=this.relocation?.retiredRoles;
+    const threads=(location==='decision_report_inbox'?[this.roles.decision_report_inbox,task.owner.thread_id]
+      :this.nativeControl||location==='owner_thread'?[task.owner.thread_id]:[this.roles.main,task.owner.thread_id,data.discussion_thread_id].filter(Boolean))
+      .filter(id=>!retired?.has(id));
     const source=human(i.native_proof,{threads,project_id:task.data.project_id,excluded:this.config.authority?.agent_authored_message_ids??[],message_id:i.source_message_id,text:i.verbatim_text});
     need(data.options.some(o=>o.id===i.option_id),'Select an actual recorded decision option');
     const answer={option_id:i.option_id,source,revision:c.revision};
@@ -226,7 +251,7 @@ export class T3NativeLedger {
       result.tasks=result.tasks.map(({state,...t})=>({...t,recorded_outcome:state,native_execution_status:null}));
       result.decisions=result.decisions.map(({attention,snoozed_until,...d})=>({...d,historical_ledger_attention:attention,historical_ledger_snoozed_until:snoozed_until,native_attention:null}));
     }
-    if(this.config.migration?.paused){
+    if(this.config.migration?.paused&&!this.relocation){
       const records=migrationOperation(this,{op:'migration_list',summary:true});
       const counts={};for(const r of records)counts[r.disposition]=(counts[r.disposition]??0)+1;
       const resumed=migrationOperation(this,{op:'migration_list'}).filter(r=>r.resumption);
@@ -290,7 +315,9 @@ export function runT3Ledger(root,input){const ledger=new T3NativeLedger(root);tr
     need(input.task_id||input.canonical_key||input.source_key,'Exact task or source identity required');
     const index=originalSourceIndex(ledger),sources=index.sources.filter(s=>!input.source_key||s.source_key===input.source_key);
     const catalog=index.catalog.filter(t=>(!input.task_id||t.id===input.task_id)&&(!input.canonical_key||t.canonical_key===input.canonical_key)&&(!input.source_key||sources.some(s=>s.task_id===t.id)));
-    const ids=new Set(catalog.map(t=>t.id)),mappings=migrationOperation(ledger,{op:'migration_list'}).filter(r=>ids.has(r.source_task_id));
+    const ids=new Set(catalog.map(t=>t.id));
+    const records=ledger.relocation?readMigrationRecords(ledger):migrationOperation(ledger,{op:'migration_list'});
+    const mappings=records.filter(r=>ids.has(r.source_task_id));
     return {catalog,sources:sources.filter(s=>ids.has(s.task_id)),mappings,automatic_execution:false,source_state:'historical_archive'};
   }
   if(['migration_pause','migration_import','migration_list','migration_resume'].includes(input.op))return migrationOperation(ledger,input);
