@@ -7,7 +7,7 @@ Read the installed `t3-workflow.json` first: source/admission/service pauses and
 scoped migration resumptions take precedence over standing role instructions.
 A workflow refactor is not permission to resume collectors or product work.
 
-See [Interactive Setup & Reconfiguration](INTERACTIVE_SETUP.md) for configuring a brand-new project (or tuning an existing one) through multi-round interactive Q&A and `node workflow.mjs t3 init`, and [General domain profile](GENERAL_DOMAIN_PROFILE.md) for non-code instances, service roles and decision review gates.
+See [Interactive Setup & Reconfiguration](INTERACTIVE_SETUP.md) for configuring a brand-new project (or tuning an existing one) through multi-round interactive Q&A and `node workflow.mjs t3 init`, [Harness Eval & Deterministic Guards](HARNESS_EVAL_AND_GUARDS.md) for `t3 eval-harness`, `t3 lint-standup`, fail-closed `t3 sweep-candidates`, and thin modular `.workflow/t3/protocols/*.md` slimming, and [General domain profile](GENERAL_DOMAIN_PROFILE.md) for non-code instances, service roles and decision review gates.
 
 ## Standard roles
 

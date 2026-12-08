@@ -6,7 +6,7 @@ Instead, run a **short, adaptive multi-round interactive interview** so the work
 
 > **Fresh Setup vs. Existing Upgrade Boundary**
 > - **Fresh setup / explicit reconfiguration**: The user's interactive answers and final blueprint confirmation **directly serve as verified human authorization** (`setup_interview` provenance recorded in `t3-workflow.json` and `setup-interview.json`) to create the selected service threads, arm native T3 schedules, enable chosen sources, and configure automation policies right away.
-> - **Routine upgrade / migration of an existing live instance**: Still preserves paused collectors, existing task owners, and historical holds; a code/doc upgrade never silently resumes paused services unless the user explicitly asks to reconfigure them.
+> - **Routine upgrade / migration of an existing live instance**: Follow **[UPGRADE_PROTOCOL.md](UPGRADE_PROTOCOL.md)** (`t3 upgrade-plan` / `t3 upgrade-record` against `UPGRADE_MIGRATIONS.json`). On scheduled passes, Maintenance automatically checks read-only for upstream `workflow-kit` updates and—without modifying local workflow files first—notifies that project's own Unified Hub (`工作中心`) via `[INBOX_HANDOFF]` (`kind: decision`, numeric options) so the user decides whether to apply all updates, low-risk only, skip, or pick per-item; never ask natively in Maintenance and never silently resume paused services.
 
 ---
 
@@ -129,10 +129,11 @@ Once confirmed, **execute provisioning end-to-end immediately**:
      Confirm exit code `0`, `role_topology: "unified_hub"`, and `missing_standard_roles: []`.
 3. **Arm Enabled Native Schedules Immediately**:
    - For every enabled recurring service (`discovery`, `maintenance`, `daily_standup`, `architecture_steward`, `release_train`, etc.), register its native T3 schedule via `schedule_task` bound to the corresponding service thread (or Unified Hub for `daily_standup`), and read back the verified schedule IDs into `t3-workflow.json`.
-4. **Generate / Update Tailored Project `AGENTS.md`**:
-   - Keep ≤ 15 KB / ≤ 250 lines.
+4. **Generate / Update Tailored Project `AGENTS.md` & Thin On-Demand Protocols**:
+   - Keep root `AGENTS.md` compact (**target ≤ 12–13 KB**, hard cap **≤ 15 KB / ≤ 250 lines**; see [HARNESS_EVAL_AND_GUARDS.md](HARNESS_EVAL_AND_GUARDS.md)).
+   - Place low-frequency specialized rules (PR/vote ops, benchmark templates, cloud/VM hygiene, harness eval/sweep) in `.workflow/t3/protocols/*.md` loaded on demand with zero rule loss.
    - Include **only** the policies, standing roles, model routing, verification rules, review gates, and approval boundaries the user actually selected — no unrelated defaults from other projects.
-   - Reference `<workflow-kit>` protocol docs (`T3_NATIVE_WORKFLOW.md`, `DECISION_REPORT_INBOX.md`, `REVIEW_GATE.md`, `AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md`, `INTERACTIVE_SETUP.md`) for full details.
+   - Reference `<workflow-kit>` protocol docs (`T3_NATIVE_WORKFLOW.md`, `DECISION_REPORT_INBOX.md`, `REVIEW_GATE.md`, `AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md`, `HARNESS_EVAL_AND_GUARDS.md`, `INTERACTIVE_SETUP.md`) for full details.
 5. **Deliver Day-1 Readiness Summary**:
    - Report clickable links to every created/pinned thread, active schedule cadences, enabled features, generated file paths, and `t3 status` readback.
    - Note that the user can say **"调整工作流配置"** anytime to re-run a targeted interactive update.

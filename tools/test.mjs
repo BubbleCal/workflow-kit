@@ -10,6 +10,7 @@ try {
   cpSync(join(source,'runtime'),join(dir,'runtime'),{recursive:true});
   for(const folder of ['t3','guards'])cpSync(join(source,folder),join(dir,folder),{recursive:true});
   cpSync(join(source,'workflow.mjs'),join(dir,'workflow.mjs'));
+  cpSync(join(source,'UPGRADE_MIGRATIONS.json'),join(dir,'UPGRADE_MIGRATIONS.json'));
   const fixture={instance_id:'fixture',threads:{coordinator:'fixture-coordinator',inbox:'fixture-inbox',maintenance:'fixture-maintenance',dispatcher:'fixture-dispatcher',discovery:'fixture-discovery'},
     scope:{project_id:null,repositories:['example/service','example/client','example/format']},identity:{github_login:'test-author'},
     delivery:{slack_enabled:true,slack_channel_id:'fixture-pr-channel',ready_enabled:true,merge_enabled:true,approver_login:'test-reviewer',notion_enabled:true,notion_page_id:'fixture-notion-page'}};

@@ -9,6 +9,7 @@
 >
 > Core operating specs: [T3_NATIVE_WORKFLOW.md](T3_NATIVE_WORKFLOW.md), [REVIEW_GATE.md](REVIEW_GATE.md),
 > [AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md](AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md), [DECISION_REPORT_INBOX.md](DECISION_REPORT_INBOX.md),
+> [HARNESS_EVAL_AND_GUARDS.md](HARNESS_EVAL_AND_GUARDS.md), [UPGRADE_PROTOCOL.md](UPGRADE_PROTOCOL.md),
 > and [General domain profile](GENERAL_DOMAIN_PROFILE.md). Legacy Codex runtime instructions
 > below do not apply to a T3-native instance.
 
@@ -27,6 +28,11 @@ T3-native CLI 入口：
 node workflow.mjs t3 init --instance <project>/.workflow/t3 --file spec.json
 node workflow.mjs t3 status --instance <project>/.workflow/t3
 node workflow.mjs t3 ledger --instance <project>/.workflow/t3 --file operation.json
+node workflow.mjs t3 lint-standup --file <instance>/standup-highlights-YYYY-MM-DD.md
+node workflow.mjs t3 sweep-candidates --threads threads.json --instance <project>/.workflow/t3
+node workflow.mjs t3 eval-harness --instance <project>/.workflow/t3
+node workflow.mjs t3 upgrade-plan --instance <project>/.workflow/t3 --target-commit <sha>
+node workflow.mjs t3 upgrade-record --instance <project>/.workflow/t3 --file record.json
 node workflow.mjs test
 ```
 

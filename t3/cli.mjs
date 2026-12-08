@@ -1,6 +1,6 @@
 import {domainProfile, decisionGates, roleBindings} from './domain-profile.mjs';
-import {readFileSync} from 'node:fs';
-import {resolve,join} from 'node:path';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {dirname, resolve, join} from 'node:path';
 
 export const STANDARD_ROLES=['main','decision_report_inbox'];
 
@@ -47,6 +47,106 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
       maxInfraRetriesPerHead
     });
     output(result);return;
+  }
+  if(command==='lint-standup'){
+    const file=option('file');
+    if(!file)throw Error('Use t3 lint-standup --file <standup.md> [--strict]');
+    const {lintStandup}=await import('../guards/standup-lint.mjs');
+    const strict=args.includes('--strict');
+    const result=lintStandup(readFileSync(resolve(file),'utf8'),{strict});
+    if(!result.ok)process.exitCode=2;
+    output(result);return;
+  }
+  if(command==='sweep-candidates'){
+    for(let i=1;i<args.length;i++){
+      const token=args[i];
+      if(['--threads','--instance','--inbox','--workflow-config','--train','--preserve-pattern'].includes(token)){
+        const val=args[i+1];
+        if(!val||val.startsWith('--'))throw Error(`Option ${token} requires a value`);
+      }
+    }
+    const threadsFile=option('threads'),instance=option('instance');
+    const inboxFile=option('inbox')??(instance?join(resolve(instance),'decision-inbox.json'):undefined);
+    const wfFile=option('workflow-config')??(instance?join(resolve(instance),'t3-workflow.json'):undefined);
+    const explicitTrain=option('train');
+    const defaultTrain=instance?join(resolve(instance),'services/release-train/train.json'):undefined;
+    if(!threadsFile||!inboxFile||!wfFile){
+      throw Error('Use t3 sweep-candidates --threads <threads.json> (--instance <root> | --inbox <inbox.json> --workflow-config <config.json>) [--train <train.json>] [--preserve-pattern <regex>]');
+    }
+    const {evaluateSweepCandidates,loadRequiredJsonObject}=await import('../guards/thread-sweep.mjs');
+    const threadsPayload=JSON.parse(readFileSync(resolve(threadsFile),'utf8'));
+    const inbox=loadRequiredJsonObject(resolve(inboxFile),'inbox');
+    const workflowConfig=loadRequiredJsonObject(resolve(wfFile),'workflow-config');
+    let train=null;
+    if(explicitTrain){
+      train=loadRequiredJsonObject(resolve(explicitTrain),'train');
+    }else if(defaultTrain&&existsSync(defaultTrain)){
+      train=loadRequiredJsonObject(defaultTrain,'train');
+    }
+    output(evaluateSweepCandidates(threadsPayload,{
+      inbox,workflowConfig,train,preservePatterns:multiOption('preserve-pattern')
+    }));return;
+  }
+  if(command==='eval-harness'){
+    const instance=option('instance');
+    if(!instance)throw Error('Use t3 eval-harness --instance <root> [--threads <threads.json>] [--since <YYYY-MM-DD>] [--output <out.json>]');
+    const {evaluateHarness}=await import('../guards/eval-harness.mjs');
+    const threadsFile=option('threads');
+    const threadsPayload=threadsFile?JSON.parse(readFileSync(resolve(threadsFile),'utf8')):null;
+    const result=evaluateHarness({
+      instanceRoot:resolve(instance),
+      reportsDir:option('reports-dir')?resolve(option('reports-dir')):null,
+      inboxPath:option('inbox')?resolve(option('inbox')):null,
+      trainPath:option('train')?resolve(option('train')):null,
+      workflowConfigPath:option('workflow-config')?resolve(option('workflow-config')):null,
+      standupDir:option('standup-dir')?resolve(option('standup-dir')):null,
+      threadsPayload,
+      since:option('since')??null,
+      reviewerCutover:option('reviewer-cutover')??null,
+      expectedProvider:option('expected-provider')??null,
+      legacyProvider:option('legacy-provider')??null,
+      providerCutover:option('provider-cutover')??null
+    });
+    const outFile=option('output');
+    if(outFile){
+      const outPath=resolve(outFile);
+      mkdirSync(dirname(outPath),{recursive:true});
+      writeFileSync(outPath,JSON.stringify(result,null,2)+'\n','utf8');
+      result.written_to=outPath;
+    }
+    output(result);return;
+  }
+  if(command==='upgrade-plan'){
+    for(let i=1;i<args.length;i++){
+      const token=args[i];
+      if(['--instance','--migrations','--target-commit','--commit-summary'].includes(token)){
+        const val=args[i+1];
+        if(!val||val.startsWith('--'))throw Error(`Option ${token} requires a value`);
+      }
+    }
+    const instance=option('instance');
+    if(!instance)throw Error('Use t3 upgrade-plan --instance <root> [--migrations <UPGRADE_MIGRATIONS.json>] [--target-commit <sha>] [--commit-summary "<text>"]');
+    const {planUpgrade}=await import('./upgrade.mjs');
+    const opts={};
+    if(option('migrations'))opts.migrationsPath=resolve(option('migrations'));
+    if(option('target-commit'))opts.targetCommit=option('target-commit');
+    if(option('commit-summary'))opts.commitSummary=option('commit-summary');
+    output(planUpgrade(resolve(instance),opts));return;
+  }
+  if(command==='upgrade-record'){
+    for(let i=1;i<args.length;i++){
+      const token=args[i];
+      if(['--instance','--file','--migrations'].includes(token)){
+        const val=args[i+1];
+        if(!val||val.startsWith('--'))throw Error(`Option ${token} requires a value`);
+      }
+    }
+    const instance=option('instance'),file=option('file');
+    if(!instance||!file)throw Error('Use t3 upgrade-record --instance <root> --file <record.json> [--migrations <UPGRADE_MIGRATIONS.json>]');
+    const {recordUpgrade}=await import('./upgrade.mjs');
+    const opts={};
+    if(option('migrations'))opts.migrationsPath=resolve(option('migrations'));
+    output(recordUpgrade(resolve(instance),JSON.parse(readFileSync(resolve(file),'utf8')),opts));return;
   }
   if(command==='status'){
     const instance=option('instance');if(!instance)throw Error('Use t3 status --instance <T3-native root>');
@@ -100,6 +200,11 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 status --instance <root>',
     't3 preflight-handoff --file <handoff.txt> [--task-type implementation|research|exempt]',
     't3 classify-ci --file <checks.json> [--retired-pattern <regex>] [--vote-pattern <regex>] [--max-infra-retries <n>]',
+    't3 lint-standup --file <standup.md> [--strict]',
+    't3 sweep-candidates --threads <threads.json> --instance <root> [--train <train.json>] [--preserve-pattern <regex>]',
+    't3 eval-harness --instance <root> [--threads <threads.json>] [--since <YYYY-MM-DD>] [--output <out.json>]',
+    't3 upgrade-plan --instance <root> [--migrations <UPGRADE_MIGRATIONS.json>] [--target-commit <sha>] [--commit-summary "<text>"]',
+    't3 upgrade-record --instance <root> --file <record.json> [--migrations <UPGRADE_MIGRATIONS.json>]',
     't3 detach-runtime --instance <root> --file <native-human-proof operation.json>'
   ],execution:'T3 native tools',local_scheduler:false});
 }

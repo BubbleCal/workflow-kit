@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "migrations": [
+    {
+      "id": "2026-12-08-harness-eval-cli",
+      "introduced_in": "0.9.2",
+      "title": "Layer 4 Harness Behavioral Regression Eval CLI (`t3 eval-harness`)",
+      "mode": "auto_apply",
+      "summary": "Adds read-only `node workflow.mjs t3 eval-harness` to track Reviewer model tier cohorts, deterministic guardrail compliance, and maintenance communication/intervention trends without changing runtime behavior.",
+      "when": {},
+      "apply_steps": [
+        "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
+        "Optionally invoke `node workflow.mjs t3 eval-harness --instance <root>` during scheduled Maintenance passes."
+      ],
+      "default_option": null,
+      "options": []
+    },
+    {
+      "id": "2026-12-08-standup-dual-number-lint",
+      "introduced_in": "0.9.2",
+      "title": "Enforce Dual-Number & Fixture Lint on Standup Drafts (`t3 lint-standup`)",
+      "mode": "decision_required",
+      "summary": "Gates standup and highlight drafts with `t3 lint-standup` so every performance claim includes both relative change (%/x) and same-metric absolute values (before -> after), and warns on non-default fixtures or unqualified >10x speedups.",
+      "when": {
+        "domain_profiles": ["code"],
+        "not_feature_enabled": "standup_lint"
+      },
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Enable standard lint (block missing dual numbers; warn on non-default fixtures / unqualified >10x) (Recommended)",
+          "effect": {
+            "features": {
+              "standup_lint": {"enabled": true, "strict": false}
+            }
+          }
+        },
+        {
+          "id": "2",
+          "label": "Enable strict lint (block on warnings too, including non-default fixtures and unqualified >10x)",
+          "effect": {
+            "features": {
+              "standup_lint": {"enabled": true, "strict": true}
+            }
+          }
+        },
+        {
+          "id": "3",
+          "label": "Keep disabled for this project",
+          "effect": {"decline": true}
+        }
+      ]
+    },
+    {
+      "id": "2026-12-08-anti-pileup-auto-settle-sweep",
+      "introduced_in": "0.9.2",
+      "title": "Enable Fail-Closed Anti-Pileup Auto-Settle Sweep (`t3 sweep-candidates`)",
+      "mode": "decision_required",
+      "summary": "Allows scheduled Maintenance to run fail-closed `t3 sweep-candidates` and settle verified completed non-standing threads (0 open PRs, 0 active watches, 0 background tasks, no inbox/confidential hold) so finished tasks do not pile up.",
+      "when": {
+        "requires_role": "maintenance",
+        "not_feature_enabled": "anti_pileup_sweep"
+      },
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Enable automatic settle sweep during scheduled Maintenance passes (Recommended)",
+          "effect": {
+            "features": {
+              "anti_pileup_sweep": {"enabled": true, "dry_run_only": false}
+            }
+          }
+        },
+        {
+          "id": "2",
+          "label": "Enable report-only mode (list candidates in Maintenance reports without auto-settling)",
+          "effect": {
+            "features": {
+              "anti_pileup_sweep": {"enabled": true, "dry_run_only": true}
+            }
+          }
+        },
+        {
+          "id": "3",
+          "label": "Keep disabled (manual settle only)",
+          "effect": {"decline": true}
+        }
+      ]
+    },
+    {
+      "id": "2026-12-08-modular-thin-protocols-agents-md",
+      "introduced_in": "0.9.2",
+      "title": "Modularize Workspace `AGENTS.md` into Thin On-Demand Protocols (<= 12-13 KB)",
+      "mode": "decision_required",
+      "summary": "Offloads low-frequency operational details from a large workspace `AGENTS.md` into `.workflow/t3/protocols/*.md` loaded on demand, shrinking per-turn context bloat with zero rule loss.",
+      "when": {
+        "agents_md_min_bytes": 13000,
+        "not_feature_enabled": "modular_protocols"
+      },
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Refactor AGENTS.md to <= 12-13 KB using `.workflow/t3/protocols/*.md` (Recommended)",
+          "effect": {
+            "features": {
+              "modular_protocols": {"enabled": true}
+            }
+          }
+        },
+        {
+          "id": "2",
+          "label": "Keep current monolithic AGENTS.md as-is",
+          "effect": {"decline": true}
+        }
+      ]
+    }
+  ]
+}

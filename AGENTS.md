@@ -6,9 +6,12 @@ discovery + 2–4 adaptive interactive Q&A rounds, confirm the blueprint, and in
 enabled services immediately via `node workflow.mjs t3 init`). For installed T3
 instances, read T3_NATIVE_WORKFLOW.md, T3_ATTENTION.md, DECISION_REPORT_INBOX.md,
 REVIEW_GATE.md, AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md, RELEASE_TRAIN.md,
-COMPUTE_AND_BENCHMARKS.md and the instance t3-workflow.json. Keep workspace
-AGENTS.md concise (≤ 15 KB / ≤ 250 lines); keep detailed protocols in linked
-docs and executable guards. T3 owns runs, queues, native questions/attention,
+COMPUTE_AND_BENCHMARKS.md, HARNESS_EVAL_AND_GUARDS.md, UPGRADE_PROTOCOL.md and
+the instance t3-workflow.json. Keep workspace AGENTS.md concise (target ≤ 12–13 KB,
+hard cap ≤ 15 KB / ≤ 250 lines); offload low-frequency operational procedures into
+thin on-demand sub-protocols under `.workflow/t3/protocols/*.md` and executable
+guards (`t3 lint-standup`, `t3 sweep-candidates`, `t3 eval-harness`,
+`t3 upgrade-plan`, `t3 upgrade-record`). T3 owns runs, queues, native questions/attention,
 waits/watches and schedules. Never start a local runtime, polling/wake relay,
 Codex queue/launchd transport or another execution state machine for T3 work.
 
@@ -83,7 +86,17 @@ cache and deletion hold; run benchmarks on isolated ephemeral VMs against Golden
 Benchmark Fixtures, COMPUTE_AND_BENCHMARKS.md); do not run local tests under a
 "small probe" exception. Editing, static checks and evidence inspection stay
 local. Before queuing an `[INBOX_HANDOFF]`, pass `t3 preflight-handoff` with 0
-blockers; on CI failures, classify via `t3 classify-ci` (auto-rerun
+blockers. Honor each instance's `t3-workflow.json` feature switches: when
+`features.standup_lint.enabled === true`, pass `t3 lint-standup` before
+publishing standup/highlight drafts (passing `--strict` when
+`features.standup_lint.strict === true`); when
+`features.anti_pileup_sweep.enabled === true`, run fail-closed
+`t3 sweep-candidates` during Maintenance (auto-settling only when
+`dry_run_only !== true`). During scheduled Maintenance passes, run read-only
+`t3 eval-harness` (`HARNESS_EVAL_AND_GUARDS.md`) and automatically check
+upstream `workflow-kit` read-only via `t3 upgrade-plan` (`UPGRADE_PROTOCOL.md`),
+notifying the project's Unified Hub via `[INBOX_HANDOFF]` before modifying local
+workflow files. On CI failures, classify via `t3 classify-ci` (auto-rerun
 `infra_retryable` flakes up to 2× per head SHA, escalate vote gates with a
 native once schedule for any clock deadline). Register merged multi-repo
 upstream commits with the standing Release Train (`RELEASE_TRAIN.md`) instead

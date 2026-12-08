@@ -23,7 +23,15 @@ into natural, intuitive language rather than mechanically forwarding them). When
 upgrading a split instance, automatically merge by retaining
 `roles.decision_report_inbox` (`决策与汇报`), renaming it to `工作中心`, and
 unpinning/settling the retired old `roles.main`. Discovery and Maintenance are
-optional services.
+optional services. By default on every scheduled pass, Maintenance automatically
+performs a **read-only check for upstream `workflow-kit` updates** following
+[UPGRADE_PROTOCOL.md](UPGRADE_PROTOCOL.md): it runs `t3 upgrade-plan --target-commit <upstream_sha>`
+and, without mutating local workflow files first, queues one deduplicated
+`[INBOX_HANDOFF]` (`kind: decision`, numeric options: full update / low-risk
+only / skip this version / per-item selection) to that project's Unified Hub
+(never opening a native Ask in Maintenance). It records `notified_commit` to
+prevent repeat alerts, and only pulls/applies updates and persists verified
+human decisions via `t3 upgrade-record` after the user replies in the Hub.
 
 # Native role templates
 

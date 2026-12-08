@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased (`yang/t3code`)
+
+- Add cross-project interactive upgrade protocol (`UPGRADE_MIGRATIONS.json`, `UPGRADE_PROTOCOL.md`, `t3/upgrade.mjs`, `node workflow.mjs t3 upgrade-plan` & `t3 upgrade-record`): Maintenance automatically checks read-only for upstream updates on scheduled passes, notifies each project's own Unified Hub via `[INBOX_HANDOFF]` (`kind: decision`) before modifying local workflow files, deduplicates notifications by commit & pending migration identity, verifies native human readback proofs, and persists applied/declined/skipped state atomically with file locking.
+- Add Layer 4 behavioral regression evaluation (`node workflow.mjs t3 eval-harness`, `guards/eval-harness.mjs`) tracking Reviewer model tier cohorts, deterministic guardrail compliance, and maintenance communication/intervention trends with strict `--since` windowing.
+- Add Layer 2 deterministic guards (`node workflow.mjs t3 lint-standup`, `guards/standup-lint.mjs` for per-clause dual relative+absolute metrics and fixture caveats; `node workflow.mjs t3 sweep-candidates`, `guards/thread-sweep.mjs` for fail-closed Anti-Pileup Auto-Settle Sweep with explicit hold precedence).
+- Document Layer 1 thin on-demand sub-protocols (`.workflow/t3/protocols/*.md`, keeping root `AGENTS.md` ≤ 12–13 KB with zero rule loss) in `HARNESS_EVAL_AND_GUARDS.md`.
+- Add interactive multi-round onboarding (`INTERACTIVE_SETUP.md`, `skills/workflow-setup/SKILL.md`) and unified `node workflow.mjs t3 init` for both `code` and `general` projects.
+
 ## 0.7.1
 
 - Complete paused native-layout migrations with one owner per independent unfinished task; retain completed work and historical candidate records without granting execution.
