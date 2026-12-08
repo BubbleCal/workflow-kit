@@ -116,6 +116,55 @@
           "effect": {"decline": true}
         }
       ]
+    },
+    {
+      "id": "2026-12-08-maintenance-long-blocked-task-audit",
+      "introduced_in": "0.9.3",
+      "title": "Enable Periodic Long-Blocked Task Audit & Bundled Hub Escalation (`t3 blocked-candidates`)",
+      "mode": "decision_required",
+      "summary": "Adds long-blocked task auditing to scheduled Maintenance (`failed`/`interrupted` threads, positive `idle >24h`, verified continuous `APPROVED+CLEAN >24h`, and `DIRTY`/`UNSTABLE`/active-vote/`Draft >48h` PRs) while excluding standing services, explicit holds, external colleague PR watches, and open inbox items, bundling new blockers into one deduplicated `[INBOX_HANDOFF]` (`kind: decision`) to the Unified Hub.",
+      "when": {
+        "requires_role": "maintenance",
+        "not_feature_enabled": "blocked_task_audit"
+      },
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Enable periodic long-blocked task audit with bundled Hub escalation (24h idle / 24h continuous APPROVED+CLEAN / 48h stalled PR) (Recommended)",
+          "effect": {
+            "features": {
+              "blocked_task_audit": {
+                "enabled": true,
+                "escalate_to_hub": true,
+                "idle_hours": 24,
+                "approved_clean_hours": 24,
+                "pr_stalled_hours": 48
+              }
+            }
+          }
+        },
+        {
+          "id": "2",
+          "label": "Enable report-only mode in Maintenance logs (do not escalate to the Unified Hub)",
+          "effect": {
+            "features": {
+              "blocked_task_audit": {
+                "enabled": true,
+                "escalate_to_hub": false,
+                "idle_hours": 24,
+                "approved_clean_hours": 24,
+                "pr_stalled_hours": 48
+              }
+            }
+          }
+        },
+        {
+          "id": "3",
+          "label": "Keep disabled for this project",
+          "effect": {"decline": true}
+        }
+      ]
     }
   ]
 }

@@ -10,8 +10,9 @@ COMPUTE_AND_BENCHMARKS.md, HARNESS_EVAL_AND_GUARDS.md, UPGRADE_PROTOCOL.md and
 the instance t3-workflow.json. Keep workspace AGENTS.md concise (target ≤ 12–13 KB,
 hard cap ≤ 15 KB / ≤ 250 lines); offload low-frequency operational procedures into
 thin on-demand sub-protocols under `.workflow/t3/protocols/*.md` and executable
-guards (`t3 lint-standup`, `t3 sweep-candidates`, `t3 eval-harness`,
-`t3 upgrade-plan`, `t3 upgrade-record`). T3 owns runs, queues, native questions/attention,
+guards (`t3 lint-standup`, `t3 sweep-candidates`, `t3 blocked-candidates`,
+`t3 route-blocked-reply`, `t3 eval-harness`, `t3 upgrade-plan`,
+`t3 upgrade-record`). T3 owns runs, queues, native questions/attention,
 waits/watches and schedules. Never start a local runtime, polling/wake relay,
 Codex queue/launchd transport or another execution state machine for T3 work.
 
@@ -92,7 +93,12 @@ publishing standup/highlight drafts (passing `--strict` when
 `features.standup_lint.strict === true`); when
 `features.anti_pileup_sweep.enabled === true`, run fail-closed
 `t3 sweep-candidates` during Maintenance (auto-settling only when
-`dry_run_only !== true`). During scheduled Maintenance passes, run read-only
+`dry_run_only !== true`); when `features.blocked_task_audit.enabled === true`,
+run `t3 blocked-candidates --respect-feature-gate` during Maintenance and
+escalate new long-blocked tasks in one deduplicated bundled `[INBOX_HANDOFF]`
+to the Unified Hub (when `escalate_to_hub !== false`; Hub routes replies per
+member via `t3 route-blocked-reply` / `t3 reconcile-blocked-dispatch`, and
+Maintenance never unilaterally closes or merges business PRs). During scheduled Maintenance passes, run read-only
 `t3 eval-harness` (`HARNESS_EVAL_AND_GUARDS.md`) and automatically check
 upstream `workflow-kit` read-only via `t3 upgrade-plan` (`UPGRADE_PROTOCOL.md`),
 notifying the project's Unified Hub via `[INBOX_HANDOFF]` before modifying local

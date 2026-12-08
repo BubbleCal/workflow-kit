@@ -1,6 +1,6 @@
 # Durable runtime schedules
 
-> **T3-native Maintenance Default Check:** On T3-native instances (`T3_NATIVE_WORKFLOW.md`), Maintenance runs on a native T3 schedule (`schedule_task`) and **by default automatically checks read-only for upstream `workflow-kit` updates** via `node workflow.mjs t3 upgrade-plan` (`UPGRADE_PROTOCOL.md`). When a new upstream commit is found, Maintenance does not edit local workflow files until approved; it notifies that project's Unified Hub via `[INBOX_HANDOFF]` (`kind: decision`) and deduplicates via `last_notified_commit` / `skipped_commits`.
+> **T3-native Maintenance Default Check:** On T3-native instances (`T3_NATIVE_WORKFLOW.md`), Maintenance runs on a native T3 schedule (`schedule_task`) and **by default automatically checks read-only for upstream `workflow-kit` updates** via `node workflow.mjs t3 upgrade-plan` (`UPGRADE_PROTOCOL.md`). When a new upstream commit is found, Maintenance does not edit local workflow files until approved; it notifies that project's Unified Hub via `[INBOX_HANDOFF]` (`kind: decision`) and deduplicates via `last_notified_commit` / `skipped_commits`. When `features.blocked_task_audit.enabled === true`, scheduled Maintenance also runs `node workflow.mjs t3 blocked-candidates --respect-feature-gate` (`HARNESS_EVAL_AND_GUARDS.md`) and escalates newly long-blocked tasks in one deduplicated bundled `[INBOX_HANDOFF]` to the Unified Hub.
 
 运行时定时器与 GitHub、原生 schedule producer 共用事件账本和 owner queue。它只产生到期事件；执行、研究方向和验收仍由原任务负责人承担。实例默认没有启用的运行时定时器。
 

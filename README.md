@@ -30,6 +30,7 @@ node workflow.mjs t3 status --instance <project>/.workflow/t3
 node workflow.mjs t3 ledger --instance <project>/.workflow/t3 --file operation.json
 node workflow.mjs t3 lint-standup --file <instance>/standup-highlights-YYYY-MM-DD.md
 node workflow.mjs t3 sweep-candidates --threads threads.json --instance <project>/.workflow/t3
+node workflow.mjs t3 blocked-candidates --threads threads.json --instance <project>/.workflow/t3 --respect-feature-gate
 node workflow.mjs t3 eval-harness --instance <project>/.workflow/t3
 node workflow.mjs t3 upgrade-plan --instance <project>/.workflow/t3 --target-commit <sha>
 node workflow.mjs t3 upgrade-record --instance <project>/.workflow/t3 --file record.json

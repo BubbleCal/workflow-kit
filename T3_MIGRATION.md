@@ -1,6 +1,6 @@
 # T3 Code migration preparation
 
-> **Cross-Project `workflow-kit` Upgrades:** By default, each project's Maintenance role automatically checks read-only for upstream `workflow-kit` updates via `t3 upgrade-plan` (`UPGRADE_MIGRATIONS.json`), notifies that project's own Unified Hub via `[INBOX_HANDOFF]` (`kind: decision`) before modifying local workflow files, deduplicates by commit & migration identity, and persists verified human decisions via `t3 upgrade-record`. See **[UPGRADE_PROTOCOL.md](UPGRADE_PROTOCOL.md)**.
+> **Cross-Project `workflow-kit` Upgrades:** By default, each project's Maintenance role automatically checks read-only for upstream `workflow-kit` updates via `t3 upgrade-plan` (`UPGRADE_MIGRATIONS.json`), notifies that project's own Unified Hub via `[INBOX_HANDOFF]` (`kind: decision`) before modifying local workflow files, deduplicates by commit & migration identity, and persists verified human decisions via `t3 upgrade-record`. When enabled via `features.blocked_task_audit`, Maintenance also runs `t3 blocked-candidates --respect-feature-gate` to audit long-blocked tasks and bundle deduplicated escalations to the Hub (`HARNESS_EVAL_AND_GUARDS.md`). See **[UPGRADE_PROTOCOL.md](UPGRADE_PROTOCOL.md)**.
 
 Prepared on 2026-11-12. Branch: `yang/t3code`, based on workflow main
 `767f7e897f1d12a3d1b19387670a1a6526dbde69`.

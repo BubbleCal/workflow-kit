@@ -116,7 +116,8 @@ test('upgrade-plan reads manifest from targetCommit via git show, deduplicates b
   assert.deepEqual(plan1.auto_apply.map(m => m.id), ['2026-12-08-harness-eval-cli']);
   assert.deepEqual(plan1.decision_required.map(m => m.id), [
     '2026-12-08-standup-dual-number-lint',
-    '2026-12-08-anti-pileup-auto-settle-sweep'
+    '2026-12-08-anti-pileup-auto-settle-sweep',
+    '2026-12-08-maintenance-long-blocked-task-audit'
   ]);
   assert.ok(plan1.inbox_handoff);
   assert.equal(preflightHandoff(plan1.inbox_handoff.payload, {taskType: 'exempt'}).ok, true);

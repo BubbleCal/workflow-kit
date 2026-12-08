@@ -87,6 +87,120 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
       inbox,workflowConfig,train,preservePatterns:multiOption('preserve-pattern')
     }));return;
   }
+  if(command==='blocked-candidates'){
+    for(let i=1;i<args.length;i++){
+      const token=args[i];
+      if(['--threads','--prs','--schedules','--instance','--inbox','--workflow-config','--state-file','--bundle-out','--authored-by','--now','--idle-hours','--approved-clean-hours','--pr-stalled-hours','--period-key','--threads-scope','--preserve-pattern'].includes(token)){
+        const val=args[i+1];
+        if(!val||val.startsWith('--'))throw Error(`Option ${token} requires a value`);
+      }
+    }
+    const threadFiles=multiOption('threads'),instance=option('instance');
+    const inboxFile=option('inbox')??(instance?join(resolve(instance),'decision-inbox.json'):undefined);
+    const wfFile=option('workflow-config')??(instance?join(resolve(instance),'t3-workflow.json'):undefined);
+    if(threadFiles.length===0||!inboxFile||!wfFile){
+      throw Error('Use t3 blocked-candidates --threads <threads.json> (--instance <root> | --inbox <inbox.json> --workflow-config <config.json>) [--prs <prs.json>] [--schedules <schedules.json>] [--state-file <obs.json>] [--bundle-out <bundle.json>] [--respect-feature-gate]');
+    }
+    const {evaluateBlockedCandidates,loadRequiredJsonObject,atomicWriteJson,withFileLock}=await import('../guards/blocked-tasks.mjs');
+    const threadsPayload=threadFiles.length===1
+      ? JSON.parse(readFileSync(resolve(threadFiles[0]),'utf8'))
+      : {pages:threadFiles.map(f=>JSON.parse(readFileSync(resolve(f),'utf8')))};
+    const inbox=loadRequiredJsonObject(resolve(inboxFile),'inbox');
+    const workflowConfig=loadRequiredJsonObject(resolve(wfFile),'workflow-config');
+    const prs=option('prs')?JSON.parse(readFileSync(resolve(option('prs')),'utf8')):null;
+    const schedules=option('schedules')?JSON.parse(readFileSync(resolve(option('schedules')),'utf8')):null;
+    const stateFile=option('state-file')?resolve(option('state-file')):null;
+    const bundleOut=option('bundle-out')?resolve(option('bundle-out')):null;
+    const numOpt=name=>{const v=option(name);if(v===undefined)return null;const n=Number(v);if(!Number.isFinite(n)||n<0)throw Error(`--${name} must be a non-negative number`);return n;};
+    const runEval=()=>{
+      let priorObservations=null;
+      if(stateFile&&existsSync(stateFile)){
+        const raw=JSON.parse(readFileSync(stateFile,'utf8'));
+        priorObservations=raw&&typeof raw==='object'&&'observations' in raw?raw.observations:raw;
+      }
+      const res=evaluateBlockedCandidates(threadsPayload,{
+        inbox,workflowConfig,prs,schedules,
+        authoredLogins:multiOption('authored-by'),
+        now:option('now')??null,
+        idleHours:numOpt('idle-hours'),
+        approvedCleanHours:numOpt('approved-clean-hours'),
+        prStalledHours:numOpt('pr-stalled-hours'),
+        periodKey:option('period-key')??null,
+        threadsScope:option('threads-scope')??null,
+        preservePatterns:multiOption('preserve-pattern'),
+        priorObservations,
+        respectFeatureGate:args.includes('--respect-feature-gate'),
+        bundleRef:bundleOut
+      });
+      if(stateFile)atomicWriteJson(stateFile,{observations:res.next_observations});
+      return res;
+    };
+    const res=stateFile?withFileLock(stateFile,runEval):runEval();
+    if(bundleOut&&res.inbox_handoff){
+      withFileLock(bundleOut,()=>{
+        if(existsSync(bundleOut)){
+          const existingBundle=JSON.parse(readFileSync(bundleOut,'utf8'));
+          const sameEk=existingBundle&&typeof existingBundle==='object'&&existingBundle.event_key===res.inbox_handoff.event_key;
+          const sameTargets=existingBundle&&typeof existingBundle==='object'&&JSON.stringify(existingBundle.routing_targets)===JSON.stringify(res.inbox_handoff.routing_targets);
+          if(!(sameEk&&sameTargets)){
+            const existingEk=existingBundle&&typeof existingBundle==='object'?existingBundle.event_key:null;
+            throw Error(`Refusing to overwrite immutable bundle ${bundleOut} (existing event_key="${existingEk}") with different event_key/routing_targets ("${res.inbox_handoff.event_key}"); use a per-event path`);
+          }
+          return;
+        }
+        atomicWriteJson(bundleOut,res.inbox_handoff);
+      });
+    }
+    output(res);return;
+  }
+  if(command==='route-blocked-reply'){
+    for(let i=1;i<args.length;i++){
+      const token=args[i];
+      if(['--bundle','--reply','--state-file','--expected-event-key','--now'].includes(token)){
+        const val=args[i+1];
+        if(!val||val.startsWith('--'))throw Error(`Option ${token} requires a value`);
+      }
+    }
+    const bundleFile=option('bundle'),reply=option('reply'),stateFile=option('state-file');
+    if(!bundleFile||!reply||!stateFile)throw Error('Use t3 route-blocked-reply --bundle <bundle.json> --reply <reply> --state-file <state.json> [--expected-event-key <ek>] [--now <ISO>]');
+    const {routeBlockedBundleReply,loadRequiredJsonObject,withFileLock,atomicWriteJson}=await import('../guards/blocked-tasks.mjs');
+    const bundle=loadRequiredJsonObject(resolve(bundleFile),'bundle');
+    const statePath=resolve(stateFile);
+    const res=withFileLock(statePath,()=>{
+      const state=existsSync(statePath)?JSON.parse(readFileSync(statePath,'utf8')):{};
+      const out=routeBlockedBundleReply(bundle,reply,state,{now:option('now')??null,expectedEventKey:option('expected-event-key')??null});
+      atomicWriteJson(statePath,out.state);
+      return out;
+    });
+    output(res);return;
+  }
+  if(command==='reconcile-blocked-dispatch'){
+    for(let i=1;i<args.length;i++){
+      const token=args[i];
+      if(['--bundle','--state-file','--member-id','--outcome','--message-id','--evidence-ref','--now'].includes(token)){
+        const val=args[i+1];
+        if(!val||val.startsWith('--'))throw Error(`Option ${token} requires a value`);
+      }
+    }
+    const bundleFile=option('bundle'),stateFile=option('state-file'),memberId=option('member-id'),outcome=option('outcome');
+    if(!bundleFile||!stateFile||!memberId||!outcome){
+      throw Error('Use t3 reconcile-blocked-dispatch --bundle <bundle.json> --state-file <state.json> --member-id <id> --outcome confirmed_delivered|confirmed_not_delivered [--message-id <id>] [--evidence-ref <path>]');
+    }
+    const {reconcileBlockedBundleDispatch,loadRequiredJsonObject,withFileLock,atomicWriteJson}=await import('../guards/blocked-tasks.mjs');
+    const bundle=loadRequiredJsonObject(resolve(bundleFile),'bundle');
+    const statePath=resolve(stateFile);
+    const res=withFileLock(statePath,()=>{
+      const state=loadRequiredJsonObject(statePath,'state-file');
+      const out=reconcileBlockedBundleDispatch(bundle,memberId,outcome,state,{
+        messageId:option('message-id')??null,
+        evidenceRef:option('evidence-ref')??null,
+        now:option('now')??null
+      });
+      atomicWriteJson(statePath,out.state);
+      return out;
+    });
+    output(res);return;
+  }
   if(command==='eval-harness'){
     const instance=option('instance');
     if(!instance)throw Error('Use t3 eval-harness --instance <root> [--threads <threads.json>] [--since <YYYY-MM-DD>] [--output <out.json>]');
@@ -202,6 +316,9 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 classify-ci --file <checks.json> [--retired-pattern <regex>] [--vote-pattern <regex>] [--max-infra-retries <n>]',
     't3 lint-standup --file <standup.md> [--strict]',
     't3 sweep-candidates --threads <threads.json> --instance <root> [--train <train.json>] [--preserve-pattern <regex>]',
+    't3 blocked-candidates --threads <threads.json> --instance <root> [--prs <prs.json>] [--schedules <schedules.json>] [--state-file <obs.json>] [--bundle-out <bundle.json>] [--respect-feature-gate]',
+    't3 route-blocked-reply --bundle <bundle.json> --reply <choice> --state-file <state.json>',
+    't3 reconcile-blocked-dispatch --bundle <bundle.json> --state-file <state.json> --member-id <id> --outcome confirmed_delivered|confirmed_not_delivered',
     't3 eval-harness --instance <root> [--threads <threads.json>] [--since <YYYY-MM-DD>] [--output <out.json>]',
     't3 upgrade-plan --instance <root> [--migrations <UPGRADE_MIGRATIONS.json>] [--target-commit <sha>] [--commit-summary "<text>"]',
     't3 upgrade-record --instance <root> --file <record.json> [--migrations <UPGRADE_MIGRATIONS.json>]',

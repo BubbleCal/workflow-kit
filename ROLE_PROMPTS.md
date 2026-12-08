@@ -32,6 +32,12 @@ only / skip this version / per-item selection) to that project's Unified Hub
 (never opening a native Ask in Maintenance). It records `notified_commit` to
 prevent repeat alerts, and only pulls/applies updates and persists verified
 human decisions via `t3 upgrade-record` after the user replies in the Hub.
+When `features.blocked_task_audit.enabled === true`, Maintenance also runs
+`t3 blocked-candidates --respect-feature-gate` on every scheduled pass
+([HARNESS_EVAL_AND_GUARDS.md](HARNESS_EVAL_AND_GUARDS.md)) to detect long-blocked
+business threads and authored PRs, bundling new blockers into one deduplicated
+`[INBOX_HANDOFF]` (`kind: decision`) to the project's Unified Hub without
+unilaterally merging or closing business PRs.
 
 # Native role templates
 

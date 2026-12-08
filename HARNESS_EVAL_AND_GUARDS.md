@@ -50,6 +50,32 @@ node workflow.mjs t3 sweep-candidates \
   - Excludes all standing services discovered from `t3-workflow.json`, pinned threads, non-`completed`/`done` threads (bare `idle` is never treated as completed), any thread in `active_item` / `open_decisions` / `pending_completions`, any explicit hold (`confidential_no_standup: true`, `owner_settleable: false`, `auto-archived-private`, `settled: false`, or matching `preserve_patterns` in either thread metadata or inbox history), active Release Train items, open/draft or unknown/`null`-state PRs (checking both `openPullRequestCount` and `pullRequests`), any positive watch across `watching` / `activeWatchCount` / per-PR `watching: true`, and non-empty or missing background task evidence.
 - **Verified auto-settle criteria**: Only threads passing every guard AND backed by a positive closure signal (`release_train_completed`, `archived_readonly_review_or_delegate`, or `inbox_resolved_closure`) enter `settle_candidates`; ambiguous completed threads are separated into `manual_review_candidates`.
 
+### 3. Long-Blocked Task Auditor & Two-Phase Bundled Hub Reply Router (`t3 blocked-candidates`)
+
+Run during scheduled Maintenance passes (gated on `features.blocked_task_audit.enabled === true` when invoked with `--respect-feature-gate`):
+
+```sh
+node workflow.mjs t3 blocked-candidates \
+  --threads /tmp/threads.json \
+  --instance <project>/.workflow/t3 \
+  [--prs /tmp/prs.json] \
+  [--schedules /tmp/schedules.json] \
+  [--state-file <instance>/reports/maintenance/blocked-audit-observations.json] \
+  [--respect-feature-gate]
+```
+
+- **Four deterministic blocker rules**:
+  - **(a) `thread_failed_or_interrupted`**: Unsettled non-active thread in `failed`/`interrupted` state (or `latestTerminalStatus` failed on the current `latestRunId`) without recovery or a newer queued/starting/completed run.
+  - **(b) `thread_idle_stalled_24h`**: Unsettled thread with positive `status == "idle"` (never `"waiting"`), not snoozed, not `blockedOnThreadWait`, no active schedule, `pendingBackgroundTasks == []` (missing/null goes to `incomplete_evidence`), and 0 progress >= `idle_hours` (default `24h`, excluding healthy actively watched open PRs awaiting review).
+  - **(c) `pr_approved_clean_unmerged_24h`**: Authored open non-draft PR continuously `APPROVED + CLEAN` >= `approved_clean_hours` (default `24h`), requiring transition proof (`approvedAndCleanSince`, OR all three of `approvedAt` + `checksCompletedAt` + `cleanSince`/`mergeStateChangedAt`; missing proof stays in `tracking_approved_clean`, and any newer CI check completion or mergeability transition resets the continuous window).
+  - **(d) `pr_stalled_48h` & Active Vote Checks**: Authored open PR stalled >= `pr_stalled_hours` (default `48h`) in `DIRTY`/`CONFLICTING`, `UNSTABLE`, or `Draft`, plus active-pending vote checks gated behind `isVoteActivelyPending` (`format-waived` label and `voteStatus: "waived"` suppress all three vote signals): `pr_vote_deadline_reached`, `pr_vote_missing_deadline_wake` (requiring a PR-specific enabled `once` wake aligned to `voteDeadline`), and `pr_format_spec_vote_48h`.
+- **Strict exclusions & coverage gates**:
+  - Excludes all standing services from `t3-workflow.json`, pinned/settled threads, subagents (`relationshipToParent == "subagent"` / `isDelegate`; ordinary forks are NOT excluded), explicit holds, external colleagues' PR watches (requiring positive ownership evidence when no GitHub login is configured), and open items in `decision-inbox.json` (`active_item` / `open_decisions` / `pending_completions`; resolved `recent_forwarded` entries with `settled: false` do NOT suppress later independent failures, and per-PR matching ensures an open PR A never hides sibling PR B on the same owner).
+  - Orphan PR classification runs only when full thread coverage is proven (`threads_scope == "all"`, `nextCursor == null`, and deduped count equals native `total`), while PRs linked to excluded/held owners are retained before the orphan pass.
+- **Anti-spam bundled reporting & two-phase Hub routing**:
+  - Bundles new blockers into **one deduplicated `[INBOX_HANDOFF]` (`kind: decision`, `owner_settleable: false`, stable `event_key` from `period_key` + sorted `member_id` fingerprint)** passing `t3 preflight-handoff --task-type exempt`. Maintenance never merges or closes business PRs unilaterally; true orphan PRs offer ownership-confirmation options only.
+  - The Unified Hub routes per-member replies (`B1`, `A2+B1`, or `1`/`2`) directly to each member's canonical **`business_owner_thread_id`** via `t3 route-blocked-reply` (persisting `pending_dispatches` with `resend_allowed: false` before sending so interrupted deliveries require readback reconciliation via `t3 reconcile-blocked-dispatch` before any retry, while unselected members remain open).
+
 ---
 
 ## Layer 4 — Lightweight Behavioral Regression Evaluation (`t3 eval-harness`)

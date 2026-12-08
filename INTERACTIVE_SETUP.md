@@ -128,7 +128,7 @@ Once confirmed, **execute provisioning end-to-end immediately**:
      ```
      Confirm exit code `0`, `role_topology: "unified_hub"`, and `missing_standard_roles: []`.
 3. **Arm Enabled Native Schedules Immediately**:
-   - For every enabled recurring service (`discovery`, `maintenance`, `daily_standup`, `architecture_steward`, `release_train`, etc.), register its native T3 schedule via `schedule_task` bound to the corresponding service thread (or Unified Hub for `daily_standup`), and read back the verified schedule IDs into `t3-workflow.json`.
+   - For every enabled recurring service (`discovery`, `maintenance`, `daily_standup`, `architecture_steward`, `release_train`, etc.), register its native T3 schedule via `schedule_task` bound to the corresponding service thread (or Unified Hub for `daily_standup`), and read back the verified schedule IDs into `t3-workflow.json`. When `maintenance` is enabled, include `features.blocked_task_audit` in the blueprint if the user wants periodic long-blocked task detection & bundled Hub reporting (`t3 blocked-candidates --respect-feature-gate`).
 4. **Generate / Update Tailored Project `AGENTS.md` & Thin On-Demand Protocols**:
    - Keep root `AGENTS.md` compact (**target ≤ 12–13 KB**, hard cap **≤ 15 KB / ≤ 250 lines**; see [HARNESS_EVAL_AND_GUARDS.md](HARNESS_EVAL_AND_GUARDS.md)).
    - Place low-frequency specialized rules (PR/vote ops, benchmark templates, cloud/VM hygiene, harness eval/sweep) in `.workflow/t3/protocols/*.md` loaded on demand with zero rule loss.

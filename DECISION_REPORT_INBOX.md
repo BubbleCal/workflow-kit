@@ -218,6 +218,15 @@ links: <PR / issue / absolute report path>
      timestamp and its scope to `owner_thread_id` with
      `t3_thread_send(mode: "queue")`. Move the item to `recent_forwarded` with
      the receipt.
+   - **Bundled Maintenance Blocked-Tasks Decision (`routing_targets` present)**:
+     do **not** route business execution choices back to Maintenance. Use
+     `node workflow.mjs t3 route-blocked-reply` to resolve per-member choices
+     (`B1`, `A2+B1`, `1`/`2`) directly to each member's canonical
+     `business_owner_thread_id` (recording `pending_dispatches` with
+     `resend_allowed: false` before sending, keeping unselected members open,
+     and reconciling receipts or interrupted deliveries via
+     `t3 reconcile-blocked-dispatch`). True orphan PRs (`is_orphan: true`)
+     only offer ownership-confirmation or hold options first.
    - **Confirmed completion (`1` etc.)**: `t3_thread_organize(action: "settle")`
      the owner, then move the item to `recent_settled`. If Yang adds follow-up
      work, forward it instead of settling.
