@@ -76,6 +76,24 @@ node workflow.mjs t3 blocked-candidates \
   - Bundles new blockers into **one deduplicated `[INBOX_HANDOFF]` (`kind: decision`, `owner_settleable: false`, stable `event_key` from `period_key` + sorted `member_id` fingerprint)** passing `t3 preflight-handoff --task-type exempt`. Maintenance never merges or closes business PRs unilaterally; true orphan PRs offer ownership-confirmation options only.
   - The Unified Hub routes per-member replies (`B1`, `A2+B1`, or `1`/`2`) directly to each member's canonical **`business_owner_thread_id`** via `t3 route-blocked-reply` (persisting `pending_dispatches` with `resend_allowed: false` before sending so interrupted deliveries require readback reconciliation via `t3 reconcile-blocked-dispatch` before any retry, while unselected members remain open).
 
+### 4. Bounded Single-Crate Pre-Push Verification (`t3 pre-push`)
+
+Run before `git push` triggers remote CI on Rust/Python changes (eliminates avoidable compile/lint CI retries without ever running `--workspace` locally):
+
+```sh
+node workflow.mjs t3 pre-push --cwd <worktree> --base origin/main [--max-crates 6] [--max-slots 2] [--jobs 4] [--dry-run]
+```
+
+- Auto-detects affected crates across root or nested Cargo workspaces (honoring `[workspace] members` and `exclude`), fails closed if affected crates exceed `--max-crates`, bounds concurrent local builds with OS-locked slots (`--max-slots`, `SIGKILL`-safe) + `CARGO_BUILD_JOBS`, auto-enables `sccache` when installed, and runs `cargo fmt --check`, `cargo check -p <crate> --tests`, `cargo clippy -p <crate> --tests -- -D warnings`, rustdoc lint (`RUSTDOCFLAGS="-D warnings"`), optional repo `ci/check_module_size.py`, and `ruff` checks on changed `.py` files.
+
+### 5. Issue-Tracker Completion Four-Layer Closed Loop
+
+Never rely on agent memory to keep issue trackers synchronized after PR merges:
+1. **Owner Closeout + Hard Preflight (`t3 preflight-handoff --file <handoff.txt> --instance <root>`)**: Keep ticket assignee unchanged during intake/investigation (anti-collision). Once a PR merges into `main` and full issue scope is complete (no explicit open acceptance gate), the owner updates every linked tracker issue's `assignee` (to the canonical project owner, without overwriting another active teammate) and `state = Done`, verifies readback, and fills `issue_updated: <ID> -> Done / <Assignee>` (or `kept-open (<reason>)`) for each linked ticket. When `--instance` / `--workflow-config` is supplied, `t3 preflight-handoff` honors `features.velocity_prepush_two_step_gate2` (enforcing as a hard Blocker when enabled and leaving opted-out/unmigrated instances unaffected; `--exempt-ticket` supports explicit confidential holds).
+2. **Unified Hub Legacy Fallback**: If an in-flight legacy owner sends a merged ticket completion missing `issue_updated`, the Hub executes one bounded tracker update before auto-settling.
+3. **Periodic Maintenance 24h Backfill Sweep**: On scheduled passes, Maintenance cross-checks PRs merged in the past 24 hours against linked tracker issues and backfills missed `Done` / assignee updates (strictly skipping explicit open holds, teammate-claimed tickets, and confidential exemptions).
+4. **Prompt & Protocol Templates**: Embed the post-merge write-back rule in every new `bugfix` / `perf` / `feature` owner launch prompt.
+
 ---
 
 ## Layer 4 — Lightweight Behavioral Regression Evaluation (`t3 eval-harness`)

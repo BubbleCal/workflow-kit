@@ -10,7 +10,7 @@ COMPUTE_AND_BENCHMARKS.md, HARNESS_EVAL_AND_GUARDS.md, UPGRADE_PROTOCOL.md and
 the instance t3-workflow.json. Keep workspace AGENTS.md concise (target ≤ 12–13 KB,
 hard cap ≤ 15 KB / ≤ 250 lines); offload low-frequency operational procedures into
 thin on-demand sub-protocols under `.workflow/t3/protocols/*.md` and executable
-guards (`t3 lint-standup`, `t3 sweep-candidates`, `t3 blocked-candidates`,
+guards (`t3 pre-push`, `t3 lint-standup`, `t3 sweep-candidates`, `t3 blocked-candidates`,
 `t3 route-blocked-reply`, `t3 eval-harness`, `t3 upgrade-plan`,
 `t3 upgrade-record`). T3 owns runs, queues, native questions/attention,
 waits/watches and schedules. Never start a local runtime, polling/wake relay,
@@ -29,10 +29,12 @@ instance's role-split model policy (fast/standard execution model for Workers,
 strongest frontier reasoning model for Gate 1 & Gate 2 Reviewers). Every
 implementation, architecture, format/API, bugfix or benchmark task MUST pass
 the mandatory two-stage cold-start Reviewer Gate (REVIEW_GATE.md: Gate 1
-design/plan + boundary/threat-model review before coding/benchmarking + Gate 2
-exact-head diff/evidence review before merging to main or pushing to the Unified
-Hub — in Draft-CI-suppressed repos, validate locally, mark Ready once for native
-CI, then run Gate 2 on the exact green head before merge; fresh read-only
+design/plan + boundary/threat-model review before coding/benchmarking, with
+parallel VM/cache/baseline pre-warm allowed while formal bench blocks on Gate 1
+APPROVE + Two-Step Gate 2: Step 2A pre-push code convergence to `CODE_OK` after
+bounded single-crate `t3 pre-push`, followed by Step 2B exact-head green-CI
+verification issuing final `Gate2=APPROVE`; `Step2A=CODE_OK` alone never
+satisfies `t3 preflight-handoff`; fresh read-only
 `delegate_task(role: "review")` on the frontier Reviewer model each round;
 blocking findings require a contract-level reachable path & consequence class,
 first round sweeps all callers, and reviewers never waive money/data invariants;
@@ -57,7 +59,8 @@ independent review itself. Under AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md, owners run 
 mandatory Loop 3 completion-lead relay to Discovery before final completion handoff
 (batching small items, never spawning 1-line micro-tasks), Discovery applies a
 Stage-0 cheap feasibility funnel before opening worktrees/PRs and admits eligible
-non-irreversible follow-ups autonomously up to the configured concurrency cap (e.g. <=4),
+non-irreversible follow-ups autonomously up to the configured active-working-only
+concurrency caps (default `<= 4`, or dynamic 3-lane `bugfix`/`perf`/`feature` caps),
 every hotfix/revert closes its missing automated pre-check, exploratory work declares
 upfront thresholds + default Kill Dates, and blocked ambitious goals are tracked in
 IMPOSSIBLE.md for periodic re-evaluation. An agent-authored installation message grants no human
@@ -81,13 +84,16 @@ user's confirmed interactive blueprint (`INTERACTIVE_SETUP.md`) directly authori
 enabling all selected services and schedules on Day 1.
 
 Honor the installed instance's verification execution policy. For CI/VM routing,
-run correctness tests (and test builds) in CI and performance measurements/builds
+run full correctness test suites in CI and performance measurements/builds
 on managed VMs (reuse one shared `warm_dev_vm` per region with shared compiler
 cache and deletion hold; run benchmarks on isolated ephemeral VMs against Golden
-Benchmark Fixtures, COMPUTE_AND_BENCHMARKS.md); do not run local tests under a
-"small probe" exception. Editing, static checks and evidence inspection stay
+Benchmark Fixtures, COMPUTE_AND_BENCHMARKS.md); never run `--workspace` full builds
+or local benchmark probes on a shared devbox, while running bounded single-crate
+`t3 pre-push` (OS-locked slots + `CARGO_BUILD_JOBS` + `sccache`) before `git push`
+to eliminate compile/lint CI retries. Editing, static checks and evidence inspection stay
 local. Before queuing an `[INBOX_HANDOFF]`, pass `t3 preflight-handoff` with 0
-blockers. Honor each instance's `t3-workflow.json` feature switches: when
+blockers (including final exact-head `Gate2=APPROVE` and verified `issue_updated`
+on merged ticket completions). Honor each instance's `t3-workflow.json` feature switches: when
 `features.standup_lint.enabled === true`, pass `t3 lint-standup` before
 publishing standup/highlight drafts (passing `--strict` when
 `features.standup_lint.strict === true`); when

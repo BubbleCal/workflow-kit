@@ -28,6 +28,7 @@ T3-native CLI 入口：
 node workflow.mjs t3 init --instance <project>/.workflow/t3 --file spec.json
 node workflow.mjs t3 status --instance <project>/.workflow/t3
 node workflow.mjs t3 ledger --instance <project>/.workflow/t3 --file operation.json
+node workflow.mjs t3 pre-push --cwd <worktree> --base origin/main --dry-run
 node workflow.mjs t3 lint-standup --file <instance>/standup-highlights-YYYY-MM-DD.md
 node workflow.mjs t3 sweep-candidates --threads threads.json --instance <project>/.workflow/t3
 node workflow.mjs t3 blocked-candidates --threads threads.json --instance <project>/.workflow/t3 --respect-feature-gate

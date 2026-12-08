@@ -28,9 +28,16 @@ Run **before** writing non-trivial code, opening PRs, or launching benchmark job
 2. **Production Grounding (Check-First)**: Are deployment shapes, memory limits, storage tiers, index types, and target query workloads verified read-only rather than guessed?
 3. **Necessity & Scope**: Is any default-off `opt-in` flag or breaking/format version genuinely justified? Does the benchmark plan cover realistic baselines and modifiers?
 4. **Boundary & Threat-Model Statement**: Explicitly record the **asset at risk**, **supported actors**, **data guarantees**, at least **one realistic operational fault**, and the **specific operation that can cause loss**. For an exclusive wallet, list all internal writers and the trust assumption on the finalized RPC when increasing spendable capacity. Treat any stricter threat model as a design proposal with explicit cost and owner rather than silently rewriting the contract.
+5. **Parallel Cloud VM Environment Pre-Warm**: After launching Gate 1 or an architecture review request, owners MAY concurrently wake the shared `warm_dev_vm` or provision an isolated benchmark VM, warm dependency caches, and prepare public baseline datasets. **Hard boundary**: formal candidate-branch benchmark/verification execution STILL blocks until `Gate 1 APPROVE`, and ephemeral VMs MUST be cleaned up immediately if Gate 1 rejects or redirects.
 
 ### Gate 2 · Delivery & Evidence Review (Before Merge or Hub Handoff)
 Run **before** merging a PR to `main`, sending `[INBOX_HANDOFF]` (`decision` / `completion` / `review_ready`) to the Unified Hub (`工作中心`), or requesting external review:
+- **Two-Step Gate 2 Pipeline (Eliminates Serial CI × Review-Round Multiplication Without Weakening Gates)**:
+  - **Step 2A (Pre-Push / Parallel Code Convergence)**: After completing implementation and passing bounded single-crate pre-push checks (`node workflow.mjs t3 pre-push`), **BEFORE pushing heavy remote CI (or in parallel with first Draft CI)**, launch a cold-start Reviewer on the exact local diff + pre-push evidence. Iterate locally on `REVISE` findings until code converges to **`Step2A=CODE_OK(<tree_sha>)`** (0 blocking code findings), then push once for full remote CI.
+  - **Step 2B (Exact-Head Final Receipt Verification)**: Once remote CI is green on `<green_head>`:
+    - If `git diff <step2a_tree> <green_head>` is empty (byte-identical code tree), run a lightweight cold-start Reviewer verification confirming exact-head green CI, benchmark/verification evidence alignment, and zero unauthorized changes → **`Gate2=APPROVE(<ref>, rN)`**.
+    - If **any** code changed after Step 2A (e.g., to fix CI), Step 2B MUST review all newly changed code diff normally — never skip reviewing new code.
+  - **Strict Preflight Rule**: `t3 preflight-handoff` strictly requires final exact-head `Gate2=APPROVE` (or `Gate2=ESCALATE`); `Step2A=CODE_OK` alone is ALWAYS rejected.
 - **CI Sequence (Draft-CI-Suppressed vs Draft-CI-Enabled Repos)**:
   - In repositories that suppress Draft CI (e.g., `.github/workflows/ci.yml` with `draft == false`), do **not** require Gate 2 before marking Ready or run repeated manual Draft `workflow_dispatch` loops. Instead: complete local scoped/full validation while Draft → **mark the PR Ready ONCE** to trigger a single native CI run and watch natively (`watch_pull_request`, rerunning classified `infra_retryable` failures only within the existing limit in `CI_FAILURES.md`) → complete **independent Gate 2 review on that exact green-CI head before merge/handoff**. Reuse applicable exact-head evidence rather than repeating identical runs.
   - In repositories where Draft CI runs automatically, Gate 2 runs before marking a PR Ready, merging, or sending `[INBOX_HANDOFF]`.
@@ -79,6 +86,6 @@ Every task `[INBOX_HANDOFF]` sent to the Unified Hub MUST include:
 ```text
 review_gate: Gate1=APPROVE(<ref>, r1) | Gate2=APPROVE(<ref>, r1) — <1-line key risk verified/cleared>
 ```
-*(Or `Gate1=EXEMPT(tier2_low_risk) | Gate2=APPROVE(<ref>, r1)` for Tier-2 pure docs / non-safety-weakening small test fixes, `Gate1=ESCALATE(<ref>, r2)` on a pre-coding `kind: decision`, or `Gate1=APPROVE(<ref>, r1) | Gate2=ESCALATE(<ref>, r2)` summarizing both Worker and Reviewer positions.)*
+*(When using Two-Step Gate 2, you may record `Gate1=APPROVE(<ref>, r1) | Step2A=CODE_OK(<sha>) | Gate2=APPROVE(<ref>, r2)` — final `Gate2=APPROVE` is mandatory and `Step2A=CODE_OK` alone fails preflight. Tier-2 pure docs / non-safety-weakening small test fixes use `Gate1=EXEMPT(tier2_low_risk) | Gate2=APPROVE(<ref>, r1)`; pre-coding escalations use `Gate1=ESCALATE(<ref>, r2)` on `kind: decision`.)*
 
 The Unified Hub MUST check for `review_gate:` on incoming implementation/experiment handoffs and bounce any unreviewed handoff back to `owner_thread_id` before presenting to the user.

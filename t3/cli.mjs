@@ -26,10 +26,70 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     output(runT3Ledger(resolve(instance),JSON.parse(readFileSync(resolve(file),'utf8'))));return;
   }
   if(command==='preflight-handoff'){
+    for(let i=1;i<args.length;i++){
+      const token=args[i];
+      if(['--file','--task-type','--exempt-ticket','--instance','--workflow-config'].includes(token)){
+        const val=args[i+1];
+        if(!val||val.startsWith('--'))throw Error(`Option ${token} requires a value`);
+      }
+    }
     const file=option('file'),taskType=option('task-type')??'implementation';
-    if(!file)throw Error('Use t3 preflight-handoff --file <handoff.txt> [--task-type implementation|research|exempt]');
-    const {preflightHandoff}=await import('../guards/handoff-preflight.mjs');
-    const result=preflightHandoff(readFileSync(resolve(file),'utf8'),{taskType});
+    if(!file)throw Error('Use t3 preflight-handoff --file <handoff.txt> [--task-type implementation|research|exempt] [--instance <root> | --workflow-config <config.json>] [--exempt-ticket <ID>]');
+    const {preflightHandoff,shouldEnforceIssueUpdated}=await import('../guards/handoff-preflight.mjs');
+    const findUpWorkflowConfig=startDir=>{
+      let cur=resolve(startDir);
+      while(true){
+        const direct=join(cur,'t3-workflow.json');
+        if(existsSync(direct))return direct;
+        const nested=join(cur,'.workflow','t3','t3-workflow.json');
+        if(existsSync(nested))return nested;
+        const parent=dirname(cur);
+        if(parent===cur)return undefined;
+        cur=parent;
+      }
+    };
+    const instance=option('instance');
+    const explicitWf=option('workflow-config')??(instance?join(resolve(instance),'t3-workflow.json'):undefined);
+    const wfFile=explicitWf??findUpWorkflowConfig(dirname(resolve(file)))??findUpWorkflowConfig(process.cwd());
+    let enforceIssueUpdated=false;
+    if(wfFile){
+      const cfg=JSON.parse(readFileSync(resolve(wfFile),'utf8'));
+      if(!cfg||typeof cfg!=='object'||Array.isArray(cfg))throw Error(`workflow-config must be a JSON object: ${wfFile}`);
+      enforceIssueUpdated=shouldEnforceIssueUpdated(cfg);
+    }
+    if(args.includes('--enforce-issue-updated'))enforceIssueUpdated=true;
+    if(args.includes('--no-enforce-issue-updated'))enforceIssueUpdated=false;
+    const result=preflightHandoff(readFileSync(resolve(file),'utf8'),{
+      taskType,
+      exemptTickets:multiOption('exempt-ticket'),
+      enforceIssueUpdated
+    });
+    if(!result.ok)process.exitCode=2;
+    output(result);return;
+  }
+  if(command==='pre-push'){
+    for(let i=1;i<args.length;i++){
+      const token=args[i];
+      if(['--cwd','--base','--max-crates','--max-slots','--jobs','--lock-dir','--lock-timeout'].includes(token)){
+        const val=args[i+1];
+        if(!val||val.startsWith('--'))throw Error(`Option ${token} requires a value`);
+      }
+    }
+    const {runPrePush}=await import('../guards/pre-push.mjs');
+    const intOpt=(name,def)=>{const v=option(name);if(v===undefined)return def;const n=Number(v);if(!Number.isInteger(n)||n<1)throw Error(`--${name} must be an integer >= 1`);return n;};
+    const floatOpt=(name,def)=>{const v=option(name);if(v===undefined)return def;const n=Number(v);if(!Number.isFinite(n)||n<0)throw Error(`--${name} must be a finite number >= 0`);return n;};
+    const result=runPrePush({
+      cwd:option('cwd')??'.',
+      base:option('base')??'origin/main',
+      maxCrates:intOpt('max-crates',6),
+      maxSlots:intOpt('max-slots',2),
+      jobs:intOpt('jobs',4),
+      lockDir:option('lock-dir')??'/tmp',
+      lockTimeoutSec:floatOpt('lock-timeout',1800),
+      skipDoc:args.includes('--skip-doc'),
+      skipPython:args.includes('--skip-python'),
+      dryRun:args.includes('--dry-run')
+    });
     if(!result.ok)process.exitCode=2;
     output(result);return;
   }
@@ -312,7 +372,8 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 init-general --instance <root> --file <spec.json>',
     't3 ledger --instance <root> --file <operation.json>',
     't3 status --instance <root>',
-    't3 preflight-handoff --file <handoff.txt> [--task-type implementation|research|exempt]',
+    't3 preflight-handoff --file <handoff.txt> [--task-type implementation|research|exempt] [--instance <root>] [--exempt-ticket <ID>]',
+    't3 pre-push [--cwd <dir>] [--base origin/main] [--max-crates 6] [--max-slots 2] [--jobs 4] [--dry-run]',
     't3 classify-ci --file <checks.json> [--retired-pattern <regex>] [--vote-pattern <regex>] [--max-infra-retries <n>]',
     't3 lint-standup --file <standup.md> [--strict]',
     't3 sweep-candidates --threads <threads.json> --instance <root> [--train <train.json>] [--preserve-pattern <regex>]',

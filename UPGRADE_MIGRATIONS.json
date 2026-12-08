@@ -165,6 +165,53 @@
           "effect": {"decline": true}
         }
       ]
+    },
+    {
+      "id": "2026-12-08-velocity-prepush-and-two-step-gate2",
+      "introduced_in": "0.9.4",
+      "title": "Enable Bounded Local Single-Crate Pre-Push (`t3 pre-push`), Two-Step Gate 2 Pipeline & Issue-Tracker Completion Closed Loop",
+      "mode": "decision_required",
+      "summary": "Adds bounded single-crate pre-push verification (`t3 pre-push` with OS-locked concurrency slots, sccache reuse, and max-crate cap; never --workspace), Two-Step Gate 2 (`Step 2A` pre-push code convergence `CODE_OK` + `Step 2B` exact-head final `Gate2=APPROVE`), parallel Gate 1 VM pre-warm, and hard `issue_updated` enforcement on merged ticket completions.",
+      "when": {
+        "domain_profiles": ["code"],
+        "not_feature_enabled": "velocity_prepush_two_step_gate2"
+      },
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Enable pre-push single-crate gate, Two-Step Gate 2, parallel Gate 1 VM pre-warm, and merged-ticket issue_updated enforcement (Recommended)",
+          "effect": {
+            "features": {
+              "velocity_prepush_two_step_gate2": {
+                "enabled": true,
+                "pre_push_max_slots": 2,
+                "pre_push_max_crates": 6,
+                "pre_push_jobs": 4,
+                "enforce_issue_updated_on_merged_completion": true
+              }
+            }
+          }
+        },
+        {
+          "id": "2",
+          "label": "Enable Two-Step Gate 2 and merged-ticket enforcement only (skip local pre-push compile gate)",
+          "effect": {
+            "features": {
+              "velocity_prepush_two_step_gate2": {
+                "enabled": true,
+                "pre_push_enabled": false,
+                "enforce_issue_updated_on_merged_completion": true
+              }
+            }
+          }
+        },
+        {
+          "id": "3",
+          "label": "Keep disabled for this project",
+          "effect": {"decline": true}
+        }
+      ]
     }
   ]
 }

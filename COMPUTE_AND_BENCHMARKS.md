@@ -44,3 +44,25 @@ production shapes:
 4. **Universal Fast-Path Guard**: verify that claimed fast paths still trigger
    under realistic production modifiers (filters, deletes, wide projections,
    multi-segment tails, hybrid queries) and document any fallback boundary.
+
+## 3. Bounded Single-Crate Pre-Push Verification & High-Latency CI Batching
+
+- **Never run `--workspace` full builds, full test suites, or heavy benchmarks on a shared devbox.**
+- **Do run bounded single-crate pre-push checks locally before `git push`** via
+  `node workflow.mjs t3 pre-push --cwd <worktree> --base origin/main` to catch
+  formatting, compile, clippy, rustdoc, module-size, and Python lint errors in
+  seconds instead of burning remote CI cycles:
+  - Auto-detects affected crates from git diff (honoring workspace `members` / `exclude`), caps affected crates (`--max-crates 6`), acquires an OS-locked concurrency slot (`--max-slots 2`, `SIGKILL`-safe), bounds `CARGO_BUILD_JOBS=4`, and auto-enables `sccache` when installed.
+- **High-Latency CI Repositories (45–150+ min/round)**: Always batch small edits
+  into a single push, pass `t3 pre-push` AND Gate 2 **Step 2A (`CODE_OK`)**
+  locally before pushing to remote CI, and use `t3 classify-ci` for fast
+  targeted `--failed` reruns on classified `infra_retryable` flakes.
+
+## 4. Parallel Gate 1 / Architecture Review + Cloud VM Pre-Warm
+
+- After launching cold-start `Gate 1` or an architecture review request, owners
+  MAY concurrently wake `warm_dev_vm` or provision an isolated benchmark VM,
+  sync compiler/dependency caches, and prepare public baseline datasets.
+- **Hard Guardrail**: Formal candidate-branch benchmark execution STILL blocks
+  until `Gate 1 APPROVE`, and any ephemeral VM MUST be cleaned up immediately if
+  Gate 1 rejects or redirects.

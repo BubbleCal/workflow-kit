@@ -31,7 +31,9 @@ Before any task owner sends its final `kind: completion` `[INBOX_HANDOFF]` to th
 - **Autonomous Admission**: When an instance holds standing human authority for non-irreversible autonomous admission (configured in `t3-workflow.json`), `Discovery`:
   1. Reconciles live state and deduplicates against existing active/settled tasks and open PRs;
   2. Applies the **Stage-0 feasibility check** and **anti-micro-task batching**;
-  3. Enforces the instance's **autonomous concurrency cap** (recommended default: **`<= 4` concurrent autonomous tasks**, reserving capacity for direct human requests and urgent fixes);
+  3. Enforces the instance's **active-working-only concurrency caps** (excluding standing services, `pending_completions`, release-propagation waits, explicit holds, and PRs purely `waiting` on external human review):
+     - Small/conservative projects default to a single cap (`<= 4` concurrent autonomous tasks);
+     - High-throughput engineering projects may enable a **dynamic three-lane model** (`bugfix_lane` + `perf_lane` + `feature_lane`, each independently capped in `t3-workflow.json`, e.g., `8 / 8 / 8` with a per-scan launch throttle such as `max_new_launches_per_scan = 5`) so long-running perf/architecture work never starves quick bugfixes or clearly scoped features. Well-defined `feature_lane` work still requires zero unresolved human design debate and escalates at Gate 1 whenever touching public APIs, breaking formats, or production regression risks;
   4. Registers via `workflow.mjs t3 ledger`, launches on the configured Worker model tier (`hard` vs `simple`), verifies native startup via `t3_thread_read`, and binds the owner (`bind_owner`)—**never asking the human to approve routine non-irreversible follow-up admissions**.
 - **Strict Human-Gated Red Lines**: Follow-ups touching irreversible boundaries (production live trading/capital/risk changes, external payments/credentials, breaking/format changes, outbound external user messages, or destructive deletions) NEVER auto-execute; they remain strictly human-gated via the Unified Hub (`kind: decision`).
 

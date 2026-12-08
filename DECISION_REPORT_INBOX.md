@@ -99,7 +99,7 @@ unanswered ones until Yang answers or migrates them.
   `request_secret` only for a literal credential or PIN.
 - Send one deduplicated handoff to the Inbox with
   `t3_thread_send(mode: "queue")`, never `steer` or `restart`. Before sending,
-  run `node workflow.mjs t3 preflight-handoff --file <handoff.txt>` (or the
+  run `node workflow.mjs t3 preflight-handoff --file <handoff.txt> [--instance <root>]` (or the
   instance's verification CLI wrapper) and resolve all blockers (`review_gate:`
   receipts, numeric options, explicit risk/cost rationale for `opt-in` /
   default-off proposals, wall-clock vs CPU-time hygiene). Keep live PR watches,
@@ -137,6 +137,7 @@ unanswered ones until Yang answers or migrates them.
      instead of setting a per-owner polling timer, and report completion after
      downstream adoption (or list the propagation steps you still own). Give the
      disposition of every still-open linked PR.
+     - **Post-Merge Issue-Tracker Write-Back**: Keep ticket assignment unchanged during intake/investigation. Once the PR merges into `main` with full scope complete and no explicit open acceptance gate, update linked tracker issues to `Done` + the canonical project owner as assignee (never overwriting an active teammate), verify readback, and record `issue_updated: <ID> -> Done / <Assignee>` (or `kept-open (<reason>)`) in the handoff (enforced as a hard blocker by `t3 preflight-handoff`).
   3. `review_ready`: a finished PR or document review with a recommendation for
      Yang's action.
   4. `hard_blocker`: an unrecoverable blocker. Try self-service authorized
@@ -151,7 +152,8 @@ owner_thread_id: <exact sender threadId>
 title: <short subject>
 background: <1-2 plain sentences>
 summary: <what is blocked or completed; measured results and impact>
-review_gate: <Gate1=APPROVE|ESCALATE(<ref>, r1..r5) | Gate2=APPROVE|ESCALATE(<ref>, r1..r5) — 1-line key risk cleared or disagreement; pre-coding Gate1=ESCALATE decision omits Gate2>
+review_gate: <Gate1=APPROVE|ESCALATE(<ref>, r1..r5) | Gate2=APPROVE|ESCALATE(<ref>, r1..r5) — optional Step2A=CODE_OK(<sha>) cannot substitute for final Gate2=APPROVE>
+issue_updated: <merged ticket completion required: <ID> -> Done / <Assignee> | kept-open (<reason>)>
 options: <decision/review_ready only: 1 (recommended) / 2 with tradeoffs>
 links: <PR / issue / absolute report path>
 ```
@@ -227,8 +229,12 @@ links: <PR / issue / absolute report path>
      and reconciling receipts or interrupted deliveries via
      `t3 reconcile-blocked-dispatch`). True orphan PRs (`is_orphan: true`)
      only offer ownership-confirmation or hold options first.
-   - **Confirmed completion (`1` etc.)**: `t3_thread_organize(action: "settle")`
-     the owner, then move the item to `recent_settled`. If Yang adds follow-up
+   - **Confirmed completion (`1` etc.) / Zero-option merged completion**: Before
+     settling/archiving any merged ticket completion from an in-flight legacy
+     owner that lacks `issue_updated` / `linear_updated`, run one bounded
+     issue-tracker update (`Done` + canonical assignee, skipping teammate-claimed
+     tickets and explicit open holds). Then call `t3_thread_organize(action: "settle")`
+     on the owner and move the item to `recent_settled`. If Yang adds follow-up
      work, forward it instead of settling.
    - Present the next queued item in the same reply. Set `active_item: null` when
      both queues are empty.

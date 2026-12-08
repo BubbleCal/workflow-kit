@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {preflightHandoff} from '../guards/handoff-preflight.mjs';
@@ -205,4 +205,184 @@ test('preflightHandoff accepts Tier-2 Gate1=EXEMPT with Gate2=APPROVE and still 
   const bad=preflightHandoff(tier2MissingGate2,{taskType:'implementation'});
   assert.equal(bad.ok,false);
   assert.ok(bad.blockers.some(b=>b.code==='missing_review_gate'));
+});
+
+test('preflightHandoff rejects Step2A=CODE_OK alone, prose awaiting/pending, and template placeholders without a real Gate2 receipt',()=>{
+  const onlyStep2A=VALID_IMPLEMENTATION_HANDOFF.replace(
+    /review_gate:.*/,
+    'review_gate: Gate1=APPROVE(rev-1, r1) | Step2A=CODE_OK(deadbeef)'
+  );
+  const bad=preflightHandoff(onlyStep2A,{taskType:'implementation'});
+  assert.equal(bad.ok,false);
+  assert.ok(bad.blockers.some(b=>b.code==='missing_review_gate'));
+  assert.ok(bad.blockers.some(b=>b.code==='step2a_cannot_substitute_gate2'));
+
+  for(const fakeGate2 of [
+    'Gate1=APPROVE(rev-1, r1) | Step2A=CODE_OK(deadbeef) — awaiting Gate2=APPROVE',
+    'Gate1=APPROVE(rev-1, r1) | Step2A=CODE_OK(deadbeef) | awaiting Gate2=APPROVE(r1)',
+    'Gate1=APPROVE(rev-1, r1) | Step2A=CODE_OK(deadbeef) | Gate2=APPROVE(pending)',
+    'Gate1=APPROVE(rev-1, r1) | Gate2=APPROVE(pending, r2)',
+    'Gate1=APPROVE(rev-1, r1) | Gate2=APPROVE(, r3)',
+    'Gate1=APPROVE(rev-1, r1) | Gate2=APPROVE(rev-2, )',
+    'Gate1=APPROVE(rev-1, r1) | Gate2=APPROVE(<taskId>, r1)',
+    'Gate1=APPROVE(<ref>, r1) | Gate2=APPROVE(rev-2, r1)',
+    'Gate1=APPROVE(rev-1, r1) | Gate2=APPROVE'
+  ]){
+    const res=preflightHandoff(VALID_IMPLEMENTATION_HANDOFF.replace(/review_gate:.*/,`review_gate: ${fakeGate2}`),{taskType:'implementation'});
+    assert.equal(res.ok,false,fakeGate2);
+    assert.ok(res.blockers.some(b=>b.code==='missing_review_gate'),fakeGate2);
+  }
+
+  const both2AAnd2B=VALID_IMPLEMENTATION_HANDOFF.replace(
+    /review_gate:.*/,
+    'review_gate: Gate1=APPROVE(rev-1, r1) | Step2A=CODE_OK(deadbeef) | Gate2=APPROVE(rev-2, r2)'
+  );
+  assert.equal(preflightHandoff(both2AAnd2B,{taskType:'implementation'}).ok,true);
+});
+
+test('preflightHandoff enforces per-ticket issue_updated, rejects negated Done/wrong kept-open, detects CJK-adjacent tickets, and honors instance migration toggle by default',async t=>{
+  const mergedBase=`[INBOX_HANDOFF]
+kind: completion
+event_key: proj-42-completion-merged
+task_id: PROJ-42
+owner_thread_id: mcp:launch:owner-1
+title: PROJ-42 merged into main
+background: Fixed race condition in worker queue.
+summary: PR #99 merged into main (merge_sha abc1234). All CI green.
+review_gate: Gate1=APPROVE(rev-1, r1) | Gate2=APPROVE(rev-2, r1) — Checked
+links: https://github.com/example/repo/pull/99
+`;
+  const missing=preflightHandoff(mergedBase,{taskType:'implementation',enforceIssueUpdated:true});
+  assert.equal(missing.ok,false);
+  assert.ok(missing.blockers.some(b=>b.code==='missing_issue_updated_on_merged_completion'));
+
+  for(const badVal of [
+    'n/a',
+    'PROJ-42 -> Done',
+    'PROJ-42 -> not Done / Alice',
+    'PROJ-42 -> Done failed / Alice',
+    'kept-open',
+    'OTHER-99 kept-open (awaiting staging)',
+    'OTHER-99 -> Done / Alice'
+  ]){
+    const inv=preflightHandoff(`${mergedBase}issue_updated: ${badVal}\n`,{taskType:'implementation',enforceIssueUpdated:true});
+    assert.equal(inv.ok,false,badVal);
+    assert.ok(inv.blockers.some(b=>b.code==='invalid_issue_updated_on_merged_completion'),badVal);
+  }
+
+  for(const goodVal of [
+    'PROJ-42 -> Done / Alice',
+    'PROJ-42 -> Alice / Done',
+    'PROJ-42=true',
+    'kept-open (merged, awaiting staging)',
+    'kept-open (awaiting customer acceptance)'
+  ]){
+    const ok=preflightHandoff(`${mergedBase}issue_updated: ${goodVal}\n`,{taskType:'implementation',enforceIssueUpdated:true});
+    assert.equal(ok.ok,true,goodVal);
+  }
+
+  // Multi-ticket PR must account for EVERY linked ticket on LHS (not inside reason parens)
+  const multiTicket=mergedBase.replace('All CI green.','Also fixes CORE-88.');
+  for(const badMulti of [
+    'PROJ-42 -> Done / Alice',
+    'PROJ-42 -> Done / Alice, CORE-88 -> not Done / Alice',
+    'PROJ-42 kept-open (depends on CORE-88)',
+    'PROJ-42 -> Done / Alice (unblocks CORE-88)',
+    'PROJ-42 -> Done / Alice — unblocks CORE-88',
+    'PROJ-42=true — unblocks CORE-88'
+  ]){
+    assert.equal(preflightHandoff(`${multiTicket}issue_updated: ${badMulti}\n`,{enforceIssueUpdated:true}).ok,false,badMulti);
+  }
+  assert.equal(preflightHandoff(`${multiTicket}issue_updated: PROJ-42 -> Done / Alice, CORE-88 -> Done / Alice\n`,{enforceIssueUpdated:true}).ok,true);
+  assert.equal(preflightHandoff(`${multiTicket}issue_updated: PROJ-42, CORE-88 -> Done / Alice\n`,{enforceIssueUpdated:true}).ok,true);
+  assert.equal(preflightHandoff(`${multiTicket}issue_updated: PROJ-42 -> Done / Alice; CORE-88 kept-open (merged, awaiting staging)\n`,{enforceIssueUpdated:true}).ok,true);
+
+  // CJK-adjacent ticket ID detected cleanly
+  const zhTicket=`[INBOX_HANDOFF]
+kind: completion
+event_key: pr99-merged
+task_id: PR #99
+owner_thread_id: mcp:launch:owner-1
+title: 修复已合入
+background: 修复并发问题。
+summary: PR #99 已合入 main，关联工单为PROJ-42。
+review_gate: Gate1=APPROVE(rev-1, r1) | Gate2=APPROVE(rev-2, r1) — Checked
+links: https://github.com/example/repo/pull/99
+`;
+  assert.equal(preflightHandoff(zhTicket,{enforceIssueUpdated:true}).ok,false);
+  assert.equal(preflightHandoff(`${zhTicket}issue_updated: PROJ-42 -> Done / Alice\n`,{enforceIssueUpdated:true}).ok,true);
+
+  // Exempt confidential ticket passes without issue_updated
+  const exempt=preflightHandoff(mergedBase,{taskType:'implementation',exemptTickets:['PROJ-42'],enforceIssueUpdated:true});
+  assert.equal(exempt.ok,true);
+
+  // Non-merged completion (closed without merging) does not require issue_updated
+  const unmerged=mergedBase
+    .replace('proj-42-completion-merged','proj-42-completion-closed')
+    .replace('PROJ-42 merged into main','PROJ-42 PR closed')
+    .replace('PR #99 merged into main (merge_sha abc1234).','PR #99 closed without merging.');
+  assert.equal(preflightHandoff(unmerged,{taskType:'implementation',enforceIssueUpdated:true}).ok,true);
+
+  // Standard CLI invocation WITHOUT --instance MUST auto-read instance config and preserve legacy behavior when unmigrated/declined!
+  const dir=mkdtempSync(join(tmpdir(),'wf-preflight-mig-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const dirEnabled=join(dir,'inst-enabled');
+  const dirDeclined=join(dir,'inst-declined');
+  const dirUnmigrated=join(dir,'inst-unmigrated');
+  const dirNoConfig=join(dir,'no-config');
+  for(const d of [dirEnabled,dirDeclined,dirUnmigrated,dirNoConfig]){
+    mkdirSync(d,{recursive:true});
+    writeFileSync(join(d,'merged.txt'),mergedBase);
+  }
+  writeFileSync(join(dirEnabled,'t3-workflow.json'),JSON.stringify({features:{velocity_prepush_two_step_gate2:{enabled:true,enforce_issue_updated_on_merged_completion:true}}}));
+  writeFileSync(join(dirDeclined,'t3-workflow.json'),JSON.stringify({features:{},workflow_upgrades:{declined_migrations:[{id:'2026-12-08-velocity-prepush-and-two-step-gate2'}]}}));
+  writeFileSync(join(dirUnmigrated,'t3-workflow.json'),JSON.stringify({features:{}}));
+
+  const prevExit=process.exitCode;
+  const prevCwd=process.cwd();
+  try{
+    let out;
+    // 1. Standard CLI in enabled instance dir, nested subdir (src/), and unrelated cwd MUST all find instance config from --file -> blocked (exit 2)
+    const nestedReports=join(dirEnabled,'.workflow','t3','reports');
+    const nestedSrc=join(dirEnabled,'src');
+    const unrelatedCwd=join(dir,'unrelated-cwd');
+    mkdirSync(nestedReports,{recursive:true});
+    mkdirSync(nestedSrc,{recursive:true});
+    mkdirSync(unrelatedCwd,{recursive:true});
+    writeFileSync(join(dirEnabled,'.workflow','t3','t3-workflow.json'),JSON.stringify({features:{velocity_prepush_two_step_gate2:{enabled:true,enforce_issue_updated_on_merged_completion:true}}}));
+    const nestedHandoff=join(nestedReports,'handoff.txt');
+    writeFileSync(nestedHandoff,mergedBase);
+    for(const cwdChoice of [dirEnabled,nestedSrc,unrelatedCwd]){
+      process.chdir(cwdChoice);
+      process.exitCode=0;
+      await t3Main(['preflight-handoff','--file',nestedHandoff],{output:v=>{out=v;}});
+      assert.equal(out.ok,false,cwdChoice);
+      assert.equal(process.exitCode,2,cwdChoice);
+      assert.ok(out.blockers.some(b=>b.code==='missing_issue_updated_on_merged_completion'),cwdChoice);
+    }
+
+    // 2. Standard CLI in declined instance dir (no --instance flag) -> passes (exit 0)
+    process.chdir(dirDeclined);
+    process.exitCode=0;
+    await t3Main(['preflight-handoff','--file',join(dirDeclined,'merged.txt')],{output:v=>{out=v;}});
+    assert.equal(out.ok,true);
+    assert.equal(process.exitCode,0);
+
+    // 3. Standard CLI in unmigrated instance dir (no --instance flag) -> passes (exit 0)
+    process.chdir(dirUnmigrated);
+    process.exitCode=0;
+    await t3Main(['preflight-handoff','--file',join(dirUnmigrated,'merged.txt')],{output:v=>{out=v;}});
+    assert.equal(out.ok,true);
+    assert.equal(process.exitCode,0);
+
+    // 4. Standard CLI with no t3-workflow.json anywhere -> preserves legacy pass (exit 0)
+    process.chdir(dirNoConfig);
+    process.exitCode=0;
+    await t3Main(['preflight-handoff','--file',join(dirNoConfig,'merged.txt')],{output:v=>{out=v;}});
+    assert.equal(out.ok,true);
+    assert.equal(process.exitCode,0);
+  }finally{
+    process.chdir(prevCwd);
+    process.exitCode=prevExit;
+  }
 });
