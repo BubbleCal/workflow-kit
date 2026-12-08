@@ -590,7 +590,7 @@ export function buildPrePushPlan(repoRoot, targets, base = DEFAULT_BASE, {
       steps.push({
         name: `cargo-clippy:${crate}`,
         category: 'rust-clippy',
-        cmd: ['cargo', 'clippy', '--manifest-path', manifest, '-p', crate, '--tests', '--', '-D', 'warnings'],
+        cmd: ['cargo', 'clippy', '--manifest-path', manifest, '-p', crate, '--no-deps', '--tests', '--', '-D', 'warnings'],
         cwd: wsDir,
         env: {...baseCargoEnv},
         needs_cargo_slot: true

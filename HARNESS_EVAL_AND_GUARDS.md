@@ -84,7 +84,7 @@ Run before `git push` triggers remote CI on Rust/Python changes (eliminates avoi
 node workflow.mjs t3 pre-push --cwd <worktree> --base origin/main [--max-crates 6] [--max-slots 2] [--jobs 4] [--dry-run]
 ```
 
-- Auto-detects affected crates across root or nested Cargo workspaces (honoring `[workspace] members` and `exclude`), fails closed if affected crates exceed `--max-crates`, bounds concurrent local builds with OS-locked slots (`--max-slots`, `SIGKILL`-safe) + `CARGO_BUILD_JOBS`, auto-enables `sccache` when installed, and runs `cargo fmt --check`, `cargo check -p <crate> --tests`, `cargo clippy -p <crate> --tests -- -D warnings`, rustdoc lint (`RUSTDOCFLAGS="-D warnings"`), optional repo `ci/check_module_size.py`, and `ruff` checks on changed `.py` files.
+- Auto-detects affected crates across root or nested Cargo workspaces (honoring `[workspace] members` and `exclude`), fails closed if affected crates exceed `--max-crates`, bounds concurrent local builds with OS-locked slots (`--max-slots`, `SIGKILL`-safe) + `CARGO_BUILD_JOBS`, auto-enables `sccache` when installed, and runs `cargo fmt --check`, `cargo check -p <crate> --tests`, `cargo clippy -p <crate> --no-deps --tests -- -D warnings`, rustdoc lint (`RUSTDOCFLAGS="-D warnings"`), optional repo `ci/check_module_size.py`, and `ruff` checks on changed `.py` files.
 
 ### 5. Issue-Tracker Completion Four-Layer Closed Loop
 

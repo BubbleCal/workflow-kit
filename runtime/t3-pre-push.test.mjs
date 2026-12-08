@@ -72,6 +72,9 @@ test('pre-push detects workspace crates, excluded standalone crates, deleted rs 
   assert.ok(names.includes('cargo-check:demo-py'));
   for (const step of out.planned_steps) {
     assert.ok(!step.cmd.includes('--workspace'), `must never invoke --workspace: ${step.cmd.join(' ')}`);
+    if (step.category === 'rust-clippy') {
+      assert.ok(step.cmd.includes('--no-deps'), `cargo-clippy must include --no-deps: ${step.cmd.join(' ')}`);
+    }
   }
 });
 
