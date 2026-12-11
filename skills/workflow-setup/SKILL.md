@@ -15,7 +15,7 @@ Use this skill whenever the user asks to set up, install, initialize, or reconfi
 
 ## Procedure
 
-1. Read `INTERACTIVE_SETUP.md` in the `workflow-kit` repository (`yang/t3code` branch) and follow it step by step:
+1. Read `INTERACTIVE_SETUP.md` in the `workflow-kit` repository (`main` branch) and follow it step by step:
    - **Phase 0 (Silent Discovery)**: Detect git repos, languages/build/CI, existing `AGENTS.md` or `.workflow/t3/t3-workflow.json`, available T3 providers & models via `orchestrator_capabilities`, and available CLI/MCP connectors (`gh`, Linear, Slack, Notion).
    - **Phase 1 (Adaptive Q&A — 2–4 Rounds)**:
      - Round 1: Domain profile (`code` vs `general`), starting preset (`full_autonomous` / `lightweight` / `custom`), language, repo scope.

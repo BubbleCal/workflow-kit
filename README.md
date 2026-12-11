@@ -1,6 +1,12 @@
-> **T3-native branch (`yang/t3code`):** `t3/` provides a small contract/authority/receipt index;
+# workflow-kit
+
+![workflow-kit T3-Native Multi-Agent Architecture](docs/workflow-architecture.png)
+
+> **T3-native workflow (`main` branch):** `t3/` provides a small contract/authority/receipt index;
 > `guards/` provides shared business checks. T3 owns all execution, waiting and
-> attention. For a **brand-new project** (both `code` and `general` non-code domains),
+> attention. *(The legacy Codex-runtime branch is preserved on [`codex`](https://github.com/BubbleCal/workflow-kit/tree/codex).)*
+>
+> For a **brand-new project** (both `code` and `general` non-code domains),
 > start with **[INTERACTIVE_SETUP.md](INTERACTIVE_SETUP.md)** (and optional agent skill
 > [skills/workflow-setup/SKILL.md](skills/workflow-setup/SKILL.md)): the setup agent
 > inspects the workspace first and runs a **multi-round interactive interview** to enable
