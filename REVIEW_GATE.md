@@ -8,7 +8,7 @@ Every independent task keeps **one top-level Owner (Worker)** conversation — o
 
 - **Cost-Efficient Worker, Strong Reviewer, Fresh Eyes**:
   - **T3 Code instances**: launch new task Workers on the configured Worker tier (`t3-workflow.json -> model_policy.task_workers`), and launch each Gate 1 / Gate 2 review (and re-check) as a **new read-only `delegate_task(role: "review")`** explicitly targeting the configured Reviewer tier (`model_policy.gate_reviewers.hard` / `hard_fallback` for Tier-1 hard tasks, `model_policy.gate_reviewers.simple` for Tier-2 simple tasks). Never reuse a prior reviewer thread (`t3_thread_send`), and never pass the Owner's defensive chat history.
-  - **Strict Helper-Subagent Guard**: Workers MUST NOT spawn frontier Reviewer-tier (`gpt-6.3-astra`) subagents for ordinary helper/exploration tasks — reserve frontier Reviewer models strictly for formal Gate 1 / Gate 2 reviews.
+  - **Strict Helper-Subagent Guard**: Workers MUST NOT spawn frontier Reviewer-tier (`gpt-6.2-astra`) subagents for ordinary helper/exploration tasks — reserve frontier Reviewer models strictly for formal Gate 1 / Gate 2 reviews.
   - **Codex instances**: launch each review and re-check as a **new read-only cold-start subagent (`spawn_agent`)** on the configured Reviewer model, passing only the concise brief, artifacts/diff/evidence, and any prior round's blocking findings.
   - Preserve existing already-running task owners' models without interruption while invoking the configured Reviewer tier for upcoming Gate 1 / Gate 2 reviews.
 - **Risk-Tiered Coverage & Anti-Micro-Task Fragmentation**:
@@ -72,7 +72,7 @@ Each Reviewer returns exactly one verdict:
 **Strict Anti-Patterns**:
 - Never escalate to the Unified Hub merely because Round 2 found a concrete bug that the Worker already agrees to fix.
 - Never exceed **2 rounds** on an unresolved design/product disagreement or the configured **3 constructive fix rounds per gate** without escalating.
-- Never spawn frontier Reviewer-tier (`gpt-6.3-astra`) subagents for ordinary Worker helper/exploration work outside formal Gate 1 / Gate 2 reviews.
+- Never spawn frontier Reviewer-tier (`gpt-6.2-astra`) subagents for ordinary Worker helper/exploration work outside formal Gate 1 / Gate 2 reviews.
 - Never appease a Reviewer by slapping on an unjustified default-off `opt-in` flag.
 - Never treat physical line count (LOC) as a hard pass/fail gate; judge simplification by real reduction of architectural complexity and deletion of redundant designs/mechanisms alongside preserved safety invariants and measured performance gains.
 - Never block on out-of-contract assumptions or low-impact attribution nuisance without a contract-level consequence path, and never waive real-money or data-safety invariants.

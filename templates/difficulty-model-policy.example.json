@@ -10,7 +10,7 @@
       "priority": 1
     },
     "other": {
-      "model": "gpt-6.3-astra",
+      "model": "gpt-6-astra",
       "thinking": "xhigh",
       "priority": 3
     }
