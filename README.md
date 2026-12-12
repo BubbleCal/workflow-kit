@@ -1,6 +1,6 @@
 # workflow-kit
 
-![workflow-kit T3-Native Multi-Agent Architecture](docs/workflow-architecture.png)
+![You work through the hub. Maintenance flags blockers, discovery finds tasks, and each task owner works with a reviewer before delivery.](docs/workflow-architecture.png)
 
 > **T3-native workflow (`main` branch):** `t3/` provides a small contract/authority/receipt index;
 > `guards/` provides shared business checks. T3 owns all execution, waiting and
