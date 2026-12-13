@@ -118,7 +118,8 @@ test('upgrade-plan reads manifest from targetCommit via git show, deduplicates b
     '2026-12-08-standup-dual-number-lint',
     '2026-12-08-anti-pileup-auto-settle-sweep',
     '2026-12-08-maintenance-long-blocked-task-audit',
-    '2026-12-08-velocity-prepush-and-two-step-gate2'
+    '2026-12-08-velocity-prepush-and-two-step-gate2',
+    '2026-12-13-hub-inbox-clarity'
   ]);
   assert.ok(plan1.inbox_handoff);
   assert.equal(preflightHandoff(plan1.inbox_handoff.payload, {taskType: 'exempt'}).ok, true);
@@ -436,4 +437,20 @@ test('concurrent upgrade-record calls serialize via lockfile without losing deci
   assert.ok(ids.has('2026-12-08-anti-pileup-auto-settle-sweep'));
   assert.equal(saved.features.standup_lint.enabled, true);
   assert.equal(saved.features.anti_pileup_sweep.enabled, true);
+});
+
+test('Hub clarity is opt-in on upgrade for both profiles and reserves only the replay option', t => {
+  for (const profile of ['general', 'code']) {
+    for (const enabled of [true, false]) {
+      const {instanceRoot} = makeInstance(t, {profile, features: {hub_inbox_clarity: {enabled}}});
+      const plan = planUpgrade(instanceRoot, {targetCommit: 'aaa111111111'});
+      assert.equal(plan.decision_required.some(m => m.id === '2026-12-13-hub-inbox-clarity'), !enabled);
+    }
+  }
+  const reserved = (options, reserveReplay = true) =>
+    preflightHandoff('[INBOX_HANDOFF]\noptions: ' + options, {reserveReplay}).blockers.some(b => b.code === 'reserved_replay');
+  for (const menu of ['1 Continue / 0 Stop', '1 Continue, 0 Stop', '1 Continue，0 暂停', '1 Continue | 0=Stop', '1 继续、0 暂停', '1 Continue / **0** Stop'])
+    assert.equal(reserved(menu), true);
+  assert.equal(reserved('1 Continue / 0 Stop', false), false);
+  assert.equal(reserved('1 Compare 0.5% / 2 Stop'), false);
 });

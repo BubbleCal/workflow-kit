@@ -193,6 +193,7 @@ test('init-general publishes an empty instance and refuses to overwrite existing
   assert.equal(readFileSync(inbox, 'utf8'), 'existing queue');
   rmSync(inbox);
   await t3Main(args, {output});
+  assert.equal(JSON.parse(readFileSync(join(root, 't3-workflow.json'))).features.hub_inbox_clarity.enabled, true);
   assert.deepEqual(JSON.parse(readFileSync(inbox)), {schema_version: 2, updated_at: null, active_item: null,
     open_decisions: [], pending_completions: [], recent_forwarded: [], recent_settled: []});
   assert.deepEqual(runT3Ledger(root, {op: 'pending'}).tasks, []);
@@ -209,4 +210,66 @@ test('init-general publishes an empty instance and refuses to overwrite existing
   writeFileSync(join(root, 't3-workflow.json'), JSON.stringify({...f.config, domain_profile: 'typo'}));
   await assert.rejects(t3Main(['status', '--instance', root], {output}), /domain_profile must be/);
   assert.throws(() => runT3Ledger(root, {op: 'pending'}), /domain_profile must be/);
+});
+
+test('Hub replay never records an answer or queues a delivery', t => {
+  const f = fixture(t, {features: {hub_inbox_clarity: {enabled: true}}});
+  const ledger = f.open(), task = f.setup(ledger);
+  assert.throws(() => f.decide(ledger, task, {options: [{id: '0'}]}), /reserves 0/);
+  f.decide(ledger, task);
+  const initial = ledger.pending();
+  const answer = (text, proof = f.human('reply', text, 'hub')) => ledger.answer({
+    case_id: 'case', expected_revision: 1, option_id: 'A', source_message_id: 'reply',
+    verbatim_text: text, native_proof: proof
+  });
+  for (const text of ['0', ' 0\n']) assert.deepEqual(answer(text), {answered: false, action: 'replay'});
+  for (const text of ['00', '0+1', '1 + 0', '"0"', '> 0', '0,1', '0 复述', '0？', '「0」', '『0』', '**0**']) assert.throws(() => answer(text), /reserved replay/);
+  for (const creationSource of ['mcp', 'schedule', 'watch']) {
+    const proof = f.proof('hub', [{type: 'user_message', messageId: 'reply', text: '0', createdBy: 'user', creationSource}]);
+    assert.throws(() => answer('0', proof), /human message/);
+  }
+  assert.deepEqual(ledger.pending(), initial);
+  assert.equal(f.answerFrom(ledger, 'hub').answered, true);
+  assert.equal(ledger.pending().deliveries.length, 1);
+});
+
+test('inbox-replay reads only the active presentation and never advances the inbox', async t => {
+  const {root} = fixture(t);
+  const file = join(root, 'decision-inbox.json');
+  const card = {event_key: 'current', owner_thread_id: 'owner', title: 'Publish?',
+    options: '1 Read / 2 Draft', revision_ids: ['b', 'a']};
+  const other = {...card, event_key: 'waiting', title: 'Unrelated'};
+  const snapshot = {presented_options: [{index: 1, label: 'Send', action: 'send'}, {index: 2, label: 'Edit', action: 'edit'}],
+    presented_numbered_items: [{index: 7, title: 'Item'}], presented_revision_ids: ['a', 'b'], presented_draft: 'exact text', presented_audience: 'Reviewers'};
+  async function read(active_item, open_decisions, pending_completions = []) {
+    const before = JSON.stringify({active_item, open_decisions, pending_completions}) + '\n';
+    writeFileSync(file, before);
+    const results = [];
+    for (let i = 0; i < 2; i++) await t3Main(['inbox-replay', '--instance', root], {output: v => results.push(v)});
+    assert.deepEqual(results[0], results[1]);
+    assert.equal(readFileSync(file, 'utf8'), before);
+    return results[0];
+  }
+  for (const ref of ['current', {event_key: 'current', owner_thread_id: 'owner'}]) {
+    for (const queue of ['decisions', 'completions']) {
+      const item = {...card, suggested_comment: 'old draft', presented_snapshot: snapshot};
+      const result = queue === 'decisions' ? await read(ref, [other, item]) : await read(ref, [other], [item]);
+      assert.deepEqual(result, {action: 'replay', event_key: 'current', remaining: 2,
+        card: {title: 'Publish?', options: snapshot.presented_options, draft: 'exact text', audience: 'Reviewers', numbered_items: snapshot.presented_numbered_items}});
+    }
+  }
+  assert.equal((await read('current', [card])).card.options, card.options);
+  const labels = ['1 Send', '2 Cancel'];
+  assert.deepEqual((await read('current', [{...card, options: labels}])).card.options, labels);
+  assert.equal((await read(null, [other])).action, 'no_active_item');
+  for (const args of [
+    ...['1 Continue, 0 Stop', '1 Continue，0 暂停', '1 Continue | 0=Stop', '1 继续、0 暂停', '1 Continue / **0** Stop'].map(options => ['current', [{...card, options}]]),
+    ['current', [{...card, suggested_comment: 'unverified', presented_snapshot: {presented_options: snapshot.presented_options}}]],
+    ['current', [{...card, scope: 'production', presented_snapshot: snapshot}]],
+    ['current', [{...card, audience: 'new recipient', presented_snapshot: {presented_options: snapshot.presented_options}}]],
+    ['missing', [other]], ['current', [card], [card]], [{...card, owner_thread_id: 'wrong'}, [card]],
+    [{...card, revision_ids: ['old']}, [card]], ['current', [{...card, presented_snapshot: {}}]],
+    ['current', [{...card, presented_snapshot: {...snapshot, presented_revision_ids: ['old']}}]],
+    ['current', [{...card, latest_revision_ids: ['new']}]], ['current', [{...card, options: '1 Go / 0 Stop'}]]
+  ]) assert.equal((await read(...args)).action, 'verify_presentation');
 });

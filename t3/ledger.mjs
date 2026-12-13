@@ -26,7 +26,7 @@ function human(proof,{threads,project_id,message_id,text,excluded=[]}){
   const r=nativeRead(proof);need(threads.includes(r.thread.threadId)&&r.thread.projectId===project_id,'Human source belongs to a different workflow conversation or project');
   const items=r.items??[];
   const m=items.find(i=>i.messageId===message_id&&i.type==='user_message');
-  need(m&&m.createdBy==='user'&&!['mcp','provider'].includes(m.creationSource)&&m.visibility!=='inherited'&&(!m.sourceThreadId||m.sourceThreadId===r.thread.threadId)&&!m.textTruncated&&m.text===text,'Actual complete human message and provenance required');
+  need(m&&m.createdBy==='user'&&!['mcp','provider','schedule','watch','automation'].includes(m.creationSource)&&m.visibility!=='inherited'&&(!m.sourceThreadId||m.sourceThreadId===r.thread.threadId)&&!m.textTruncated&&m.text===text,'Actual complete human message and provenance required');
   return {thread_id:r.thread.threadId,message_id,text,evidence_ref:proof.evidence_ref};
 }
 
@@ -191,6 +191,8 @@ export class T3NativeLedger {
     const location=this.decisionLocation();
     let discussion=i.discussion_thread_id??task.owner?.thread_id??null;
     if(location==='decision_report_inbox'){
+      if(this.config.features?.hub_inbox_clarity?.enabled)
+        need(!i.options.some(o=>o.id.trim()==='0'),'The Hub reserves 0 for replay');
       need(task.owner,'A bound original owner is required before requesting a decision');
       discussion=i.discussion_thread_id??this.roles.decision_report_inbox;
       need(discussion===this.roles.decision_report_inbox,'Route the decision through the Decision & Report Inbox');
@@ -216,6 +218,14 @@ export class T3NativeLedger {
       :this.nativeControl||location==='owner_thread'?[task.owner.thread_id]:[this.roles.main,task.owner.thread_id,data.discussion_thread_id].filter(Boolean))
       .filter(id=>!retired?.has(id));
     const source=human(i.native_proof,{threads,project_id:task.data.project_id,excluded:this.config.authority?.agent_authored_message_ids??[],message_id:i.source_message_id,text:i.verbatim_text});
+    if(this.config.features?.hub_inbox_clarity?.enabled && source.thread_id===this.roles.decision_report_inbox){
+      const reply=source.text.trim();
+      if(reply==='0')return {answered:false,action:'replay'};
+      // Never let a caller's supplied option turn quoted or combined zero into consent.
+      const hasZero = /(?:^|[^\d])0+(?!\d|\.\d)/u.test(reply);
+      need(!hasZero && String(i.option_id).trim()!=='0',
+        'Invalid combination with reserved replay command');
+    }
     need(data.options.some(o=>o.id===i.option_id),'Select an actual recorded decision option');
     const answer={option_id:i.option_id,source,revision:c.revision};
     if(c.answer){const prior=JSON.parse(c.answer);need(prior.option_id===answer.option_id&&prior.source.message_id===source.message_id&&prior.source.thread_id===source.thread_id&&prior.source.text===source.text,'Do not replace an applied human answer');return {answered:false,already_answered:true};}

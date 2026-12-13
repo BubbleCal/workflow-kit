@@ -1,3 +1,11 @@
+export function hasZeroChoice(options) {
+  if (Array.isArray(options)) return options.some(o => o && typeof o === 'object'
+    ? [o.index, o.id].some(id => String(id).trim() === '0') : hasZeroChoice(o));
+  // Menu labels can include Markdown, full-width punctuation and list bullets.
+  const menu = String(options).normalize('NFKC').replace(/[*_`~]/gu, '');
+  return /(?:^|[\/|;,、\n])[^\p{L}\p{N}\n]*0(?!\d|\.\d)/u.test(menu);
+}
+
 const VALID_KINDS=new Set(['decision','completion','review_ready','hard_blocker']);
 const VALID_TASK_TYPES=new Set(['implementation','research','exempt']);
 const REQUIRED_FIELDS=['kind','event_key','task_id','owner_thread_id','title','background','summary','links'];
@@ -181,7 +189,7 @@ export function shouldEnforceIssueUpdated(workflowConfig){
   return feat.enabled===true&&feat.enforce_issue_updated_on_merged_completion!==false;
 }
 
-export function preflightHandoff(text,{taskType='implementation',exemptTickets=[],enforceIssueUpdated=false}={}){
+export function preflightHandoff(text,{taskType='implementation',exemptTickets=[],enforceIssueUpdated=false,reserveReplay=false}={}){
   if(!VALID_TASK_TYPES.has(taskType)){
     throw new Error(`Unsupported taskType "${taskType}"; use implementation, research, or exempt`);
   }
@@ -243,6 +251,9 @@ export function preflightHandoff(text,{taskType='implementation',exemptTickets=[
 
   // Numeric options check for decision / review_ready
   const options=fields.options??'';
+  if(reserveReplay && hasZeroChoice(options)){
+    blockers.push({code:'reserved_replay',message:'The Hub reserves 0 for replay. Send only positive choices.'});
+  }
   if(kind==='decision'||kind==='review_ready'){
     if(!options){
       blockers.push({code:'missing_options',message:`kind="${kind}" requires explicit numeric options (1 / 2 ...).`});

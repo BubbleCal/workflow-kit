@@ -212,6 +212,27 @@
           "effect": {"decline": true}
         }
       ]
+    },
+    {
+      "id": "2026-12-13-hub-inbox-clarity",
+      "introduced_in": "0.9.5",
+      "title": "Replay the current decision with 0 and reduce Hub interruptions",
+      "mode": "decision_required",
+      "summary": "Adopt the Hub admission, timing, labeled choices and dialogue review rules in DECISION_REPORT_INBOX.md. Check for existing zero choices before enabling. Preserve pending decisions and approval scope.",
+      "when": {"not_feature_enabled": "hub_inbox_clarity"},
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Enable read-only replay and quieter Hub defaults",
+          "effect": {"features": {"hub_inbox_clarity": {"enabled": true}}}
+        },
+        {
+          "id": "2",
+          "label": "Keep this project's current inbox behavior",
+          "effect": {"decline": true}
+        }
+      ]
     }
   ]
 }

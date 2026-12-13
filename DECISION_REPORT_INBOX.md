@@ -92,6 +92,91 @@ retaining the `decision_report_inbox` thread**:
 Do not move or answer existing legacy per-owner Asks during upgrade; leave genuine
 unanswered ones until Yang answers or migrates them.
 
+## Hub inbox defaults
+
+`features.hub_inbox_clarity.enabled` defaults to true for new code and general
+instances. Existing projects adopt it through [upgrade](UPGRADE_PROTOCOL.md).
+Apply these rules in owner, service, Hub and enabled Maintenance instructions.
+Preserve project-specific mandatory reports, deadlines and approval boundaries.
+
+### Before sending
+
+- Check ownership, scope, existing work and the latest evidence. Send a
+  decision only when the user can change the outcome now. Explain why it
+  belongs to them, what is blocked and what waiting costs. A related topic or
+  an unassigned task alone is insufficient. Keep routine progress, retries,
+  ordinary CI/watch updates and work another owner can finish out of the Hub.
+- Deliver requested answers, material negative results, failed experiments,
+  hard blockers, urgent incidents and required reviews or receipts. Never
+  suppress them to reduce volume. Route a verified no-choice outcome to
+  history and any required report, without creating a confirmation task.
+  Record the result, measured impact or lack of measurement and remaining risk.
+- Coalesce updates by stable topic and revision before sending. Use one
+  current record with evidence history. Reopen only for a material change.
+  Bundle related nonurgent service news at its normal digest time. A mandatory
+  receipt goes to its prescribed destination once, without an extra public ack.
+
+### When to interrupt
+
+Keep the active question pinned logically. Queue other eligible items silently.
+If immediate attention is essential, briefly state the new risk, deadline and
+needed action without replacing the current number bindings. When no item is
+active, check live ownership, status and evidence before presenting the next
+item. Retire obsolete requests with evidence. Prefer urgent deadlines, then
+direct replies and user-owned blockers or decisions, then results with real
+follow-up choices, then optional reviews. Within a tier use deadline then
+arrival order. Elevate a time-critical review when its deadline warrants it.
+
+Start with the concrete problem and impact. Give the recommendation and its
+tradeoff, the alternatives and what each number authorizes. Show the exact
+draft before asking for permission to send it. Use positive numbers from
+`1` for choices, recommended first where the existing protocol permits.
+Keep one actionable set of numbers per reply. A real follow-up or unrelated
+question leaves the card active. End visible replies with one short line
+when a card remains, for example **3 pending · Export is stalled · 0 Replay /
+1 Retry the export / 2 Pause**. Never send a message just for the footer.
+
+### Replay the current decision
+
+1. At presentation, freeze the user-visible content, positive choices and
+   their meaning, scope, owner, revision or head, any draft and bundle
+   numbering on the corresponding pending item. Use `presented_snapshot`
+   with `presented_options`, `presented_draft`, `presented_audience`, `presented_numbered_items`
+   and `presented_revision_ids` where applicable. Refresh that snapshot only
+   when actually presenting a replacement. Keep pending updates separate.
+   Include `0 Replay` in the display only, never in the owner's executable choices.
+2. Only a verified human message whose entire trimmed text is `0` means
+   replay. Handle it before ledger answers, approvals, service replies,
+   bundled routing and upgrade choices. Quotes, automated events, `00` and
+   `0+1` grant nothing. Ignore invalid numeric combinations and preserve
+   existing positive choices. A question mentioning zero remains a question.
+3. Read the current instance with
+   `node workflow.mjs t3 inbox-replay --instance <root>`. On `replay`, show
+   the full decision again in plain language with its background, impact,
+   recommendation, links, exact draft and all labeled choices. Preserve
+   original numbers, including bundle member numbers. For older items check
+   the latest actual presentation in the Hub before relying on raw options.
+   For example, after drafting, `1` may now authorize sending.
+4. On `no_active_item`, say there is no current question. On
+   `verify_presentation`, a missing draft, conflicting or stale evidence,
+   check the native display read-only. Explain any uncertainty and withhold
+   stale choices. Never guess, pick the queue head or silently switch items.
+   Repeating `0` never writes state, forwards a message, acknowledges,
+   settles, advances, triggers a watch or grants permission. Revalidate the
+   current revision and authority separately for any subsequent action.
+
+### Maintenance feedback
+
+On every enabled Maintenance pass, review the new Hub dialogue since the
+last verified cursor, including intervening notices and both sides of user
+exchanges, even when no intervention was logged. Check for repeated requests
+to restate, duplicate reminders, irrelevant decisions, unclear consequences,
+missing replay labels and changed option meanings. Verify replay leaves the
+same decision pending. Record coverage, gaps, examples and a concrete fix
+or a reason to retain the behavior. Recheck prior fixes. Preserve an incomplete
+cursor for retry and avoid a routine user notification. Keep conversation
+evidence in the instance and share only general rules and synthetic tests.
+
 ## Owner rules (Codex and Antigravity)
 
 - Do not call `ask_question` / `request_user_input_async` in a task thread for
@@ -191,21 +276,14 @@ links: <PR / issue / absolute report path>
    unreviewed handoff back to `owner_thread_id` before presenting to Yang. When
    `review_gate:` is `ESCALATE`, present Worker vs Reviewer positions and
    evidence side-by-side with numeric options (`1` / `2`).
-2. Serialize incoming `[INBOX_HANDOFF]` items to avoid flooding Yang. Store
-   `decision`, `review_ready` and `hard_blocker` in `open_decisions`, and
-   `completion` in `pending_completions`. Strictly single-item confirmation (no
-   batch confirmation cards). If `active_item` is set, reply with at most one
-   quiet queue-ack line. Otherwise pick the next item (open decisions first,
-   FIFO), set `active_item` and present only that one, in plain Chinese, with
-   clickable links:
-   - decision / review / blocker: 任务与背景 · 为什么现在要你定 · 选项与建议
-     (`1 / 2 / 3`, recommended first; gloss compact numeric shorthands and state
-     explicit measured costs/risks when recommending default-off/opt-in) ·
-     回复方式.
-   - completion: 完成了什么 · 结果与实测效果（端到端延迟/内存/QPS 优先）·
-     实际影响与遗留项 · 选项与回复方式（永远用统一数字选项 `1 / 2 / ...`，不要求回复 `ok`）.
-   End with a one-line footer of the remaining queue.
-3. On Yang's message (intent routing):
+2. Serialize handoffs. Keep decisions, reviews and blockers in
+   `open_decisions` and substantive completions in `pending_completions`.
+   Present one item at a time in the user's language, with clickable evidence.
+   Follow [Hub inbox defaults](#hub-inbox-defaults) when enabled. Legacy
+   projects retain their local reply bindings, notification rules and order
+   (otherwise decisions before completions, FIFO within each queue).
+3. On Yang's message, check the enabled **standalone human `0`** command
+   first. Return after replay, before any of the following actions.
    - **Ad-hoc questions, status lookups or manual task dispatch** (freeform
      requests unrelated to `active_item`): answer immediately or launch an
      independent task thread via `t3_thread_launch` (using `deep-research` for
@@ -233,10 +311,11 @@ links: <PR / issue / absolute report path>
      settling/archiving any merged ticket completion from an in-flight legacy
      owner that lacks `issue_updated` / `linear_updated`, run one bounded
      issue-tracker update (`Done` + canonical assignee, skipping teammate-claimed
-     tickets and explicit open holds). Then call `t3_thread_organize(action: "settle")`
-     on the owner and move the item to `recent_settled`. If Yang adds follow-up
+     tickets and explicit open holds). Only settle a verified finished, settleable single-task owner via
+     `t3_thread_organize(action: "settle")` and record it in `recent_settled`.
+     Keep standing, multi-task or still responsible owners open. If Yang adds follow-up
      work, forward it instead of settling.
-   - Present the next queued item in the same reply. Set `active_item: null` when
+   - Only after resolution, present the next eligible item in the same reply. Set `active_item: null` when
      both queues are empty.
 4. Boundaries: the Unified Hub does not edit product code, open or merge PRs,
    run builds or benchmarks, or post to Slack or GitHub. Its authorized native

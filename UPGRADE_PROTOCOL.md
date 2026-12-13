@@ -4,6 +4,13 @@ Every T3-native instance's **Maintenance** role (`roles.maintenance`) **automati
 
 ---
 
+For `2026-12-13-hub-inbox-clarity`, check pending menus and local reply
+bindings for an existing actionable `0` before adoption. Resolve conflicts
+explicitly before enabling. Carry [the defaults](DECISION_REPORT_INBOX.md#hub-inbox-defaults)
+into the instance Hub, owner, discovery and enabled Maintenance instructions.
+Verify read-only replay preserves pending items, drafts and their numbering.
+A kit checkout alone does not enable this behavior in an existing project.
+
 ## Structured Upgrade Manifest (`UPGRADE_MIGRATIONS.json`)
 
 Every notable workflow update is registered in [UPGRADE_MIGRATIONS.json](UPGRADE_MIGRATIONS.json) with:

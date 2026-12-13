@@ -35,13 +35,13 @@ function validateFeatures(features, roles) {
     }
   }
 
-  for (const role of ['discovery', 'maintenance']) {
+  for (const role of ['discovery', 'maintenance', 'hub_inbox_clarity']) {
     const entry = features[role];
     if (entry === undefined) continue;
     if (!isPlainObject(entry) || typeof entry.enabled !== 'boolean') {
       throw Error(`features.${role} must be an object with a boolean enabled flag`);
     }
-    if (entry.enabled && !roles[role]) {
+    if (role !== 'hub_inbox_clarity' && entry.enabled && !roles[role]) {
       throw Error(`Enabled features.${role} requires roles.${role} thread binding`);
     }
   }
@@ -96,6 +96,7 @@ export function initInstance(root, spec, {requiredProfile = null} = {}) {
   validateVerificationPolicy(config.verification_policy);
   validateApprovalBoundaries(config.approval_boundaries);
   validateFeatures(config.features, roles);
+  config.features = {hub_inbox_clarity: {enabled: true}, ...config.features};
   validateSetupInterview(config.setup_interview);
 
   const db = 't3-workflow.sqlite', inbox = 'decision-inbox.json', manifest = 't3-workflow.json';

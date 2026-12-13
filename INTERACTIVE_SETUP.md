@@ -104,6 +104,7 @@ Before creating threads, schedules, or writing config files, present a concise *
 - Profile, preset, language, and repo scope
 - Standing roles to create/pin & exact native schedules to arm immediately
 - Model routing per role
+- [Hub inbox defaults](DECISION_REPORT_INBOX.md#hub-inbox-defaults) for both profiles, including quiet intake and `0 Replay`. Include them in the project instructions and enabled service prompts. Verify empty and active replay without acting on a decision.
 - Review Gate & verification policy
 - Human approval boundaries & PR automation
 - Files to be created/updated (`.workflow/t3/*`, project `AGENTS.md`)

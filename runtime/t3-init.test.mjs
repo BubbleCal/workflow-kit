@@ -79,6 +79,7 @@ test('t3 init initializes a code instance with enabled services, policies and in
   assert.deepEqual(out.missing_standard_roles, []);
   assert.equal(out.verification_policy.mode, 'local_and_ci');
   assert.equal(out.features.discovery.enabled, true);
+  assert.equal(out.features.hub_inbox_clarity.enabled, true);
   assert.equal(out.features.review_gate.mode, 'gate1_and_gate2');
   assert.equal(out.setup_interview.preset, 'full_autonomous');
   assert.deepEqual(out.approval_boundaries.categories, [

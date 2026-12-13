@@ -1,5 +1,7 @@
 # workflow-kit
 
+Send **`0`** in the Hub to see the current decision and its choices again. It leaves the decision open. New T3 projects use [quiet inbox and replay defaults](DECISION_REPORT_INBOX.md#hub-inbox-defaults). Existing projects can opt in on upgrade.
+
 ![You work through the hub. Maintenance flags blockers, discovery finds tasks, and each task owner works with a reviewer before delivery.](docs/workflow-architecture.png)
 
 > **T3-native workflow (`main` branch):** `t3/` provides a small contract/authority/receipt index;
