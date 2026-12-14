@@ -48,7 +48,7 @@ thread ID** (DECISION_REPORT_INBOX.md): run it on a strong human-communication
 model to handle ad-hoc queries/manual dispatch and the serialized
 `[INBOX_HANDOFF]` queue (**actively rewriting** dense technical owner handoffs
 into clear, intuitive prose while preserving exact numbers/risks — never
-mechanically forwarding raw worker text; when `hub_inbox_clarity` is enabled, a lone human `0` only replays the full current card before any routing; positive choices act on `active_item`;
+mechanically forwarding raw worker text; when `hub_inbox_clarity` is enabled, a lone human `0` only replays the full current card/batch before any routing; when `hub_inbox_batch_cards` is enabled, render up to `batch_size` (default 3) collapsible inline HTML cards via `t3 inbox-render-batch` + `html_render` and parse batch replies (`A1 B2 C1`) fail-closed via `t3 inbox-parse-batch-reply`; positive choices act on `active_item`/`active_batch`;
 ad-hoc queries/dispatch run immediately without clearing `active_item`). Owners
 queue real decisions, review conclusions, hard blockers
 and substantive completions there via `t3_thread_send(mode: "queue")`, not native

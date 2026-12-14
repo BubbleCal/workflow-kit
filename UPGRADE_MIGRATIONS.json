@@ -233,6 +233,32 @@
           "effect": {"decline": true}
         }
       ]
+    },
+    {
+      "id": "2026-12-14-hub-inbox-batch-cards",
+      "introduced_in": "0.9.6",
+      "title": "Render collapsible inline HTML batch decision cards in the Hub (3 cards per turn)",
+      "mode": "decision_required",
+      "summary": "Lets the Unified Hub present up to 3 (or 5) independent pending decisions per turn as collapsible inline HTML cards via `t3 inbox-render-batch` + `html_render`, with clickable options, copyable short-code replies (e.g. `A1 B2 C1`), fail-closed `t3 inbox-parse-batch-reply`, and read-only `0` batch replay.",
+      "when": {"not_feature_enabled": "hub_inbox_batch_cards"},
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Enable batch interactive HTML cards (3 cards per turn: A / B / C) (Recommended)",
+          "effect": {"features": {"hub_inbox_batch_cards": {"enabled": true, "batch_size": 3}}}
+        },
+        {
+          "id": "2",
+          "label": "Enable batch interactive HTML cards (5 cards per turn: A-E)",
+          "effect": {"features": {"hub_inbox_batch_cards": {"enabled": true, "batch_size": 5}}}
+        },
+        {
+          "id": "3",
+          "label": "Keep single-card text mode for this project",
+          "effect": {"decline": true}
+        }
+      ]
     }
   ]
 }

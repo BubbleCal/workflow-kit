@@ -25,6 +25,45 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     const {replayInbox}=await import('./inbox-replay.mjs');
     output(replayInbox(JSON.parse(readFileSync(join(resolve(instance),'decision-inbox.json'),'utf8'))));return;
   }
+  if(command==='inbox-render-batch'){
+    const file=option('file'),out=option('out'),lang=option('lang')??'auto';
+    if(!file)throw Error('Use t3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]');
+    const {renderBatchCardsHtml}=await import('./inbox-batch-cards.mjs');
+    const payload=JSON.parse(readFileSync(resolve(file),'utf8'));
+    const res=renderBatchCardsHtml(payload,{lang,reserveReplay:!args.includes('--no-reserve-replay')});
+    if(out){
+      const outPath=resolve(out);
+      mkdirSync(dirname(outPath),{recursive:true});
+      writeFileSync(outPath,res.html,'utf8');
+      const {html:_html,...meta}=res;
+      output({...meta,out_path:outPath});
+    }else{
+      output(res);
+    }
+    return;
+  }
+  if(command==='inbox-parse-batch-reply'){
+    const instance=option('instance'),batchFile=option('batch-file'),reply=option('reply');
+    if((!instance&&!batchFile)||reply===undefined)throw Error('Use t3 inbox-parse-batch-reply (--instance <root> | --batch-file <batch.json>) --reply "<text>" [--no-reserve-replay]');
+    const {parseBatchReply}=await import('./inbox-batch-cards.mjs');
+    let activeBatch,reserveReplay=!args.includes('--no-reserve-replay');
+    if(batchFile){
+      const raw=JSON.parse(readFileSync(resolve(batchFile),'utf8'));
+      activeBatch=Array.isArray(raw)?raw:raw.active_batch;
+    }else{
+      const root=resolve(instance);
+      const inbox=JSON.parse(readFileSync(join(root,'decision-inbox.json'),'utf8'));
+      activeBatch=inbox.active_batch;
+      const wfPath=join(root,'t3-workflow.json');
+      if(existsSync(wfPath)&&!args.includes('--no-reserve-replay')){
+        const cfg=JSON.parse(readFileSync(wfPath,'utf8'));
+        if(cfg?.features?.hub_inbox_clarity?.enabled===false)reserveReplay=false;
+      }
+    }
+    const res=parseBatchReply(reply,activeBatch,{reserveReplay});
+    if(res.action==='invalid')process.exitCode=2;
+    output(res);return;
+  }
   if(command==='ledger'){
     const instance=option('instance'),file=option('file');
     if(!instance||!file)throw Error('Use t3 ledger --instance <T3-native root> --file <operation.json>');
@@ -378,6 +417,8 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 init --instance <root> --file <spec.json>',
     't3 init-general --instance <root> --file <spec.json>',
     't3 inbox-replay --instance <root>',
+    't3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]',
+    't3 inbox-parse-batch-reply (--instance <root> | --batch-file <batch.json>) --reply "<text>" [--no-reserve-replay]',
     't3 ledger --instance <root> --file <operation.json>',
     't3 status --instance <root>',
     't3 preflight-handoff --file <handoff.txt> [--task-type implementation|research|exempt] [--instance <root>] [--exempt-ticket <ID>]',

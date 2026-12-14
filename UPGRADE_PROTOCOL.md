@@ -11,6 +11,11 @@ into the instance Hub, owner, discovery and enabled Maintenance instructions.
 Verify read-only replay preserves pending items, drafts and their numbering.
 A kit checkout alone does not enable this behavior in an existing project.
 
+For `2026-12-14-hub-inbox-batch-cards`, adopt [Batch interactive HTML cards](DECISION_REPORT_INBOX.md#batch-interactive-html-cards-featureshub_inbox_batch_cards)
+in the instance Hub instructions (`t3 inbox-render-batch`, `t3 inbox-parse-batch-reply`,
+and `t3 inbox-replay` batch support), keeping `active_item` aligned with slot `A`
+and freezing `presented_snapshot` on every presented card in `active_batch`.
+
 ## Structured Upgrade Manifest (`UPGRADE_MIGRATIONS.json`)
 
 Every notable workflow update is registered in [UPGRADE_MIGRATIONS.json](UPGRADE_MIGRATIONS.json) with:

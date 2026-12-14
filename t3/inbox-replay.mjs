@@ -14,14 +14,10 @@ const versions = ['revision', 'revision_id', 'revision_ids', 'head_sha', 'source
 const same = (key, a, b) => key === 'revision_ids' && Array.isArray(a) && Array.isArray(b)
   ? isDeepStrictEqual([...a].sort(), [...b].sort()) : isDeepStrictEqual(a, b);
 
-// This is a projection of one file read. No receipt, ledger or native action.
-export function replayInbox(inbox) {
-  const verify = reason => ({action: 'verify_presentation', reason});
-  if (inbox.active_item === null) return {action: 'no_active_item'};
-  const active = text(inbox.active_item) ? {event_key: inbox.active_item} : inbox.active_item;
+function replaySingle(activeRef, queues) {
+  const verify = reason => ({ok: false, reason});
+  const active = text(activeRef) ? {event_key: activeRef} : activeRef;
   if (!record(active) || !text(active.event_key)) return verify('invalid active reference');
-  const queues = [inbox.open_decisions, inbox.pending_completions];
-  if (!queues.every(Array.isArray)) return verify('missing queue');
   const matches = queues.flat().filter(item => item?.event_key === active.event_key);
   if (matches.length !== 1) return verify('missing or duplicate active event');
   const item = matches[0];
@@ -69,5 +65,56 @@ export function replayInbox(inbox) {
   }
   if (!(text(view.options) || (Array.isArray(view.options) && view.options.length)) || hasZeroChoice(view.options))
     return verify('missing or conflicting choices');
-  return {action: 'replay', event_key: card.event_key, remaining: queues[0].length + queues[1].length, card: view};
+  return {ok: true, event_key: card.event_key, card: view};
+}
+
+// This is a projection of one file read. No receipt, ledger or native action.
+export function replayInbox(inbox) {
+  const verify = reason => ({action: 'verify_presentation', reason});
+  const queues = [inbox.open_decisions, inbox.pending_completions];
+  if (inbox.active_item === null) {
+    if (Array.isArray(inbox.active_batch) && inbox.active_batch.length > 0) {
+      return verify('active_batch present while active_item is null');
+    }
+    return {action: 'no_active_item'};
+  }
+  if (!queues.every(Array.isArray)) return verify('missing queue');
+
+  if (inbox.active_batch != null) {
+    if (!Array.isArray(inbox.active_batch)) return verify('invalid active_batch');
+    if (inbox.active_batch.length > 0) {
+      if (inbox.active_batch.length > 5) return verify('active_batch exceeds max size');
+      const primaryKey = text(inbox.active_item) ? inbox.active_item : inbox.active_item?.event_key;
+      if (!text(primaryKey) || inbox.active_batch[0]?.event_key !== primaryKey) {
+        return verify('active_item does not match first active_batch slot');
+      }
+      const seenSlots = new Set();
+      const seenKeys = new Set();
+      const batch = [];
+      for (const entry of inbox.active_batch) {
+        if (!record(entry) || !text(entry.slot) || !/^[A-Z]$/i.test(entry.slot.trim())) {
+          return verify('invalid batch slot');
+        }
+        const slot = entry.slot.trim().toUpperCase();
+        if (seenSlots.has(slot)) return verify('duplicate batch slot ' + slot);
+        seenSlots.add(slot);
+        const {slot: _slot, ...ref} = entry;
+        const res = replaySingle(ref, queues);
+        if (!res.ok) return verify(`slot ${slot}: ${res.reason}`);
+        if (seenKeys.has(res.event_key)) return verify('duplicate batch event ' + res.event_key);
+        seenKeys.add(res.event_key);
+        batch.push({slot, event_key: res.event_key, card: res.card});
+      }
+      return {
+        action: 'replay_batch',
+        event_key: batch[0].event_key,
+        remaining: queues[0].length + queues[1].length,
+        batch
+      };
+    }
+  }
+
+  const single = replaySingle(inbox.active_item, queues);
+  if (!single.ok) return verify(single.reason);
+  return {action: 'replay', event_key: single.event_key, remaining: queues[0].length + queues[1].length, card: single.card};
 }

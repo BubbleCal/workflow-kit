@@ -80,6 +80,7 @@ test('t3 init initializes a code instance with enabled services, policies and in
   assert.equal(out.verification_policy.mode, 'local_and_ci');
   assert.equal(out.features.discovery.enabled, true);
   assert.equal(out.features.hub_inbox_clarity.enabled, true);
+  assert.deepEqual(out.features.hub_inbox_batch_cards, {enabled: true, batch_size: 3});
   assert.equal(out.features.review_gate.mode, 'gate1_and_gate2');
   assert.equal(out.setup_interview.preset, 'full_autonomous');
   assert.deepEqual(out.approval_boundaries.categories, [
@@ -122,6 +123,11 @@ test('t3 init validates enabled service role bindings, verification modes, revie
 
   // Invalid setup_interview.
   await assert.rejects(run(baseSpec({setup_interview: {completed: 'yes'}})), /setup_interview/);
+
+  // Invalid hub_inbox_batch_cards batch_size.
+  const badBatch = baseSpec();
+  badBatch.features.hub_inbox_batch_cards = {enabled: true, batch_size: 6};
+  await assert.rejects(run(badBatch), /hub_inbox_batch_cards\.batch_size/);
 
   // Ensure failed validations leave target directory clean.
   assert.deepEqual(readdirSync(dir).filter(f => f !== 'spec.json'), []);

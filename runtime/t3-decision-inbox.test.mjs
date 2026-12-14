@@ -273,3 +273,196 @@ test('inbox-replay reads only the active presentation and never advances the inb
     ['current', [{...card, latest_revision_ids: ['new']}]], ['current', [{...card, options: '1 Go / 0 Stop'}]]
   ]) assert.equal((await read(...args)).action, 'verify_presentation');
 });
+
+test('inbox-render-batch renders safe collapsible bilingual HTML cards and enforces limits/reserved zero', async t => {
+  const {root} = fixture(t);
+  const specFile = join(root, 'batch.json');
+  const htmlOut = join(root, 'batch.html');
+  const payload = {
+    total_pending: 11,
+    cards: [
+      {
+        slot: 'A',
+        badge: 'P1 · 内部 PR',
+        badge_tone: 'warning',
+        meta: 'author · repo#123',
+        title: 'PR #123：窗口刷新两处问题',
+        tldr: '一句话概括核心风险。',
+        sections: [{label: '审查发现', bullets: ['[P1] 满窗口无法接纳新分片', '[P1] 历史记录膨胀']}],
+        draft: 'Please fix both blockers.',
+        links: [
+          {label: 'PR #123', url: 'https://github.com/example/repo/pull/123'},
+          {label: 'Thread', url: 't3-thread://v2/env/thread-1'},
+          {label: 'XSS', url: 'javascript:alert(1)'}
+        ],
+        options: [
+          {num: 1, label: '发 Request changes', recommended: true},
+          {num: 2, label: '直接 Approve'},
+          {num: 3, label: '暂缓'}
+        ]
+      },
+      {
+        slot: 'B',
+        title: '转义测试 <script>alert(1)</script>',
+        tldr: '摘要 B',
+        options: '1 同意 / 2 拒绝'
+      },
+      {
+        slot: 'C',
+        title: '卡片 C',
+        tldr: '摘要 C',
+        options: ['1 已知悉', '2 追问']
+      }
+    ]
+  };
+  writeFileSync(specFile, JSON.stringify(payload));
+  let meta;
+  await t3Main(['inbox-render-batch', '--file', specFile, '--out', htmlOut], {output: v => { meta = v; }});
+  assert.equal(meta.ok, true);
+  assert.equal(meta.lang, 'zh');
+  assert.equal(meta.card_count, 3);
+  assert.deepEqual(meta.slots, ['A', 'B', 'C']);
+  assert.equal(meta.recommended_height, 620);
+  assert.equal(meta.out_path, htmlOut);
+  assert.equal('html' in meta, false);
+
+  const html = readFileSync(htmlOut, 'utf8');
+  assert.match(html, /本批 3 项 · 总待决 11 项/);
+  assert.match(html, /data-expanded="false"/);
+  assert.match(html, /data-details="A" hidden/);
+  assert.match(html, /https:\/\/github\.com\/example\/repo\/pull\/123/);
+  assert.match(html, /t3-thread:\/\/v2\/env\/thread-1/);
+  assert.doesNotMatch(html, /javascript:alert/);
+  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+
+  // English auto-detection + inline stdout mode.
+  const enSpec = join(root, 'en-batch.json');
+  writeFileSync(enSpec, JSON.stringify({
+    total_pending: 2,
+    cards: [{slot: 'A', title: 'Ship release?', tldr: 'All checks passed.', options: ['1 Approve', '2 Hold']}]
+  }));
+  let enOut;
+  await t3Main(['inbox-render-batch', '--file', enSpec], {output: v => { enOut = v; }});
+  assert.equal(enOut.lang, 'en');
+  assert.match(enOut.html, /Batch 1 · 2 pending/);
+
+  // Reject reserved 0 choice and >5 cards.
+  const badZero = join(root, 'bad-zero.json');
+  writeFileSync(badZero, JSON.stringify({cards: [{slot: 'A', title: 'X', options: '1 Go / 0 Stop'}]}));
+  await assert.rejects(t3Main(['inbox-render-batch', '--file', badZero], {output: () => {}}), /reserved replay/);
+
+  const tooMany = join(root, 'too-many.json');
+  writeFileSync(tooMany, JSON.stringify({
+    cards: Array.from({length: 6}, (_, i) => ({title: `C${i}`, options: ['1 Yes']}))
+  }));
+  await assert.rejects(t3Main(['inbox-render-batch', '--file', tooMany], {output: () => {}}), /<= 5/);
+});
+
+test('inbox-parse-batch-reply resolves full/partial/noted replies and fails closed on ambiguity or reserved zero', async t => {
+  const {root} = fixture(t, {features: {hub_inbox_clarity: {enabled: true}, hub_inbox_batch_cards: {enabled: true, batch_size: 3}}});
+  const inboxFile = join(root, 'decision-inbox.json');
+  const active_batch = [
+    {slot: 'A', event_key: 'ev-a', options: ['1 Request changes', '2 Approve', '3 Hold']},
+    {slot: 'B', event_key: 'ev-b', options: '1 Approve / 2 Hold'},
+    {slot: 'C', event_key: 'ev-c', options: [{num: 1, label: 'Ack'}, {num: 2, label: 'Draft'}]}
+  ];
+  writeFileSync(inboxFile, JSON.stringify({active_item: 'ev-a', active_batch, open_decisions: [], pending_completions: []}));
+
+  const parse = async reply => {
+    const prev = process.exitCode;
+    process.exitCode = 0;
+    let out;
+    try {
+      await t3Main(['inbox-parse-batch-reply', '--instance', root, '--reply', reply], {output: v => { out = v; }});
+      return {out, code: process.exitCode};
+    } finally {
+      process.exitCode = prev;
+    }
+  };
+
+  assert.deepEqual((await parse('0')).out, {action: 'replay'});
+  assert.deepEqual((await parse('a1, B2 c1')).out, {
+    action: 'resolve',
+    decisions: [
+      {slot: 'A', event_key: 'ev-a', option_num: '1', note: null},
+      {slot: 'B', event_key: 'ev-b', option_num: '2', note: null},
+      {slot: 'C', event_key: 'ev-c', option_num: '1', note: null}
+    ],
+    remaining_slots: []
+  });
+
+  // Partial reply with a note on a chosen slot AND a follow-up note on an unselected slot.
+  assert.deepEqual((await parse('A1 C2 | A备注: 只发第一条 ; B note: ask author why')).out, {
+    action: 'resolve',
+    decisions: [
+      {slot: 'A', event_key: 'ev-a', option_num: '1', note: '只发第一条'},
+      {slot: 'C', event_key: 'ev-c', option_num: '2', note: null}
+    ],
+    followups: [{slot: 'B', event_key: 'ev-b', note: 'ask author why'}],
+    remaining_slots: ['B']
+  });
+
+  // Ambiguous bare number when multiple batch cards are active.
+  assert.equal((await parse('1')).out.action, 'clarify');
+  // Freeform prose does not falsely resolve.
+  assert.equal((await parse('帮我查一下今天的日志')).out.action, 'non_batch_message');
+  assert.equal((await parse('A1 但是先别发')).out.action, 'non_batch_message');
+
+  // Fail-closed invalid inputs set exitCode 2.
+  for (const bad of ['00', '0+1', 'A0', 'A1 B0', 'A9', 'D1', 'A1 A2', 'A1 | D备注: nope']) {
+    const res = await parse(bad);
+    assert.equal(res.out.action, 'invalid', `expected invalid for ${bad}`);
+    assert.equal(res.code, 2, `expected exit code 2 for ${bad}`);
+  }
+
+  // Single-card batch unambiguously accepts bare "2".
+  writeFileSync(inboxFile, JSON.stringify({active_item: 'ev-a', active_batch: [active_batch[0]], open_decisions: [], pending_completions: []}));
+  assert.deepEqual((await parse('2')).out, {
+    action: 'resolve',
+    decisions: [{slot: 'A', event_key: 'ev-a', option_num: '2', note: null}],
+    remaining_slots: []
+  });
+});
+
+test('inbox-replay supports read-only active_batch replay and fails closed on any stale or mismatched slot', async t => {
+  const {root} = fixture(t);
+  const file = join(root, 'decision-inbox.json');
+  const cardA = {
+    event_key: 'ev-a', owner_thread_id: 'owner-a', title: 'Card A', head_sha: 'sha-a',
+    draft: 'draft A', options: '1 Send / 2 Approve',
+    presented_snapshot: {presented_options: ['1 Send', '2 Approve'], presented_draft: 'draft A', presented_head_sha: 'sha-a'}
+  };
+  const cardB = {
+    event_key: 'ev-b', owner_thread_id: 'owner-b', title: 'Card B', head_sha: 'sha-b',
+    options: ['1 Ack', '2 Hold'],
+    presented_snapshot: {presented_options: ['1 Ack', '2 Hold'], presented_head_sha: 'sha-b'}
+  };
+  const active_batch = [{slot: 'A', event_key: 'ev-a'}, {slot: 'B', event_key: 'ev-b'}];
+
+  const runReplay = async inbox => {
+    const raw = JSON.stringify(inbox) + '\n';
+    writeFileSync(file, raw);
+    let out;
+    await t3Main(['inbox-replay', '--instance', root], {output: v => { out = v; }});
+    assert.equal(readFileSync(file, 'utf8'), raw);
+    return out;
+  };
+
+  const ok = await runReplay({active_item: 'ev-a', active_batch, open_decisions: [cardA, cardB], pending_completions: []});
+  assert.equal(ok.action, 'replay_batch');
+  assert.equal(ok.event_key, 'ev-a');
+  assert.equal(ok.remaining, 2);
+  assert.deepEqual(ok.batch.map(b => [b.slot, b.event_key, b.card.title]), [['A', 'ev-a', 'Card A'], ['B', 'ev-b', 'Card B']]);
+
+  // Fail closed when active_item mismatches slot A, slot B is stale, duplicate slot/event, or active_batch exists with null active_item.
+  for (const broken of [
+    {active_item: 'ev-b', active_batch, open_decisions: [cardA, cardB], pending_completions: []},
+    {active_item: null, active_batch, open_decisions: [cardA, cardB], pending_completions: []},
+    {active_item: 'ev-a', active_batch, open_decisions: [cardA, {...cardB, head_sha: 'sha-b-new'}], pending_completions: []},
+    {active_item: 'ev-a', active_batch: [{slot: 'A', event_key: 'ev-a'}, {slot: 'A', event_key: 'ev-b'}], open_decisions: [cardA, cardB], pending_completions: []},
+    {active_item: 'ev-a', active_batch: [{slot: 'A', event_key: 'ev-a'}, {slot: 'B', event_key: 'ev-a'}], open_decisions: [cardA, cardB], pending_completions: []}
+  ]) {
+    assert.equal((await runReplay(broken)).action, 'verify_presentation');
+  }
+});

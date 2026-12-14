@@ -165,6 +165,53 @@ when a card remains, for example **3 pending · Export is stalled · 0 Replay /
    settles, advances, triggers a watch or grants permission. Revalidate the
    current revision and authority separately for any subsequent action.
 
+### Batch interactive HTML cards (`features.hub_inbox_batch_cards`)
+
+`features.hub_inbox_batch_cards` (`{enabled: true, batch_size: 3}`) defaults to
+enabled for new code and general instances; existing projects adopt it through
+[upgrade](UPGRADE_PROTOCOL.md) (`2026-12-14-hub-inbox-batch-cards`).
+
+1. **Render 1–3 (up to 5) independent cards per turn**:
+   - Pop/select the highest-priority pending cards (strictly preserving
+     one-PR-per-card and live PR/status refresh) and **actively rewrite** every
+     card into clear plain-language prose (short title, 1–2 line TL;DR,
+     structured detail sections, exact draft if any, links, and positive numeric
+     options) before rendering — never feed raw technical/English owner payloads
+     straight into HTML.
+   - Generate the self-contained collapsible HTML page via:
+     ```sh
+     node workflow.mjs t3 inbox-render-batch --file <cards.json> --out <cards.html>
+     ```
+     Each card defaults to a compact collapsed summary with clickable option
+     pills; clicking the card expands full details, draft, links, and an
+     optional per-card note input; picking options live-builds a copyable short
+     code (`A1 B2 C1` or `A1 C2 | B note: ...`).
+   - Show the page inline using `html_preview` then `html_render` (if the host
+     lacks headless browser libraries for `html_preview`, pass the CLI's
+     `recommended_height` directly to `html_render`). Do **not** repeat the
+     rendered card body text in the chat reply; include only a brief status
+     note and one short active-batch footer line (including `0 Replay`).
+2. **Backward-compatible ledger state (`active_item` + `active_batch`)**:
+   - Keep `decision-inbox.json.active_item` pointing to slot `A`'s `event_key`
+     and store `active_batch: [{slot, event_key, presented_at, head_sha, options}]`.
+   - Freeze `presented_snapshot` on every presented card in `active_batch`.
+3. **Fail-closed batch reply parsing & replay**:
+   - Parse incoming replies deterministically via:
+     ```sh
+     node workflow.mjs t3 inbox-parse-batch-reply --instance <root> --reply "<verbatim>"
+     ```
+   - On `resolve`, execute every chosen slot in the same turn (revalidating live
+     head/state, forwarding to each canonical `owner_thread_id`, updating
+     `decision-inbox.json` atomically), forward any per-slot `followups`, keep
+     `remaining_slots` open at the head of the queue, and immediately render the
+     next batch.
+   - On `clarify` (e.g. a bare `1` while ≥2 cards are active) or `invalid`
+     (unknown slot, out-of-range choice, duplicate slot, or reserved `0`
+     combination), ask concisely without guessing or mutating state.
+   - On standalone `0` (`replay`), `node workflow.mjs t3 inbox-replay --instance <root>`
+     validates every frozen card in `active_batch` and returns `replay_batch`
+     read-only so the Hub re-renders the exact frozen batch without side effects.
+
 ### Maintenance feedback
 
 On every enabled Maintenance pass, review the new Hub dialogue since the

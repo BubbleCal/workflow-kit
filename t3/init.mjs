@@ -35,13 +35,18 @@ function validateFeatures(features, roles) {
     }
   }
 
-  for (const role of ['discovery', 'maintenance', 'hub_inbox_clarity']) {
+  for (const role of ['discovery', 'maintenance', 'hub_inbox_clarity', 'hub_inbox_batch_cards']) {
     const entry = features[role];
     if (entry === undefined) continue;
     if (!isPlainObject(entry) || typeof entry.enabled !== 'boolean') {
       throw Error(`features.${role} must be an object with a boolean enabled flag`);
     }
-    if (role !== 'hub_inbox_clarity' && entry.enabled && !roles[role]) {
+    if (role === 'hub_inbox_batch_cards' && entry.batch_size !== undefined) {
+      if (!Number.isInteger(entry.batch_size) || entry.batch_size < 1 || entry.batch_size > 5) {
+        throw Error('features.hub_inbox_batch_cards.batch_size must be an integer between 1 and 5');
+      }
+    }
+    if (!['hub_inbox_clarity', 'hub_inbox_batch_cards'].includes(role) && entry.enabled && !roles[role]) {
       throw Error(`Enabled features.${role} requires roles.${role} thread binding`);
     }
   }
@@ -96,7 +101,11 @@ export function initInstance(root, spec, {requiredProfile = null} = {}) {
   validateVerificationPolicy(config.verification_policy);
   validateApprovalBoundaries(config.approval_boundaries);
   validateFeatures(config.features, roles);
-  config.features = {hub_inbox_clarity: {enabled: true}, ...config.features};
+  config.features = {
+    hub_inbox_clarity: {enabled: true},
+    hub_inbox_batch_cards: {enabled: true, batch_size: 3},
+    ...config.features
+  };
   validateSetupInterview(config.setup_interview);
 
   const db = 't3-workflow.sqlite', inbox = 'decision-inbox.json', manifest = 't3-workflow.json';
