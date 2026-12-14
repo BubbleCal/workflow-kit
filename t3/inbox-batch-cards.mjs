@@ -1,3 +1,5 @@
+import {existsSync, readFileSync, statSync} from 'node:fs';
+import {extname, isAbsolute} from 'node:path';
 import {hasZeroChoice} from '../guards/handoff-preflight.mjs';
 
 export const DEFAULT_BATCH_SIZE = 3;
@@ -5,6 +7,23 @@ export const MAX_BATCH_SIZE = 5;
 export const DEFAULT_SLOTS = ['A', 'B', 'C', 'D', 'E'];
 
 const ALLOWED_URL_SCHEMES = new Set(['http:', 'https:', 't3-thread:']);
+const ALLOWED_IMAGE_MIMES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml'
+};
+const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+const CHART_COLORS = [
+  'var(--chart-1, #2563eb)',
+  'var(--chart-2, #16a34a)',
+  'var(--chart-3, #d97706)',
+  'var(--chart-4, #9333ea)',
+  'var(--chart-5, #dc2626)',
+  'var(--chart-6, #0891b2)'
+];
 const ALLOWED_TONES = new Set(['destructive', 'warning', 'accent', 'info', 'success', 'neutral']);
 const CJK_RE = /[\u4e00-\u9fff]/u;
 
@@ -17,6 +36,8 @@ const I18N = {
     collapseAll: '全部收起',
     details: '详情 ▾',
     hide: '收起 ▴',
+    hasChart: '含图表',
+    hasTable: '含对比表',
     recommended: '推荐',
     draft: '拟发草稿',
     notePlaceholder: slot => `可选：给 ${slot} 补一句要求或追问（留空则仅按选项执行）`,
@@ -39,6 +60,8 @@ const I18N = {
     collapseAll: 'Collapse all',
     details: 'Details ▾',
     hide: 'Hide ▴',
+    hasChart: 'Chart',
+    hasTable: 'Table',
     recommended: 'Recommended',
     draft: 'Draft',
     notePlaceholder: slot => `Optional note or follow-up for ${slot} (leave blank to apply choice only)`,
@@ -139,9 +162,221 @@ function detectLang(payload, explicitLang) {
   return CJK_RE.test(sample) ? 'zh' : 'en';
 }
 
+function formatMetricValue(val, unit = '') {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return esc(val);
+  const abs = Math.abs(n);
+  const formatted = Number.isInteger(n)
+    ? String(n)
+    : abs >= 100 ? n.toFixed(1) : abs >= 10 ? n.toFixed(2).replace(/\.?0+$/, '') : n.toFixed(3).replace(/\.?0+$/, '');
+  const u = unit ? ` ${unit}` : '';
+  return esc(formatted + u);
+}
+
+function renderTable(tbl) {
+  if (!tbl || typeof tbl !== 'object' || Array.isArray(tbl)) return '';
+  const headers = Array.isArray(tbl.headers) ? tbl.headers : [];
+  const rows = Array.isArray(tbl.rows) ? tbl.rows : [];
+  if (headers.length === 0 && rows.length === 0) return '';
+  const titleHtml = tbl.title ? `<div class="chart-title">${esc(tbl.title)}</div>` : '';
+  const theadHtml = headers.length
+    ? `<thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>`
+    : '';
+  const tbodyHtml = rows.length
+    ? `<tbody>${rows.map(r => `<tr>${(Array.isArray(r) ? r : [r]).map(cell => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody>`
+    : '';
+  return `<div class="visual-box">${titleHtml}<div class="table-wrap"><table class="data-table">${theadHtml}${tbodyHtml}</table></div></div>`;
+}
+
+function renderBarChart(chart) {
+  const titleHtml = chart.title ? `<div class="chart-title">${esc(chart.title)}</div>` : '';
+  const unit = typeof chart.unit === 'string' ? chart.unit.trim() : '';
+
+  // Single-series shorthand: items: [{ label, value, note?, color? }]
+  if (Array.isArray(chart.items) && chart.items.length > 0) {
+    const items = chart.items
+      .filter(it => it && typeof it === 'object')
+      .map(it => ({
+        label: String(it.label ?? ''),
+        value: Number(it.value),
+        note: it.note ? String(it.note) : '',
+        color: it.color ? String(it.color) : null
+      }))
+      .filter(it => Number.isFinite(it.value));
+    if (items.length === 0) return '';
+    const maxVal = Math.max(...items.map(it => Math.max(0, it.value)), 0);
+    const rowsHtml = items.map((it, i) => {
+      const pct = maxVal > 0 ? Math.max(it.value > 0 ? 2 : 0, (Math.max(0, it.value) / maxVal) * 100) : 0;
+      const color = it.color && /^var\(--[a-z0-9-]+\)|^#[0-9a-f]{3,8}$/i.test(it.color)
+        ? it.color
+        : CHART_COLORS[i % CHART_COLORS.length];
+      const noteHtml = it.note ? `<span class="bar-delta">${esc(it.note)}</span>` : '';
+      return `<div class="bar-row">
+        <div class="bar-label">${esc(it.label)}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${color}"></div></div>
+        <div class="bar-val">${formatMetricValue(it.value, unit)}${noteHtml}</div>
+      </div>`;
+    }).join('');
+    return `<div class="visual-box">${titleHtml}<div class="bar-list">${rowsHtml}</div></div>`;
+  }
+
+  // Multi-series grouped bar: categories + series
+  const categories = Array.isArray(chart.categories) ? chart.categories.map(String) : [];
+  const series = Array.isArray(chart.series)
+    ? chart.series.filter(s => s && typeof s === 'object' && Array.isArray(s.values))
+    : [];
+  if (categories.length === 0 || series.length === 0) return '';
+
+  const allVals = series.flatMap(s => s.values.map(v => Math.max(0, Number(v) || 0)));
+  const maxVal = Math.max(...allVals, 0);
+  const deltas = Array.isArray(chart.deltas) ? chart.deltas : [];
+
+  const legendHtml = `<div class="chart-legend">${series.map((s, si) => {
+    const color = CHART_COLORS[si % CHART_COLORS.length];
+    return `<span class="legend-item"><span class="legend-dot" style="background:${color}"></span>${esc(s.name ?? `Series ${si + 1}`)}</span>`;
+  }).join('')}</div>`;
+
+  const groupsHtml = categories.map((cat, ci) => {
+    const deltaHtml = deltas[ci] ? `<span class="bar-delta">${esc(deltas[ci])}</span>` : '';
+    const subBars = series.map((s, si) => {
+      const val = Number(s.values[ci]);
+      if (!Number.isFinite(val)) return '';
+      const pct = maxVal > 0 ? Math.max(val > 0 ? 2 : 0, (Math.max(0, val) / maxVal) * 100) : 0;
+      const color = CHART_COLORS[si % CHART_COLORS.length];
+      return `<div class="bar-subrow">
+        <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${color}"></div></div>
+        <div class="bar-val">${formatMetricValue(val, unit)}</div>
+      </div>`;
+    }).join('');
+    return `<div class="bar-group">
+      <div class="bar-group-head"><span>${esc(cat)}</span>${deltaHtml}</div>
+      ${subBars}
+    </div>`;
+  }).join('');
+
+  return `<div class="visual-box">${titleHtml}${legendHtml}<div class="bar-groups">${groupsHtml}</div></div>`;
+}
+
+function renderLineChart(chart) {
+  const xLabels = Array.isArray(chart.x_labels) ? chart.x_labels.map(String) : [];
+  const series = Array.isArray(chart.series)
+    ? chart.series.filter(s => s && typeof s === 'object' && Array.isArray(s.values) && s.values.length > 0)
+    : [];
+  if (series.length === 0) return '';
+  const pointCount = Math.max(xLabels.length, ...series.map(s => s.values.length));
+  if (pointCount === 0) return '';
+
+  const unit = typeof chart.unit === 'string' ? chart.unit.trim() : '';
+  const titleHtml = chart.title ? `<div class="chart-title">${esc(chart.title)}</div>` : '';
+  const allVals = series.flatMap(s => s.values.map(Number)).filter(Number.isFinite);
+  if (allVals.length === 0) return '';
+
+  const minVal = Math.min(0, ...allVals);
+  const maxVal = Math.max(...allVals, minVal + 1);
+  const span = maxVal - minVal || 1;
+
+  const W = 640, H = 205, padL = 58, padR = 22, padT = 18, padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const xAt = idx => pointCount === 1 ? padL + plotW / 2 : padL + (idx / (pointCount - 1)) * plotW;
+  const yAt = val => padT + plotH - ((val - minVal) / span) * plotH;
+
+  const gridLines = [];
+  for (let i = 0; i <= 3; i++) {
+    const v = minVal + (span * i) / 3;
+    const y = yAt(v).toFixed(1);
+    gridLines.push(`<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border, rgba(127,127,127,0.28))" stroke-dasharray="3 3" />`);
+    gridLines.push(`<text x="${padL - 8}" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end" fill="var(--muted-foreground, #71717a)" font-size="11" font-family="var(--font-mono, monospace)">${formatMetricValue(v, unit)}</text>`);
+  }
+
+  const xTicks = [];
+  for (let i = 0; i < pointCount; i++) {
+    const lbl = xLabels[i] ?? String(i + 1);
+    xTicks.push(`<text x="${xAt(i).toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--muted-foreground, #71717a)" font-size="11">${esc(lbl)}</text>`);
+  }
+
+  const showPointLabels = pointCount <= 8 && series.length <= 3;
+  const seriesSvg = series.map((s, si) => {
+    const color = CHART_COLORS[si % CHART_COLORS.length];
+    const pts = [];
+    const dots = [];
+    for (let i = 0; i < s.values.length; i++) {
+      const v = Number(s.values[i]);
+      if (!Number.isFinite(v)) continue;
+      const x = xAt(i).toFixed(1);
+      const y = yAt(v).toFixed(1);
+      pts.push(`${x},${y}`);
+      dots.push(`<circle cx="${x}" cy="${y}" r="3.6" fill="${color}" stroke="var(--card, #ffffff)" stroke-width="1.5" />`);
+      if (showPointLabels) {
+        const dy = si % 2 === 0 ? -8 : 14;
+        dots.push(`<text x="${x}" y="${(Number(y) + dy).toFixed(1)}" text-anchor="middle" fill="${color}" font-size="10.5" font-weight="600" font-family="var(--font-mono, monospace)">${formatMetricValue(v)}</text>`);
+      }
+    }
+    const line = pts.length > 1
+      ? `<polyline fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${pts.join(' ')}" />`
+      : '';
+    return line + dots.join('');
+  }).join('');
+
+  const legendHtml = `<div class="chart-legend">${series.map((s, si) => {
+    const color = CHART_COLORS[si % CHART_COLORS.length];
+    return `<span class="legend-item"><span class="legend-dot" style="background:${color}"></span>${esc(s.name ?? `Series ${si + 1}`)}</span>`;
+  }).join('')}</div>`;
+
+  return `<div class="visual-box">${titleHtml}${legendHtml}<div class="svg-wrap"><svg class="line-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(chart.title || 'Line chart')}">${gridLines.join('')}${xTicks.join('')}${seriesSvg}</svg></div></div>`;
+}
+
+function renderImageChart(chart) {
+  let src = null;
+  if (typeof chart.path === 'string' && chart.path.trim()) {
+    const p = chart.path.trim();
+    if (!isAbsolute(p)) {
+      throw Error(`Chart image path must be absolute: ${p}`);
+    }
+    const ext = extname(p).toLowerCase();
+    const mime = ALLOWED_IMAGE_MIMES[ext];
+    if (!mime) {
+      throw Error(`Unsupported chart image extension "${ext}" (allowed: ${Object.keys(ALLOWED_IMAGE_MIMES).join(', ')})`);
+    }
+    if (!existsSync(p)) {
+      throw Error(`Chart image file not found: ${p}`);
+    }
+    const st = statSync(p);
+    if (!st.isFile() || st.size > MAX_INLINE_IMAGE_BYTES) {
+      throw Error(`Chart image must be a regular file <= ${MAX_INLINE_IMAGE_BYTES} bytes: ${p}`);
+    }
+    const b64 = readFileSync(p).toString('base64');
+    src = `data:${mime};base64,${b64}`;
+  } else if (typeof chart.url === 'string' && chart.url.trim()) {
+    const u = safeUrl(chart.url);
+    if (!u || !/^https?:/i.test(u)) {
+      throw Error(`Unsupported chart image URL: ${chart.url}`);
+    }
+    src = u;
+  } else {
+    return '';
+  }
+
+  const titleHtml = chart.title ? `<div class="chart-title">${esc(chart.title)}</div>` : '';
+  const alt = esc(chart.alt || chart.caption || chart.title || 'Chart image');
+  const captionHtml = chart.caption ? `<figcaption class="img-caption">${esc(chart.caption)}</figcaption>` : '';
+  return `<figure class="visual-box img-figure">${titleHtml}<img class="chart-img" src="${esc(src)}" alt="${alt}" loading="lazy" />${captionHtml}</figure>`;
+}
+
+function renderChart(chart) {
+  if (!chart || typeof chart !== 'object' || Array.isArray(chart)) return '';
+  const type = String(chart.type ?? (chart.path || chart.url ? 'image' : chart.x_labels ? 'line' : 'bar')).trim().toLowerCase();
+  if (type === 'bar' || type === 'grouped_bar') return renderBarChart(chart);
+  if (type === 'line') return renderLineChart(chart);
+  if (type === 'image') return renderImageChart(chart);
+  throw Error(`Unsupported chart type "${type}"; expected bar, line, or image`);
+}
+
 function renderSection(sec) {
-  if (!sec || typeof sec !== 'object' || Array.isArray(sec)) return '';
+  if (!sec || typeof sec !== 'object' || Array.isArray(sec)) return {html: '', hasChart: false, hasTable: false};
   const parts = [];
+  let hasChart = false;
+  let hasTable = false;
   const label = esc(sec.label ?? '');
   if (label) parts.push(`<div class="sec-label">${label}</div>`);
   if (sec.text) parts.push(`<div class="sec-text">${esc(sec.text)}</div>`);
@@ -153,7 +388,15 @@ function renderSection(sec) {
       .join('');
     if (items) parts.push(`<ul class="sec-list">${items}</ul>`);
   }
-  return parts.length ? `<div class="sec">${parts.join('')}</div>` : '';
+  if (sec.table) {
+    const tblHtml = renderTable(sec.table);
+    if (tblHtml) { parts.push(tblHtml); hasTable = true; }
+  }
+  if (sec.chart) {
+    const chHtml = renderChart(sec.chart);
+    if (chHtml) { parts.push(chHtml); hasChart = true; }
+  }
+  return {html: parts.length ? `<div class="sec">${parts.join('')}</div>` : '', hasChart, hasTable};
 }
 
 function renderCard(card, idx, t, {reserveReplay}) {
@@ -183,7 +426,35 @@ function renderCard(card, idx, t, {reserveReplay}) {
     );
   }).join('');
 
-  const sectionsHtml = (Array.isArray(card.sections) ? card.sections : []).map(renderSection).join('');
+  const sectionResults = (Array.isArray(card.sections) ? card.sections : []).map(renderSection);
+  const sectionsHtml = sectionResults.map(r => r.html).join('');
+  let hasChart = sectionResults.some(r => r.hasChart);
+  let hasTable = sectionResults.some(r => r.hasTable);
+
+  const tablesHtml = (Array.isArray(card.tables) ? card.tables : []).map(tbl => {
+    const h = renderTable(tbl);
+    if (h) hasTable = true;
+    return h;
+  }).join('');
+
+  const chartList = [
+    ...(Array.isArray(card.charts) ? card.charts : []),
+    ...(Array.isArray(card.images) ? card.images.map(img => (
+      typeof img === 'string'
+        ? (isAbsolute(img) ? {type: 'image', path: img} : {type: 'image', url: img})
+        : {type: 'image', ...img}
+    )) : [])
+  ];
+  const chartsHtml = chartList.map(ch => {
+    const h = renderChart(ch);
+    if (h) hasChart = true;
+    return h;
+  }).join('');
+
+  const visualBadgeHtml = hasChart
+    ? `<span class="visual-chip">${esc(t.hasChart)}</span>`
+    : (hasTable ? `<span class="visual-chip">${esc(t.hasTable)}</span>` : '');
+
   const draftText = typeof card.draft === 'string' ? card.draft.trim() : '';
   const draftHtml = draftText
     ? `<div class="sec"><div class="sec-label">${esc(t.draft)}</div><pre class="draft-box">${esc(draftText)}</pre></div>`
@@ -214,13 +485,18 @@ function renderCard(card, idx, t, {reserveReplay}) {
             ${badgeHtml}
             ${metaHtml}
           </div>
-          <span class="expand-chip" data-expand-label="${slotRaw}">${esc(t.details)}</span>
+          <div class="head-right">
+            ${visualBadgeHtml}
+            <span class="expand-chip" data-expand-label="${slotRaw}">${esc(t.details)}</span>
+          </div>
         </div>
         <div class="card-title">${title}</div>
         <div class="card-tldr">${tldr}</div>
       </div>
       <div class="card-details" data-details="${slotRaw}" hidden>
         ${sectionsHtml}
+        ${chartsHtml}
+        ${tablesHtml}
         ${draftHtml}
         ${linksHtml}
         <div class="note-row">
@@ -309,6 +585,33 @@ export function renderBatchCardsHtml(payload, {lang = 'auto', reserveReplay = tr
   .card-head:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 3px; border-radius: 6px; }
   .head-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
   .head-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+  .head-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .visual-chip { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent-surface, rgba(99,102,241,0.14)); color: var(--accent, #4f46e5); white-space: nowrap; }
+  .visual-box { padding: 12px 14px; border-radius: var(--radius, 8px); background: var(--background, rgba(127,127,127,0.04)); border: 1px solid var(--border, rgba(127,127,127,0.22)); display: flex; flex-direction: column; gap: 8px; }
+  .chart-title { font-size: 12.5px; font-weight: 650; color: var(--foreground, #18181b); }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: var(--muted-foreground, #71717a); }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .legend-dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; flex-shrink: 0; }
+  .bar-list, .bar-groups { display: flex; flex-direction: column; gap: 8px; }
+  .bar-row { display: grid; grid-template-columns: minmax(80px, 140px) 1fr auto; align-items: center; gap: 8px; }
+  .bar-label { font-size: 12px; color: var(--foreground, #18181b); overflow-wrap: anywhere; }
+  .bar-group { display: flex; flex-direction: column; gap: 4px; }
+  .bar-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
+  .bar-subrow { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
+  .bar-track { height: 11px; border-radius: 6px; background: var(--secondary, rgba(127,127,127,0.16)); overflow: hidden; min-width: 40px; }
+  .bar-fill { height: 100%; border-radius: 6px; }
+  .bar-val { font-size: 11.5px; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--foreground, #18181b); display: inline-flex; align-items: center; gap: 5px; }
+  .bar-delta { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--secondary, rgba(127,127,127,0.16)); color: var(--foreground, #18181b); font-family: var(--font-mono, monospace); }
+  .svg-wrap { width: 100%; overflow-x: auto; }
+  .line-svg { width: 100%; height: 205px; display: block; min-width: 320px; }
+  .img-figure { margin: 0; }
+  .chart-img { max-width: 100%; height: auto; border-radius: calc(var(--radius, 8px) - 2px); display: block; border: 1px solid var(--border, rgba(127,127,127,0.18)); }
+  .img-caption { font-size: 11.5px; color: var(--muted-foreground, #71717a); }
+  .table-wrap { width: 100%; overflow-x: auto; }
+  .data-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .data-table th, .data-table td { padding: 6px 9px; text-align: left; border-bottom: 1px solid var(--border, rgba(127,127,127,0.2)); white-space: nowrap; }
+  .data-table th { font-weight: 650; color: var(--muted-foreground, #71717a); background: var(--secondary, rgba(127,127,127,0.08)); }
+  .data-table tr:last-child td { border-bottom: none; }
   .slot-pill { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 7px; border-radius: 6px; background: var(--secondary, rgba(127,127,127,0.16)); color: var(--secondary-foreground, var(--foreground, #18181b)); font-weight: 700; font-size: 12px; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
   .card.selected .slot-pill { background: var(--primary, #2563eb); color: var(--primary-foreground, #ffffff); }
   .badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
@@ -354,6 +657,7 @@ export function renderBatchCardsHtml(payload, {lang = 'auto', reserveReplay = tr
     .submit-bar { padding: 11px 13px; }
     .opt-btn { width: 100%; }
     .bar-actions { width: 100%; justify-content: flex-end; }
+    .bar-row { grid-template-columns: 1fr; gap: 4px; }
   }
 </style>
 </head>

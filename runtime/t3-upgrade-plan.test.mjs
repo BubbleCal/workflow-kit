@@ -115,7 +115,8 @@ test('upgrade-plan reads manifest from targetCommit via git show, deduplicates b
   assert.equal(plan1.should_notify, true);
   assert.deepEqual(plan1.auto_apply.map(m => m.id), [
     '2026-12-08-harness-eval-cli',
-    '2026-12-14-hub-hard-dispatch-boundary'
+    '2026-12-14-hub-hard-dispatch-boundary',
+    '2026-12-14-hub-batch-cards-charts-tables'
   ]);
   assert.deepEqual(plan1.decision_required.map(m => m.id), [
     '2026-12-08-standup-dual-number-lint',

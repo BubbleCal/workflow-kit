@@ -359,6 +359,106 @@ test('inbox-render-batch renders safe collapsible bilingual HTML cards and enfor
   await assert.rejects(t3Main(['inbox-render-batch', '--file', tooMany], {output: () => {}}), /<= 5/);
 });
 
+test('inbox-render-batch embeds bar/line charts, safe base64 images, tables, and visual indicator pills', async t => {
+  const {root} = fixture(t);
+  const pngPath = join(root, 'bench.png');
+  // Valid 1x1 transparent PNG bytes.
+  writeFileSync(pngPath, Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64'
+  ));
+  const svgPath = join(root, 'plot.svg');
+  writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+
+  const specFile = join(root, 'charts-batch.json');
+  const htmlOut = join(root, 'charts-batch.html');
+  writeFileSync(specFile, JSON.stringify({
+    total_pending: 3,
+    cards: [
+      {
+        slot: 'A',
+        title: '冷查询延迟对比',
+        tldr: 'S3 Express p50 下降 69%。',
+        charts: [
+          {
+            type: 'bar',
+            title: '延迟对比 (ms)',
+            unit: 'ms',
+            categories: ['p50', 'p99'],
+            series: [
+              {name: '改前', values: [142, 310]},
+              {name: '改后', values: [44, 96]}
+            ],
+            deltas: ['-69% (3.2x)', '-69% (3.2x)']
+          },
+          {type: 'image', path: pngPath, caption: '实测 PNG 图'},
+          {type: 'image', path: svgPath, caption: 'SVG 图必须以 img data URI 隔离'}
+        ],
+        options: [{num: 1, label: '合入', recommended: true}, {num: 2, label: '暂缓'}]
+      },
+      {
+        slot: 'B',
+        title: '并发内存趋势',
+        tldr: '16 并发下内存下降 71%。',
+        sections: [{
+          label: '内存曲线',
+          chart: {
+            type: 'line',
+            title: '峰值 RSS (GiB)',
+            unit: 'GiB',
+            x_labels: ['c=1', 'c=4', 'c=8', 'c=16'],
+            series: [
+              {name: '改前', values: [4.2, 11.8, 22.4, 38.9]},
+              {name: '改后', values: [3.9, 6.1, 8.4, 11.2]}
+            ]
+          }
+        }],
+        options: ['1 启用默认预算', '2 继续观察']
+      },
+      {
+        slot: 'C',
+        title: '仅含对比表的卡片',
+        tldr: '吞吐与延迟表。',
+        tables: [{
+          title: '核心指标',
+          headers: ['指标', '改前', '改后', '变化'],
+          rows: [['QPS', '120', '340', '+183% (2.83x)']]
+        }],
+        options: ['1 确认']
+      }
+    ]
+  }));
+
+  await t3Main(['inbox-render-batch', '--file', specFile, '--out', htmlOut], {output: () => {}});
+  const html = readFileSync(htmlOut, 'utf8');
+  // Collapsed indicator pills for chart vs table-only cards.
+  assert.match(html, /class="visual-chip">含图表<\/span>/);
+  assert.match(html, /class="visual-chip">含对比表<\/span>/);
+  // Grouped bar chart, SVG line chart, base64 PNG, sandboxed SVG <img>, and scrollable table.
+  assert.match(html, /bar-groups/);
+  assert.match(html, /-69% \(3\.2x\)/);
+  assert.match(html, /class="line-svg"/);
+  assert.match(html, /<polyline /);
+  assert.match(html, /src="data:image\/png;base64,iVBORw0KGgo/);
+  assert.match(html, /src="data:image\/svg\+xml;base64,/);
+  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+  assert.match(html, /class="table-wrap"><table class="data-table">/);
+  assert.match(html, /\+183% \(2\.83x\)/);
+
+  // Reject relative path, missing file, bad extension, and unsupported chart type.
+  for (const badChart of [
+    {type: 'image', path: 'relative.png'},
+    {type: 'image', path: join(root, 'missing.png')},
+    {type: 'image', path: specFile},
+    {type: 'image', url: 'javascript:alert(1)'},
+    {type: 'pie', items: []}
+  ]) {
+    const badFile = join(root, 'bad-chart.json');
+    writeFileSync(badFile, JSON.stringify({cards: [{slot: 'A', title: 'X', charts: [badChart], options: ['1 Go']}]}));
+    await assert.rejects(t3Main(['inbox-render-batch', '--file', badFile], {output: () => {}}));
+  }
+});
+
 test('inbox-parse-batch-reply resolves full/partial/noted replies and fails closed on ambiguity or reserved zero', async t => {
   const {root} = fixture(t, {features: {hub_inbox_clarity: {enabled: true}, hub_inbox_batch_cards: {enabled: true, batch_size: 3}}});
   const inboxFile = join(root, 'decision-inbox.json');

@@ -273,6 +273,20 @@
       ],
       "default_option": null,
       "options": []
+    },
+    {
+      "id": "2026-12-14-hub-batch-cards-charts-tables",
+      "introduced_in": "0.9.8",
+      "title": "Preserve inline charts, embedded PNG/SVG figures, and comparison tables inside expanded batch HTML cards",
+      "mode": "auto_apply",
+      "summary": "Extends `t3 inbox-render-batch` (`t3/inbox-batch-cards.mjs`) with native responsive bar/grouped-bar charts, SVG line trend charts, safe base64-inlined local PNG/SVG/WebP image figures, and scrollable comparison tables inside each card's expanded details, plus a collapsed `Chart`/`Table` indicator pill.",
+      "when": {},
+      "apply_steps": [
+        "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
+        "When presenting benchmark, trend, or multi-dimension comparison cards in batch HTML mode, populate `charts`, `images`, or `tables` (or `section.chart` / `section.table`) so visuals remain visible upon expanding details."
+      ],
+      "default_option": null,
+      "options": []
     }
   ]
 }

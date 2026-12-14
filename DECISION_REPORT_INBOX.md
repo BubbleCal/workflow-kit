@@ -183,9 +183,17 @@ enabled for new code and general instances; existing projects adopt it through
      node workflow.mjs t3 inbox-render-batch --file <cards.json> --out <cards.html>
      ```
      Each card defaults to a compact collapsed summary with clickable option
-     pills; clicking the card expands full details, draft, links, and an
-     optional per-card note input; picking options live-builds a copyable short
-     code (`A1 B2 C1` or `A1 C2 | B note: ...`).
+     pills (and an automatic `Chart` / `Table` indicator pill when visuals are
+     present); clicking the card expands full details, **embedded charts and
+     tables**, draft, links, and an optional per-card note input; picking
+     options live-builds a copyable short code (`A1 B2 C1` or `A1 C2 | B note: ...`).
+   - **Never drop charts, benchmark PNGs/SVGs, or comparison tables in batch
+     card mode**: whenever a decision/completion involves multi-dimension
+     metrics, before/after benchmarks, trends, or owner-produced chart files,
+     embed them inside that card's expanded details using `charts` (`type: "bar"`
+     single/multi-series, `type: "line"` trend, or `type: "image"` with local
+     absolute `path` auto-inlined as base64 data URI), `images`, `tables`
+     (`headers` + `rows`), or inline `section.chart` / `section.table`.
    - Show the page inline using `html_preview` then `html_render` (if the host
      lacks headless browser libraries for `html_preview`, pass the CLI's
      `recommended_height` directly to `html_render`). Do **not** repeat the
