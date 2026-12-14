@@ -287,6 +287,20 @@
       ],
       "default_option": null,
       "options": []
+    },
+    {
+      "id": "2026-12-14-hub-zero-replay-html-cards",
+      "introduced_in": "0.9.9",
+      "title": "Re-send interactive HTML decision cards on standalone `0` replay (`t3 inbox-replay --render-out`)",
+      "mode": "auto_apply",
+      "summary": "Extends `t3 inbox-replay` to preserve frozen card visuals (`tldr`, `sections`, `charts`, `images`, `tables`) and optionally emit a ready-to-render HTML card file (`--render-out <path>`) so sending `0` in the Hub immediately re-sends the active interactive HTML decision cards read-only whenever earlier cards scrolled off-screen.",
+      "when": {},
+      "apply_steps": [
+        "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
+        "Update Hub `0` replay handling so standalone `0` runs `t3 inbox-replay --instance <root> --render-out <tmp.html>` and re-renders the exact active HTML decision cards via `html_render` (strictly read-only, zero state mutations)."
+      ],
+      "default_option": null,
+      "options": []
     }
   ]
 }

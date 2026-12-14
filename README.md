@@ -1,6 +1,6 @@
 # workflow-kit
 
-Send **`0`** in the Hub to see the current decision (or active card batch) and its choices again without mutating state. New T3 projects use [quiet inbox, replay, and collapsible batch HTML cards (`A1 B2 C1`)](DECISION_REPORT_INBOX.md#hub-inbox-defaults) by default. Existing projects can opt in on upgrade.
+Send **`0`** in the Hub anytime to re-send the active decision card(s) (re-rendering the exact interactive HTML cards when batch cards are enabled, so scrolled-away cards reappear cleanly without mutating state). New T3 projects use [quiet inbox, replay, and collapsible batch HTML cards (`A1 B2 C1`)](DECISION_REPORT_INBOX.md#hub-inbox-defaults) by default. Existing projects can opt in on upgrade.
 
 ![You work through the hub. Maintenance flags blockers, discovery finds tasks, and each task owner works with a reviewer before delivery.](docs/workflow-architecture.png)
 

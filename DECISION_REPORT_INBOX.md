@@ -151,12 +151,21 @@ when a card remains, for example **3 pending · Export is stalled · 0 Replay /
    `0+1` grant nothing. Ignore invalid numeric combinations and preserve
    existing positive choices. A question mentioning zero remains a question.
 3. Read the current instance with
-   `node workflow.mjs t3 inbox-replay --instance <root>`. On `replay`, show
-   the full decision again in plain language with its background, impact,
-   recommendation, links, exact draft and all labeled choices. Preserve
-   original numbers, including bundle member numbers. For older items check
-   the latest actual presentation in the Hub before relying on raw options.
-   For example, after drafting, `1` may now authorize sending.
+   `node workflow.mjs t3 inbox-replay --instance <root> [--render-out <tmp.html>]`.
+   - **When `features.hub_inbox_batch_cards.enabled === true`**: on `replay` or
+     `replay_batch`, **always re-send the active interactive HTML decision
+     card(s) inline via `html_render`** (using `--render-out <tmp.html>` or
+     re-rendering the verified frozen cards via `t3 inbox-render-batch`, passing
+     `recommended_height` if `html_preview` lacks host browser libraries) so
+     cards that scrolled off-screen reappear right at the bottom of the chat
+     ready to expand, click, and copy; do not duplicate the rendered card text
+     in the chat body — append only the concise 1-line active footer.
+   - **In single-card text mode**: on `replay`, show the full decision again in
+     plain language with its background, impact, recommendation, links, exact
+     draft and all labeled choices. Preserve original numbers, including bundle
+     member numbers. For older items check the latest actual presentation in the
+     Hub before relying on raw options. For example, after drafting, `1` may now
+     authorize sending.
 4. On `no_active_item`, say there is no current question. On
    `verify_presentation`, a missing draft, conflicting or stale evidence,
    check the native display read-only. Explain any uncertainty and withhold
@@ -202,7 +211,11 @@ enabled for new code and general instances; existing projects adopt it through
 2. **Backward-compatible ledger state (`active_item` + `active_batch`)**:
    - Keep `decision-inbox.json.active_item` pointing to slot `A`'s `event_key`
      and store `active_batch: [{slot, event_key, presented_at, head_sha, options}]`.
-   - Freeze `presented_snapshot` on every presented card in `active_batch`.
+   - Freeze `presented_snapshot` on every presented card in `active_batch`
+     (including `presented_title`, `presented_tldr`, `presented_sections`,
+     `presented_charts`, `presented_tables`, `presented_draft`, `presented_links`,
+     and `presented_options` so `0` replay can re-render the exact same rich
+     interactive HTML card in one command without re-translating).
 3. **Fail-closed batch reply parsing & replay**:
    - Parse incoming replies deterministically via:
      ```sh
@@ -216,9 +229,12 @@ enabled for new code and general instances; existing projects adopt it through
    - On `clarify` (e.g. a bare `1` while ≥2 cards are active) or `invalid`
      (unknown slot, out-of-range choice, duplicate slot, or reserved `0`
      combination), ask concisely without guessing or mutating state.
-   - On standalone `0` (`replay`), `node workflow.mjs t3 inbox-replay --instance <root>`
-     validates every frozen card in `active_batch` and returns `replay_batch`
-     read-only so the Hub re-renders the exact frozen batch without side effects.
+   - On standalone `0` (`replay`), run
+     `node workflow.mjs t3 inbox-replay --instance <root> --render-out <tmp.html>`
+     to validate every frozen card in `active_batch` (or single `active_item`)
+     read-only and **immediately re-send the interactive HTML decision cards
+     via `html_render`** (zero ledger writes, zero forwarding, zero queue
+     advance) so scrolled-away cards reappear at the bottom of the thread.
 
 ### Maintenance feedback
 

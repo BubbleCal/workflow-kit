@@ -566,3 +566,65 @@ test('inbox-replay supports read-only active_batch replay and fails closed on an
     assert.equal((await runReplay(broken)).action, 'verify_presentation');
   }
 });
+
+test('inbox-replay --render-out re-renders frozen batch or single HTML cards read-only with charts/tables intact', async t => {
+  const {root} = fixture(t);
+  const file = join(root, 'decision-inbox.json');
+  const htmlOut = join(root, 'replay-cards.html');
+  const cardA = {
+    event_key: 'ev-a', owner_thread_id: 'owner-a', title: 'Raw English title', head_sha: 'sha-a',
+    draft: 'Exact draft A', options: '1 Send / 2 Approve',
+    presented_snapshot: {
+      presented_title: '卡片 A：冷查询加速',
+      presented_tldr: 'p50 延迟降 69%。',
+      presented_options: [{num: 1, label: '发评论', recommended: true}, {num: 2, label: '直接 Approve'}],
+      presented_draft: 'Exact draft A',
+      presented_head_sha: 'sha-a',
+      presented_charts: [{type: 'bar', title: '延迟对比', unit: 'ms', items: [{label: '改前', value: 140}, {label: '改后', value: 44, note: '-69%'}]}]
+    }
+  };
+  const cardB = {
+    event_key: 'ev-b', owner_thread_id: 'owner-b', title: '卡片 B', summary: '简要说明 B',
+    options: ['1 确认', '2 暂缓'],
+    tables: [{headers: ['指标', '数值'], rows: [['RSS', '9.6 GiB']]}]
+  };
+  const inbox = {
+    active_item: 'ev-a',
+    active_batch: [{slot: 'A', event_key: 'ev-a'}, {slot: 'B', event_key: 'ev-b'}],
+    open_decisions: [cardA, cardB],
+    pending_completions: []
+  };
+  const before = JSON.stringify(inbox) + '\n';
+  writeFileSync(file, before);
+
+  let out;
+  await t3Main(['inbox-replay', '--instance', root, '--render-out', htmlOut], {output: v => { out = v; }});
+  assert.equal(readFileSync(file, 'utf8'), before);
+  assert.equal(out.action, 'replay_batch');
+  assert.equal(out.rendered.ok, true);
+  assert.deepEqual(out.rendered.slots, ['A', 'B']);
+  assert.equal(out.rendered.out_path, htmlOut);
+  const html = readFileSync(htmlOut, 'utf8');
+  assert.match(html, /卡片 A：冷查询加速/);
+  assert.match(html, /Exact draft A/);
+  assert.match(html, /class="visual-chip">含图表<\/span>/);
+  assert.match(html, /class="visual-chip">含对比表<\/span>/);
+
+  // Single-card active_item also re-renders cleanly as an interactive HTML card.
+  const singleOut = join(root, 'single-replay.html');
+  writeFileSync(file, JSON.stringify({active_item: 'ev-b', open_decisions: [cardB], pending_completions: []}));
+  let singleRes;
+  await t3Main(['inbox-replay', '--instance', root, '--render-out', singleOut], {output: v => { singleRes = v; }});
+  assert.equal(singleRes.action, 'replay');
+  assert.equal(singleRes.rendered.card_count, 1);
+  assert.match(readFileSync(singleOut, 'utf8'), /卡片 B/);
+
+  // no_active_item and verify_presentation never write an HTML file.
+  const unusedOut = join(root, 'should-not-exist.html');
+  writeFileSync(file, JSON.stringify({active_item: null, open_decisions: [cardB], pending_completions: []}));
+  let emptyRes;
+  await t3Main(['inbox-replay', '--instance', root, '--render-out', unusedOut], {output: v => { emptyRes = v; }});
+  assert.equal(emptyRes.action, 'no_active_item');
+  assert.equal(emptyRes.rendered, null);
+  assert.equal(readdirSync(root).includes('should-not-exist.html'), false);
+});

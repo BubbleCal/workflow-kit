@@ -20,10 +20,24 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     output(initGeneral(resolve(instance),JSON.parse(readFileSync(resolve(file),'utf8'))));return;
   }
   if(command==='inbox-replay'){
-    const instance=option('instance');
-    if(!instance)throw Error('Use t3 inbox-replay --instance <root>');
-    const {replayInbox}=await import('./inbox-replay.mjs');
-    output(replayInbox(JSON.parse(readFileSync(join(resolve(instance),'decision-inbox.json'),'utf8'))));return;
+    const instance=option('instance'),renderOut=option('render-out'),lang=option('lang')??'auto';
+    if(!instance)throw Error('Use t3 inbox-replay --instance <root> [--render-out <cards.html>] [--lang auto|zh|en]');
+    const {replayInbox,buildReplayBatchSpec}=await import('./inbox-replay.mjs');
+    const result=replayInbox(JSON.parse(readFileSync(join(resolve(instance),'decision-inbox.json'),'utf8')));
+    if(renderOut){
+      const spec=buildReplayBatchSpec(result);
+      if(spec){
+        const {renderBatchCardsHtml}=await import('./inbox-batch-cards.mjs');
+        const rendered=renderBatchCardsHtml(spec,{lang,reserveReplay:true});
+        const outPath=resolve(renderOut);
+        mkdirSync(dirname(outPath),{recursive:true});
+        writeFileSync(outPath,rendered.html,'utf8');
+        const {html:_html,...meta}=rendered;
+        output({...result,rendered:{...meta,out_path:outPath}});return;
+      }
+      output({...result,rendered:null});return;
+    }
+    output(result);return;
   }
   if(command==='inbox-render-batch'){
     const file=option('file'),out=option('out'),lang=option('lang')??'auto';
@@ -416,7 +430,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
   output({commands:[
     't3 init --instance <root> --file <spec.json>',
     't3 init-general --instance <root> --file <spec.json>',
-    't3 inbox-replay --instance <root>',
+    't3 inbox-replay --instance <root> [--render-out <cards.html>] [--lang auto|zh|en]',
     't3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]',
     't3 inbox-parse-batch-reply (--instance <root> | --batch-file <batch.json>) --reply "<text>" [--no-reserve-replay]',
     't3 ledger --instance <root> --file <operation.json>',

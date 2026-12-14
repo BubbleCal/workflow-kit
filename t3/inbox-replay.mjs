@@ -5,10 +5,11 @@ const record = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = v => typeof v === 'string' && v.trim().length > 0;
 const drafts = ['draft', 'draft_reply', 'comment_draft', 'suggested_comment'];
 const fields = [
-  'task_id', 'kind', 'title', 'question', 'background', 'summary', 'why_now',
-  'prod_impact', 'review_gate', 'recommendation', 'owner_recommendation',
-  'findings', 'links', 'options', 'numbered_items', 'bundled_members', 'menu',
-  ...drafts, 'audience', 'scope', 'action_deadline'
+  'task_id', 'kind', 'badge', 'badge_tone', 'meta', 'title', 'tldr', 'question',
+  'background', 'summary', 'why_now', 'prod_impact', 'review_gate',
+  'recommendation', 'owner_recommendation', 'findings', 'sections',
+  'charts', 'images', 'tables', 'links', 'options', 'numbered_items',
+  'bundled_members', 'menu', ...drafts, 'audience', 'scope', 'action_deadline'
 ];
 const versions = ['revision', 'revision_id', 'revision_ids', 'head_sha', 'source_head_sha', 'pr_head_at_intake', 'task_version'];
 const same = (key, a, b) => key === 'revision_ids' && Array.isArray(a) && Array.isArray(b)
@@ -117,4 +118,66 @@ export function replayInbox(inbox) {
   const single = replaySingle(inbox.active_item, queues);
   if (!single.ok) return verify(single.reason);
   return {action: 'replay', event_key: single.event_key, remaining: queues[0].length + queues[1].length, card: single.card};
+}
+
+function cardViewToRenderCard(slot, view) {
+  const tldr = text(view.tldr) ? view.tldr : (text(view.summary) ? view.summary : (text(view.question) ? view.question : ''));
+  const sections = Array.isArray(view.sections) && view.sections.length > 0 ? [...view.sections] : [];
+  if (sections.length === 0) {
+    if (text(view.background)) sections.push({label: 'Background', text: view.background});
+    if (text(view.summary) && view.summary !== tldr) sections.push({label: 'Summary', text: view.summary});
+    if (text(view.why_now)) sections.push({label: 'Why now', text: view.why_now});
+    if (Array.isArray(view.findings) && view.findings.length > 0) {
+      sections.push({label: 'Findings', bullets: view.findings.map(String)});
+    } else if (text(view.findings)) {
+      sections.push({label: 'Findings', text: view.findings});
+    }
+    if (text(view.prod_impact)) sections.push({label: 'Impact', text: view.prod_impact});
+    const rec = text(view.recommendation) ? view.recommendation : (text(view.owner_recommendation) ? view.owner_recommendation : '');
+    if (rec) sections.push({label: 'Recommendation', text: rec});
+    if (Array.isArray(view.numbered_items) && view.numbered_items.length > 0) {
+      sections.push({
+        label: 'Items',
+        bullets: view.numbered_items.map(it => `${it?.index ?? ''}. ${it?.title ?? ''}`.trim())
+      });
+    }
+    const metaLines = [];
+    if (text(view.audience)) metaLines.push(`Audience: ${view.audience}`);
+    if (text(view.scope)) metaLines.push(`Scope: ${view.scope}`);
+    if (text(view.action_deadline)) metaLines.push(`Deadline: ${view.action_deadline}`);
+    if (metaLines.length > 0) sections.push({label: 'Scope', bullets: metaLines});
+  }
+  const draft = drafts.map(k => view[k]).find(text) ?? null;
+  return {
+    slot,
+    ...(text(view.badge) ? {badge: view.badge} : {}),
+    ...(text(view.badge_tone) ? {badge_tone: view.badge_tone} : {}),
+    ...(text(view.meta) ? {meta: view.meta} : (text(view.task_id) ? {meta: view.task_id} : {})),
+    title: text(view.title) ? view.title : (text(view.task_id) ? view.task_id : 'Active decision'),
+    tldr,
+    ...(sections.length > 0 ? {sections} : {}),
+    ...(Array.isArray(view.charts) && view.charts.length > 0 ? {charts: view.charts} : {}),
+    ...(Array.isArray(view.images) && view.images.length > 0 ? {images: view.images} : {}),
+    ...(Array.isArray(view.tables) && view.tables.length > 0 ? {tables: view.tables} : {}),
+    ...(draft ? {draft} : {}),
+    ...(Array.isArray(view.links) && view.links.length > 0 ? {links: view.links} : {}),
+    options: view.options
+  };
+}
+
+export function buildReplayBatchSpec(replayResult) {
+  if (!replayResult || typeof replayResult !== 'object') return null;
+  if (replayResult.action === 'replay_batch' && Array.isArray(replayResult.batch) && replayResult.batch.length > 0) {
+    return {
+      total_pending: replayResult.remaining,
+      cards: replayResult.batch.map(entry => cardViewToRenderCard(entry.slot, entry.card))
+    };
+  }
+  if (replayResult.action === 'replay' && record(replayResult.card)) {
+    return {
+      total_pending: replayResult.remaining,
+      cards: [cardViewToRenderCard('A', replayResult.card)]
+    };
+  }
+  return null;
 }
