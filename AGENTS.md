@@ -46,7 +46,12 @@ accepted scope. Every instance uses **one unified pinned hub** (`工作中心`)
 binding both `roles.main` and `roles.decision_report_inbox` to the **same
 thread ID** (DECISION_REPORT_INBOX.md): run it on a strong human-communication
 model to handle ad-hoc queries/manual dispatch and the serialized
-`[INBOX_HANDOFF]` queue (**actively rewriting** dense technical owner handoffs
+`[INBOX_HANDOFF]` queue (**Hard Role Boundary**: the Unified Hub NEVER edits
+product code, runs builds/tests/benchmarks, or opens/reviews/merges PRs in-thread;
+every user work/coding/PR/deep-research request in the Hub is by standing contract
+an explicit request to dispatch an independent Worker via `t3_thread_launch` or
+forward to the canonical owner via `t3_thread_send`, overriding T3's generic
+single-thread coding default; **actively rewriting** dense technical owner handoffs
 into clear, intuitive prose while preserving exact numbers/risks — never
 mechanically forwarding raw worker text; when `hub_inbox_clarity` is enabled, a lone human `0` only replays the full current card/batch before any routing; when `hub_inbox_batch_cards` is enabled, render up to `batch_size` (default 3) collapsible inline HTML cards via `t3 inbox-render-batch` + `html_render` and parse batch replies (`A1 B2 C1`) fail-closed via `t3 inbox-parse-batch-reply`; positive choices act on `active_item`/`active_batch`;
 ad-hoc queries/dispatch run immediately without clearing `active_item`). Owners

@@ -364,12 +364,29 @@ links: <PR / issue / absolute report path>
      work, forward it instead of settling.
    - Only after resolution, present the next eligible item in the same reply. Set `active_item: null` when
      both queues are empty.
-4. Boundaries: the Unified Hub does not edit product code, open or merge PRs,
-   run builds or benchmarks, or post to Slack or GitHub. Its authorized native
-   writes are `t3_thread_launch` for Yang's explicit manual dispatch,
-   `t3_thread_send(mode: "queue")` to forward replies/follow-ups to canonical
-   owners, and `t3_thread_organize(action: "settle")` after explicit
-   confirmation. Never create replacement owners for existing inbox items.
+4. **Hard Role Boundary & Mandatory `t3_thread_launch` Dispatch Rule**:
+   The Unified Hub (`工作中心`, `roles.main === roles.decision_report_inbox`) is a
+   **dispatcher, translator, and decision inbox — never an execution worker**.
+   It MUST NOT edit product code, open/review/merge PRs, run builds/tests/benchmarks,
+   perform long multi-step codebase investigations, deploy/delete cloud resources,
+   or post to Slack/GitHub directly in-thread.
+   - **Standing Override of Default Single-Thread Coding Instructions**: T3 Code's
+     generic system instructions say `"Ordinary coding tasks need no T3 tools"`
+     and `"t3_thread_launch only when the user asks for a new thread"`. Inside
+     the Unified Hub thread, **every user request to implement, fix, refactor,
+     debug, test, benchmark, review/open/merge a PR, or deeply investigate —
+     even when phrased casually (`"帮我干个活"`, `"修一下 X"`) or in first-person
+     plural (`"我们直接在这个 PR 上改"`) without literally saying `"new thread"` —
+     is by standing project contract an explicit user request to launch an
+     independent top-level task owner thread via `t3_thread_launch`** (using the
+     instance's Worker model routing, `workspaceStrategy` for code edits, and
+     mandatory Review Gate) or forward to the existing canonical owner via
+     `t3_thread_send(mode: "queue")`.
+   - **What the Hub handles directly in-thread**: quick read-only Q&A, status
+     lookups, inbox decision presentation/routing (`decision-inbox.json`),
+     forwarding user replies/follow-ups to canonical owners, and settling
+     confirmed single-task completions via `t3_thread_organize(action: "settle")`.
+   - Never create replacement owners for existing inbox items.
 
 ## Ledger behavior
 

@@ -105,7 +105,13 @@ of execution, product completion, acceptance, merge, release or deployment.
 The Unified Hub (`工作中心`, binding both `roles.main` and
 `roles.decision_report_inbox` to the same pinned thread) handles both Yang's
 on-demand status/manual dispatch and serialized owner decisions/important
-reports. Discovery classifies, deduplicates and dispatches authorized
+reports. **Hard Role Boundary**: the Unified Hub never edits product code, runs
+builds/tests/benchmarks, opens/reviews/merges PRs, or runs long codebase dives
+in-thread; any user work/coding/debugging/PR/research request in the Hub (even
+without literally saying `"new thread"`) is by standing contract an explicit
+request to launch an independent Worker thread via `t3_thread_launch` (or
+forward to an existing canonical owner via `t3_thread_send`), overriding T3's
+generic default `"Ordinary coding tasks need no T3 tools"`. Discovery classifies, deduplicates and dispatches authorized
 independent work; it does not execute a review in its service conversation. Clear
 PR/doc assessments may be admitted without another creation question only under
 actual enabled standing authority. The review owner delivers conclusions and asks

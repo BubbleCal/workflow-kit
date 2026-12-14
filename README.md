@@ -27,7 +27,7 @@ Send **`0`** in the Hub to see the current decision (or active card batch) and i
 
 ```text
 请读取 workflow-kit 的 INTERACTIVE_SETUP.md，为当前项目配置 T3-native 工作流。
-先静默探测项目目录、Git 仓库、可用模型和工具连接器，再通过多轮交互提问帮我定制要开启的服务、定时巡检、模型路由、Review Gate、验证策略和人工审批边界；待我确认最终蓝图后，直接执行 t3 init、创建并启用我选中的常驻服务与计划，并生成精简适配的 AGENTS.md。
+先静默探测项目目录、Git 仓库、可用模型和工具连接器，再通过多轮交互提问帮我定制要开启的服务、定时巡检、模型路由、Review Gate、验证策略和人工审批边界；待我确认最终蓝图后，直接执行 t3 init、创建并启用我选中的常驻服务与计划、向置顶工作中心发送 `[HUB_ROLE_CONTRACT]` 初始化契约，并生成带工作中心硬角色边界（只派发不亲自改代码，干活一律 `t3_thread_launch` 开独立执行线程）的精简 AGENTS.md。
 ```
 
 T3-native CLI 入口：

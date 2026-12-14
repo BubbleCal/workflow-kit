@@ -259,6 +259,20 @@
           "effect": {"decline": true}
         }
       ]
+    },
+    {
+      "id": "2026-12-14-hub-hard-dispatch-boundary",
+      "introduced_in": "0.9.7",
+      "title": "Enforce Unified Hub Hard Role Boundary & Mandatory `t3_thread_launch` Dispatch",
+      "mode": "auto_apply",
+      "summary": "Hardens INTERACTIVE_SETUP.md, DECISION_REPORT_INBOX.md, ROLE_PROMPTS.md, and workspace AGENTS.md templates with an explicit [HUB_ROLE_CONTRACT] and standing override of T3's single-thread coding default so the Unified Hub always dispatches coding/debugging/PR/research work via `t3_thread_launch` instead of executing in-thread.",
+      "when": {},
+      "apply_steps": [
+        "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
+        "Ensure the project root `AGENTS.md` includes the Unified Hub's exact `threadId` plus the Hard Role Boundary & mandatory `t3_thread_launch` dispatch rule from `INTERACTIVE_SETUP.md`, and seed the Hub with `[HUB_ROLE_CONTRACT]` if it has been executing coding tasks in-thread."
+      ],
+      "default_option": null,
+      "options": []
     }
   ]
 }

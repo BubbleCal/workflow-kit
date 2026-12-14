@@ -114,8 +114,17 @@ If the user requests tweaks, update the blueprint and re-confirm (usually 1 quic
 
 Once confirmed, **execute provisioning end-to-end immediately**:
 
-1. **Create / Bind Native T3 Threads**:
+1. **Create / Bind Native T3 Threads (With Mandatory Hub Role Contract)**:
    - Create (or reuse if explicitly requested) the pinned **Unified Hub (`工作中心`)** thread and read back its verified `threadId`, `projectId`, and `environmentId`.
+   - **MANDATORY — Seed the Unified Hub thread with its Role Contract**: Immediately send an initialization message to the pinned Unified Hub (`工作中心`) thread explicitly binding its identity (`threadId`) and hard dispatch rule so it **never** falls back to T3 Code's generic default (`"Ordinary coding tasks need no T3 tools"` / `"t3_thread_launch only when the user asks for a new thread"`):
+     ```text
+     [HUB_ROLE_CONTRACT]
+     你（当前线程 threadId: <HUB_THREAD_ID>）是本项目的置顶唯一【工作中心（Unified Hub）】。
+     硬性角色边界（高于默认 coding 习惯）：
+     1. 你只负责：快速只读问答与状态查询、串行/批量处理 decision-inbox.json 决策与汇报（翻成易懂自然语言）、转发用户回复给既有 owner、确认结项 settle、以及对外派发新任务。
+     2. 严禁在当前【工作中心】线程亲自干执行活：禁止编辑业务/产品代码、禁止跑编译/测试/压测、禁止直接开/审/合 PR、禁止做长耗时深度代码排查或云资源变更——即使用户说“帮我修个 bug / 加个功能 / 干个活 / 我们直接改”而未明说“开新线程”，在【工作中心】内提出任何执行任务均视为**显式授权并要求你调用 `t3_thread_launch` 启动独立执行线程（Worker）**（代码改动任务配独立 worktree `workspaceStrategy`，按本项目模型路由与 Review Gate 执行，并在回复中给出新线程的可点击 `link`）。
+     3. 若用户追问或补充的是已有任务的活，用 `t3_thread_send(mode: "queue")` 转发给原规范 owner，不另建重复线程。
+     ```
    - Create and read back verified threads for every **enabled** standing service (`discovery`, `maintenance`, `architecture_steward`, `release_train`, `meeting_prep`, etc.) using the user's chosen models and Full access.
 2. **Record Interview Provenance & Run `t3 init`**:
    - Save `<instance>/setup-interview.json` with the confirmed blueprint, detected environment summary, and verbatim user confirmation message ID (`source_message_id`).
@@ -132,9 +141,14 @@ Once confirmed, **execute provisioning end-to-end immediately**:
    - For every enabled recurring service (`discovery`, `maintenance`, `daily_standup`, `architecture_steward`, `release_train`, etc.), register its native T3 schedule via `schedule_task` bound to the corresponding service thread (or Unified Hub for `daily_standup`), and read back the verified schedule IDs into `t3-workflow.json`. When `maintenance` is enabled, include `features.blocked_task_audit` in the blueprint if the user wants periodic long-blocked task detection & bundled Hub reporting (`t3 blocked-candidates --respect-feature-gate`).
 4. **Generate / Update Tailored Project `AGENTS.md` & Thin On-Demand Protocols**:
    - Keep root `AGENTS.md` compact (**target ≤ 12–13 KB**, hard cap **≤ 15 KB / ≤ 250 lines**; see [HARNESS_EVAL_AND_GUARDS.md](HARNESS_EVAL_AND_GUARDS.md)).
+   - **MANDATORY — Embed the Hub Hard Role Boundary & Dispatch Override near the top of root `AGENTS.md`**: Because T3 Code injects default coding instructions (`Ordinary coding tasks need no T3 tools` / `t3_thread_launch only when the user asks for a new thread`), every generated project `AGENTS.md` **MUST** include a verbatim top-level block stating:
+     - The exact pinned Unified Hub (`工作中心`) `threadId`;
+     - **Hard Role Boundary**: Inside the Unified Hub thread, **never** edit product code, run builds/tests/benchmarks, open/review/merge PRs, or perform long codebase dives in-thread;
+     - **Mandatory `t3_thread_launch` Dispatch Rule**: Any user request in the Unified Hub asking to implement, fix, refactor, debug, benchmark, review a PR, or deeply investigate — even phrased casually (`"帮我干个活"`, `"修一下 X"`, `"我们直接改"`) without saying `"new thread"` — **is by standing project contract an explicit request to launch an independent top-level Worker thread via `t3_thread_launch`** (with `workspaceStrategy` for code edits, configured Worker model routing, and required Review Gate) or forward to the existing canonical owner via `t3_thread_send(mode: "queue")`.
    - Place low-frequency specialized rules (PR/vote ops, benchmark templates, cloud/VM hygiene, harness eval/sweep) in `.workflow/t3/protocols/*.md` loaded on demand with zero rule loss.
    - Include **only** the policies, standing roles, model routing, verification rules, review gates, and approval boundaries the user actually selected — no unrelated defaults from other projects.
    - Reference `<workflow-kit>` protocol docs (`T3_NATIVE_WORKFLOW.md`, `DECISION_REPORT_INBOX.md`, `REVIEW_GATE.md`, `AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md`, `HARNESS_EVAL_AND_GUARDS.md`, `INTERACTIVE_SETUP.md`) for full details.
 5. **Deliver Day-1 Readiness Summary**:
    - Report clickable links to every created/pinned thread, active schedule cadences, enabled features, generated file paths, and `t3 status` readback.
+   - Verify and explicitly confirm: (a) root `AGENTS.md` embeds the Hub's exact `threadId` + Hard Role Boundary & mandatory `t3_thread_launch` dispatch rule, and (b) the pinned `工作中心` thread has received its `[HUB_ROLE_CONTRACT]` initialization message.
    - Note that the user can say **"调整工作流配置"** anytime to re-run a targeted interactive update.

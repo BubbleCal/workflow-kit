@@ -113,7 +113,10 @@ test('upgrade-plan reads manifest from targetCommit via git show, deduplicates b
   const plan1 = planUpgrade(instanceRoot, {targetCommit: 'aaa111111111', commitSummary: 'Add harness eval & lint'});
   assert.equal(plan1.update_available, true);
   assert.equal(plan1.should_notify, true);
-  assert.deepEqual(plan1.auto_apply.map(m => m.id), ['2026-12-08-harness-eval-cli']);
+  assert.deepEqual(plan1.auto_apply.map(m => m.id), [
+    '2026-12-08-harness-eval-cli',
+    '2026-12-14-hub-hard-dispatch-boundary'
+  ]);
   assert.deepEqual(plan1.decision_required.map(m => m.id), [
     '2026-12-08-standup-dual-number-lint',
     '2026-12-08-anti-pileup-auto-settle-sweep',
