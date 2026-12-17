@@ -628,3 +628,95 @@ test('inbox-replay --render-out re-renders frozen batch or single HTML cards rea
   assert.equal(emptyRes.rendered, null);
   assert.equal(readdirSync(root).includes('should-not-exist.html'), false);
 });
+
+test('inbox-top-up-plan tops up partial batches preserving slot letters, queues silently when full, and honors auto_top_up opt-out', async t => {
+  const {root} = fixture(t, {features: {hub_inbox_clarity: {enabled: true}, hub_inbox_batch_cards: {enabled: true, batch_size: 3}}});
+  const inboxFile = join(root, 'decision-inbox.json');
+  const wfFile = join(root, 't3-workflow.json');
+
+  const runPlan = async (inbox, extraArgs = []) => {
+    writeFileSync(inboxFile, JSON.stringify(inbox));
+    let out;
+    await t3Main(['inbox-top-up-plan', '--instance', root, ...extraArgs], {output: v => { out = v; }});
+    return out;
+  };
+
+  const c1 = {event_key: 'ev-1', owner_thread_id: 'owner-1', title: 'Card 1', options: ['1 Go']};
+  const c2 = {event_key: 'ev-2', owner_thread_id: 'owner-2', title: 'Card 2', options: ['1 Go']};
+  const c3 = {event_key: 'ev-3', owner_thread_id: 'owner-3', title: 'Card 3', options: ['1 Go']};
+  const c4 = {event_key: 'ev-4', owner_thread_id: 'owner-4', title: 'Card 4', options: ['1 Go']};
+
+  // 1) Empty queue -> no_change
+  const empty = await runPlan({active_item: null, active_batch: [], open_decisions: [], pending_completions: []});
+  assert.equal(empty.action, 'no_change');
+  assert.equal(empty.reason, 'queue_empty');
+
+  // 2) Empty active_batch with 2 pending items -> top_up_and_rerender A, B
+  const init2 = await runPlan({active_item: null, active_batch: [], open_decisions: [c1], pending_completions: [c2]});
+  assert.equal(init2.action, 'top_up_and_rerender');
+  assert.equal(init2.reason, 'empty_batch_initial_render');
+  assert.deepEqual(init2.added_slots.map(s => [s.slot, s.event_key]), [['A', 'ev-1'], ['B', 'ev-2']]);
+  assert.equal(init2.next_count, 2);
+
+  // 3) Partial active_batch (1 card: A) + 2 newly arrived items -> preserves A verbatim and appends B, C
+  const topUp1to3 = await runPlan({
+    active_item: 'ev-1',
+    active_batch: [{slot: 'A', event_key: 'ev-1'}],
+    open_decisions: [c1, c2, c3, c4],
+    pending_completions: []
+  });
+  assert.equal(topUp1to3.action, 'top_up_and_rerender');
+  assert.equal(topUp1to3.reason, 'partial_batch_topped_up');
+  assert.equal(topUp1to3.auto_top_up, true);
+  assert.deepEqual(topUp1to3.preserved_slots.map(s => [s.slot, s.event_key]), [['A', 'ev-1']]);
+  assert.deepEqual(topUp1to3.added_slots.map(s => [s.slot, s.event_key]), [['B', 'ev-2'], ['C', 'ev-3']]);
+  assert.deepEqual(topUp1to3.next_batch_slots.map(s => [s.slot, s.event_key]), [['A', 'ev-1'], ['B', 'ev-2'], ['C', 'ev-3']]);
+  assert.equal(topUp1to3.total_pending, 4);
+
+  // 4) Partial active_batch with slot B already preserved (e.g. after A resolved) -> preserves B and fills A, C without moving B
+  const topUpKeepB = await runPlan({
+    active_item: 'ev-2',
+    active_batch: [{slot: 'B', event_key: 'ev-2'}],
+    open_decisions: [c2, c3],
+    pending_completions: []
+  });
+  assert.equal(topUpKeepB.action, 'top_up_and_rerender');
+  assert.deepEqual(topUpKeepB.preserved_slots.map(s => [s.slot, s.event_key]), [['B', 'ev-2']]);
+  assert.deepEqual(topUpKeepB.added_slots.map(s => [s.slot, s.event_key]), [['A', 'ev-3']]);
+
+  // 5) Full active_batch (3 cards A/B/C) + 4th pending item -> queue_silently
+  const full = await runPlan({
+    active_item: 'ev-1',
+    active_batch: [{slot: 'A', event_key: 'ev-1'}, {slot: 'B', event_key: 'ev-2'}, {slot: 'C', event_key: 'ev-3'}],
+    open_decisions: [c1, c2, c3, c4],
+    pending_completions: []
+  });
+  assert.equal(full.action, 'queue_silently');
+  assert.equal(full.reason, 'batch_full');
+  assert.deepEqual(full.added_slots, []);
+
+  // 6) Legacy active_item (no active_batch) + new arrival -> preserves active_item as slot A and appends B
+  const legacy = await runPlan({active_item: 'ev-1', open_decisions: [c1, c2], pending_completions: []});
+  assert.equal(legacy.action, 'top_up_and_rerender');
+  assert.deepEqual(legacy.preserved_slots.map(s => [s.slot, s.event_key]), [['A', 'ev-1']]);
+  assert.deepEqual(legacy.added_slots.map(s => [s.slot, s.event_key]), [['B', 'ev-2']]);
+
+  // 7) Explicit auto_top_up: false queues silently while partial batch is active
+  const cfg = JSON.parse(readFileSync(wfFile, 'utf8'));
+  cfg.features.hub_inbox_batch_cards = {enabled: true, batch_size: 3, auto_top_up: false};
+  writeFileSync(wfFile, JSON.stringify(cfg));
+  const optedOut = await runPlan({
+    active_item: 'ev-1',
+    active_batch: [{slot: 'A', event_key: 'ev-1'}],
+    open_decisions: [c1, c2],
+    pending_completions: []
+  });
+  assert.equal(optedOut.action, 'queue_silently');
+  assert.equal(optedOut.reason, 'auto_top_up_disabled');
+
+  // 8) Disabled hub_inbox_batch_cards returns disabled
+  cfg.features.hub_inbox_batch_cards = {enabled: false};
+  writeFileSync(wfFile, JSON.stringify(cfg));
+  const disabled = await runPlan({active_item: null, open_decisions: [c1], pending_completions: []});
+  assert.equal(disabled.action, 'disabled');
+});

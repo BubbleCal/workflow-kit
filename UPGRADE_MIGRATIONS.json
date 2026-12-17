@@ -239,19 +239,19 @@
       "introduced_in": "0.9.6",
       "title": "Render collapsible inline HTML batch decision cards in the Hub (3 cards per turn)",
       "mode": "decision_required",
-      "summary": "Lets the Unified Hub present up to 3 (or 5) independent pending decisions per turn as collapsible inline HTML cards via `t3 inbox-render-batch` + `html_render`, with clickable options, copyable short-code replies (e.g. `A1 B2 C1`), fail-closed `t3 inbox-parse-batch-reply`, and read-only `0` batch replay.",
+      "summary": "Lets the Unified Hub present up to 3 (or 5) independent pending decisions per turn as collapsible inline HTML cards via `t3 inbox-render-batch` + `html_render`, automatically top up and re-render all active cards whenever a new eligible item arrives while fewer than `batch_size` cards are displayed (`t3 inbox-top-up-plan`), queue silently once full, parse replies (`A1 B2 C1`) fail-closed via `t3 inbox-parse-batch-reply`, and support read-only `0` batch replay.",
       "when": {"not_feature_enabled": "hub_inbox_batch_cards"},
       "default_option": "1",
       "options": [
         {
           "id": "1",
-          "label": "Enable batch interactive HTML cards (3 cards per turn: A / B / C) (Recommended)",
-          "effect": {"features": {"hub_inbox_batch_cards": {"enabled": true, "batch_size": 3}}}
+          "label": "Enable batch interactive HTML cards (3 cards per turn: A / B / C, auto top-up enabled) (Recommended)",
+          "effect": {"features": {"hub_inbox_batch_cards": {"enabled": true, "batch_size": 3, "auto_top_up": true}}}
         },
         {
           "id": "2",
-          "label": "Enable batch interactive HTML cards (5 cards per turn: A-E)",
-          "effect": {"features": {"hub_inbox_batch_cards": {"enabled": true, "batch_size": 5}}}
+          "label": "Enable batch interactive HTML cards (5 cards per turn: A-E, auto top-up enabled)",
+          "effect": {"features": {"hub_inbox_batch_cards": {"enabled": true, "batch_size": 5, "auto_top_up": true}}}
         },
         {
           "id": "3",
@@ -298,6 +298,20 @@
       "apply_steps": [
         "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
         "Update Hub `0` replay handling so standalone `0` runs `t3 inbox-replay --instance <root> --render-out <tmp.html>` and re-renders the exact active HTML decision cards via `html_render` (strictly read-only, zero state mutations)."
+      ],
+      "default_option": null,
+      "options": []
+    },
+    {
+      "id": "2026-12-18-hub-batch-cards-auto-top-up",
+      "introduced_in": "0.9.10",
+      "title": "Auto top-up & re-render active HTML batch cards when fewer than batch_size (default 3) are shown",
+      "mode": "auto_apply",
+      "summary": "Makes partial-batch auto top-up the default behavior of `features.hub_inbox_batch_cards` (`auto_top_up: true` by default) and adds `t3 inbox-top-up-plan`: whenever a new eligible item arrives while `len(active_batch) < batch_size` (0/1/2 for default 3), the Hub preserves existing slot letters and frozen snapshots, appends the new card(s) up to `batch_size`, and immediately re-renders all active cards inline via `html_render`; once full, new items queue silently.",
+      "when": {},
+      "apply_steps": [
+        "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
+        "Update the project's Unified Hub rules / `AGENTS.md` / inbox protocol to adopt `t3 inbox-top-up-plan` and default auto top-up re-rendering when `len(active_batch) < batch_size` (default 3), and notify the pinned Unified Hub with a quiet `[WORKFLOW_POLICY_UPDATE]`."
       ],
       "default_option": null,
       "options": []

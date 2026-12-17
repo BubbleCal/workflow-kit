@@ -118,14 +118,23 @@ Preserve project-specific mandatory reports, deadlines and approval boundaries.
 
 ### When to interrupt
 
-Keep the active question pinned logically. Queue other eligible items silently.
-If immediate attention is essential, briefly state the new risk, deadline and
-needed action without replacing the current number bindings. When no item is
-active, check live ownership, status and evidence before presenting the next
-item. Retire obsolete requests with evidence. Prefer urgent deadlines, then
-direct replies and user-owned blockers or decisions, then results with real
-follow-up choices, then optional reviews. Within a tier use deadline then
-arrival order. Elevate a time-critical review when its deadline warrants it.
+Keep the active question(s) pinned logically. In batch HTML card mode
+(`features.hub_inbox_batch_cards`, enabled by default with `batch_size: 3` and
+`auto_top_up: true`), **when `active_batch` has fewer than `batch_size` cards
+(`0 / 1 / 2` for default `3`), a newly admitted actionable item immediately
+tops up the batch (preserving existing slot letters and frozen snapshots) and
+re-renders all active cards via `html_render`** so the user can resolve them
+together. Once `active_batch` is full (`len(active_batch) >= batch_size`), queue
+additional eligible items silently (zero user-facing chat text) until the user
+answers the current batch.
+If immediate attention is essential while the batch is already full, briefly
+state the new risk, deadline and needed action without replacing the current
+number bindings. When no item is active, check live ownership, status and
+evidence before presenting the next item. Retire obsolete requests with
+evidence. Prefer urgent deadlines, then direct replies and user-owned blockers
+or decisions, then results with real follow-up choices, then optional reviews.
+Within a tier use deadline then arrival order. Elevate a time-critical review
+when its deadline warrants it.
 
 Start with the concrete problem and impact. Give the recommendation and its
 tradeoff, the alternatives and what each number authorizes. Show the exact
@@ -176,9 +185,11 @@ when a card remains, for example **3 pending · Export is stalled · 0 Replay /
 
 ### Batch interactive HTML cards (`features.hub_inbox_batch_cards`)
 
-`features.hub_inbox_batch_cards` (`{enabled: true, batch_size: 3}`) defaults to
-enabled for new code and general instances; existing projects adopt it through
-[upgrade](UPGRADE_PROTOCOL.md) (`2026-12-14-hub-inbox-batch-cards`).
+`features.hub_inbox_batch_cards` (`{enabled: true, batch_size: 3, auto_top_up: true}`)
+defaults to enabled for new code and general instances (`auto_top_up` defaults to
+`true` whenever `auto_top_up !== false`); existing projects adopt it through
+[upgrade](UPGRADE_PROTOCOL.md) (`2026-12-14-hub-inbox-batch-cards` and
+`2026-12-18-hub-batch-cards-auto-top-up`).
 
 1. **Render 1–3 (up to 5) independent cards per turn**:
    - Pop/select the highest-priority pending cards (strictly preserving
@@ -216,7 +227,34 @@ enabled for new code and general instances; existing projects adopt it through
      `presented_charts`, `presented_tables`, `presented_draft`, `presented_links`,
      and `presented_options` so `0` replay can re-render the exact same rich
      interactive HTML card in one command without re-translating).
-3. **Fail-closed batch reply parsing & replay**:
+3. **Auto top-up & re-render when `len(active_batch) < batch_size` (Default Behavior)**:
+   - Whenever a new eligible item enters `open_decisions` or `pending_completions`
+     (and `features.hub_inbox_batch_cards.auto_top_up !== false`), run:
+     ```sh
+     node workflow.mjs t3 inbox-top-up-plan --instance <root>
+     ```
+   - **On `top_up_and_rerender` (`len(active_batch) < batch_size`, e.g. `0 / 1 / 2`
+     cards currently shown for default `batch_size: 3`)**:
+     - Keep every already-active slot verbatim (exact original slot letter `A` /
+       `A, B` and exact frozen `presented_snapshot` — never re-letter or alter
+       already-shown cards).
+     - Append the newly arrived eligible item(s) into the next free slot(s)
+       (`B`, `C`, ...) up to `batch_size`, actively rewrite their prose into
+       clear user-language card JSON, and freeze `presented_snapshot` on each
+       newly added card.
+     - Persist the updated `active_item` (pointing to slot `A`) and
+       `active_batch` in `decision-inbox.json`, then **immediately re-render and
+       display all currently active cards (`A / B` or `A / B / C`) inline via
+       `t3 inbox-render-batch` + `html_render`** so the user sees the full batch
+       at the bottom of the chat and can answer them together (`A1 B2 C1`).
+   - **On `queue_silently` (`len(active_batch) >= batch_size`, batch already full)**:
+     - Do **not** re-render and do **not** interrupt the chat — keep the new
+       item persisted silently in priority order (zero user-facing chat text)
+       until the user resolves the current batch.
+   - Duplicate deliveries, in-place coalesced unpresented updates, receipt-only
+     updates, and zero-option merged-PR auto-settles do not consume active batch
+     slots and remain silent.
+4. **Fail-closed batch reply parsing & replay**:
    - Parse incoming replies deterministically via:
      ```sh
      node workflow.mjs t3 inbox-parse-batch-reply --instance <root> --reply "<verbatim>"
@@ -349,7 +387,12 @@ links: <PR / issue / absolute report path>
    evidence side-by-side with numeric options (`1` / `2`).
 2. Serialize handoffs. Keep decisions, reviews and blockers in
    `open_decisions` and substantive completions in `pending_completions`.
-   Present one item at a time in the user's language, with clickable evidence.
+   When `features.hub_inbox_batch_cards` is enabled (default `{enabled: true, batch_size: 3, auto_top_up: true}`),
+   render up to `batch_size` cards inline via `t3 inbox-render-batch` +
+   `html_render`, automatically topping up and re-rendering all active cards
+   whenever a new eligible item arrives while `len(active_batch) < batch_size`,
+   and queueing silently once the batch is full. Otherwise present one item at a
+   time in the user's language, with clickable evidence.
    Follow [Hub inbox defaults](#hub-inbox-defaults) when enabled. Legacy
    projects retain their local reply bindings, notification rules and order
    (otherwise decisions before completions, FIFO within each queue).

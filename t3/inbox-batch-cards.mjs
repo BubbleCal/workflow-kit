@@ -978,3 +978,129 @@ export function parseBatchReply(replyText, activeBatch, {reserveReplay = true} =
   }
   return {action: 'resolve', decisions, ...(followups.length ? {followups} : {}), remaining_slots};
 }
+
+export function planBatchTopUp(inbox, {enabled = true, batchSize = DEFAULT_BATCH_SIZE, autoTopUp = true} = {}) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > MAX_BATCH_SIZE) {
+    throw Error(`batchSize must be an integer between 1 and ${MAX_BATCH_SIZE}`);
+  }
+  const openDecisions = Array.isArray(inbox?.open_decisions) ? inbox.open_decisions : [];
+  const pendingCompletions = Array.isArray(inbox?.pending_completions) ? inbox.pending_completions : [];
+
+  const pending = [];
+  const pendingByKey = new Map();
+  for (const [queue, list] of [['open_decisions', openDecisions], ['pending_completions', pendingCompletions]]) {
+    for (const item of list) {
+      const key = typeof item?.event_key === 'string' ? item.event_key.trim() : '';
+      if (!key || pendingByKey.has(key)) continue;
+      const entry = {queue, event_key: key, item};
+      pending.push(entry);
+      pendingByKey.set(key, entry);
+    }
+  }
+
+  const preserved_slots = [];
+  const stale_slots = [];
+  const usedSlots = new Set();
+  const usedKeys = new Set();
+
+  if (Array.isArray(inbox?.active_batch) && inbox.active_batch.length > 0) {
+    for (const raw of inbox.active_batch) {
+      const slot = String(raw?.slot ?? '').trim().toUpperCase();
+      const key = typeof raw?.event_key === 'string' ? raw.event_key.trim() : '';
+      if (!DEFAULT_SLOTS.includes(slot) || !key || usedSlots.has(slot) || usedKeys.has(key)) {
+        stale_slots.push({slot: slot || null, event_key: key || null, reason: 'invalid_or_duplicate'});
+        continue;
+      }
+      const match = pendingByKey.get(key);
+      if (!match) {
+        stale_slots.push({slot, event_key: key, reason: 'not_in_pending_queues'});
+        continue;
+      }
+      usedSlots.add(slot);
+      usedKeys.add(key);
+      preserved_slots.push({
+        slot,
+        event_key: key,
+        queue: match.queue,
+        title: typeof match.item.title === 'string' ? match.item.title : null,
+        owner_thread_id: typeof match.item.owner_thread_id === 'string' ? match.item.owner_thread_id : null
+      });
+    }
+  } else if (inbox?.active_item) {
+    const activeKey = typeof inbox.active_item === 'string'
+      ? inbox.active_item.trim()
+      : (typeof inbox.active_item?.event_key === 'string' ? inbox.active_item.event_key.trim() : '');
+    if (activeKey) {
+      const match = pendingByKey.get(activeKey);
+      if (match) {
+        usedSlots.add('A');
+        usedKeys.add(activeKey);
+        preserved_slots.push({
+          slot: 'A',
+          event_key: activeKey,
+          queue: match.queue,
+          title: typeof match.item.title === 'string' ? match.item.title : null,
+          owner_thread_id: typeof match.item.owner_thread_id === 'string' ? match.item.owner_thread_id : null
+        });
+      } else {
+        stale_slots.push({slot: 'A', event_key: activeKey, reason: 'not_in_pending_queues'});
+      }
+    }
+  }
+
+  const base = {
+    batch_size: batchSize,
+    auto_top_up: Boolean(autoTopUp),
+    current_count: preserved_slots.length,
+    total_pending: pending.length,
+    preserved_slots,
+    stale_slots
+  };
+
+  if (!enabled) {
+    return {action: 'disabled', reason: 'hub_inbox_batch_cards_disabled', ...base, added_slots: [], next_batch_slots: preserved_slots};
+  }
+
+  if (preserved_slots.length >= batchSize) {
+    return {action: 'queue_silently', reason: 'batch_full', ...base, added_slots: [], next_batch_slots: preserved_slots};
+  }
+
+  const candidates = pending.filter(p => !usedKeys.has(p.event_key));
+  if (candidates.length === 0) {
+    return {
+      action: 'no_change',
+      reason: preserved_slots.length === 0 ? 'queue_empty' : 'no_unpresented_items',
+      ...base,
+      added_slots: [],
+      next_batch_slots: preserved_slots
+    };
+  }
+
+  if (preserved_slots.length > 0 && !autoTopUp) {
+    return {action: 'queue_silently', reason: 'auto_top_up_disabled', ...base, added_slots: [], next_batch_slots: preserved_slots};
+  }
+
+  const openCount = batchSize - preserved_slots.length;
+  const freeSlots = DEFAULT_SLOTS.filter(s => !usedSlots.has(s));
+  const added_slots = [];
+  for (let i = 0; i < Math.min(openCount, candidates.length, freeSlots.length); i++) {
+    const cand = candidates[i];
+    added_slots.push({
+      slot: freeSlots[i],
+      event_key: cand.event_key,
+      queue: cand.queue,
+      title: typeof cand.item.title === 'string' ? cand.item.title : null,
+      owner_thread_id: typeof cand.item.owner_thread_id === 'string' ? cand.item.owner_thread_id : null
+    });
+  }
+
+  const next_batch_slots = [...preserved_slots, ...added_slots];
+  return {
+    action: 'top_up_and_rerender',
+    reason: preserved_slots.length === 0 ? 'empty_batch_initial_render' : 'partial_batch_topped_up',
+    ...base,
+    next_count: next_batch_slots.length,
+    added_slots,
+    next_batch_slots
+  };
+}

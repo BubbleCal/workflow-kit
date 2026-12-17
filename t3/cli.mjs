@@ -78,6 +78,28 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     if(res.action==='invalid')process.exitCode=2;
     output(res);return;
   }
+  if(command==='inbox-top-up-plan'){
+    const instance=option('instance'),batchSizeRaw=option('batch-size');
+    if(!instance)throw Error('Use t3 inbox-top-up-plan --instance <root> [--batch-size <1..5>]');
+    const {planBatchTopUp,DEFAULT_BATCH_SIZE}=await import('./inbox-batch-cards.mjs');
+    const root=resolve(instance);
+    const inbox=JSON.parse(readFileSync(join(root,'decision-inbox.json'),'utf8'));
+    let enabled=true,batchSize=DEFAULT_BATCH_SIZE,autoTopUp=true;
+    const wfPath=join(root,'t3-workflow.json');
+    if(existsSync(wfPath)){
+      const cfg=JSON.parse(readFileSync(wfPath,'utf8'));
+      const bc=cfg?.features?.hub_inbox_batch_cards;
+      if(bc&&typeof bc==='object'){
+        if(bc.enabled===false)enabled=false;
+        if(Number.isInteger(bc.batch_size))batchSize=bc.batch_size;
+        if(bc.auto_top_up===false)autoTopUp=false;
+      }
+    }
+    if(batchSizeRaw!==undefined){
+      batchSize=Number(batchSizeRaw);
+    }
+    output(planBatchTopUp(inbox,{enabled,batchSize,autoTopUp}));return;
+  }
   if(command==='ledger'){
     const instance=option('instance'),file=option('file');
     if(!instance||!file)throw Error('Use t3 ledger --instance <T3-native root> --file <operation.json>');
@@ -432,6 +454,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 init-general --instance <root> --file <spec.json>',
     't3 inbox-replay --instance <root> [--render-out <cards.html>] [--lang auto|zh|en]',
     't3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]',
+    't3 inbox-top-up-plan --instance <root> [--batch-size <1..5>]',
     't3 inbox-parse-batch-reply (--instance <root> | --batch-file <batch.json>) --reply "<text>" [--no-reserve-replay]',
     't3 ledger --instance <root> --file <operation.json>',
     't3 status --instance <root>',

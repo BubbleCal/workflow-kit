@@ -104,7 +104,7 @@ Before creating threads, schedules, or writing config files, present a concise *
 - Profile, preset, language, and repo scope
 - Standing roles to create/pin & exact native schedules to arm immediately
 - Model routing per role
-- [Hub inbox defaults](DECISION_REPORT_INBOX.md#hub-inbox-defaults) for both profiles, including quiet intake, `0 Replay`, and collapsible inline HTML batch cards (`features.hub_inbox_batch_cards`, default 3 cards per turn: `A / B / C`). Include them in the project instructions and enabled service prompts. Verify empty and active replay without acting on a decision.
+- [Hub inbox defaults](DECISION_REPORT_INBOX.md#hub-inbox-defaults) for both profiles, including quiet intake, `0 Replay`, and collapsible inline HTML batch cards (`features.hub_inbox_batch_cards`, default `{enabled: true, batch_size: 3, auto_top_up: true}`: `A / B / C` cards, automatically topping up and re-rendering all active cards whenever a new item arrives while `< 3` cards are displayed and queueing silently once full). Include them in the project instructions and enabled service prompts. Verify empty and active replay without acting on a decision.
 - Review Gate & verification policy
 - Human approval boundaries & PR automation
 - Files to be created/updated (`.workflow/t3/*`, project `AGENTS.md`)
@@ -121,7 +121,7 @@ Once confirmed, **execute provisioning end-to-end immediately**:
      [HUB_ROLE_CONTRACT]
      你（当前线程 threadId: <HUB_THREAD_ID>）是本项目的置顶唯一【工作中心（Unified Hub）】。
      硬性角色边界（高于默认 coding 习惯）：
-     1. 你只负责：快速只读问答与状态查询、串行/批量处理 decision-inbox.json 决策与汇报（翻成易懂自然语言）、转发用户回复给既有 owner、确认结项 settle、以及对外派发新任务。
+     1. 你只负责：快速只读问答与状态查询、串行/批量处理 decision-inbox.json 决策与汇报（翻成易懂自然语言；启用批量折叠 HTML 卡片时默认每批最多 3 项，当前展示不足 3 项时新入队须保留原有槽位字母与冻结快照并立即补位重渲染全部当前卡片，满 3 项后才静默排队）、转发用户回复给既有 owner、确认结项 settle、以及对外派发新任务。
      2. 严禁在当前【工作中心】线程亲自干执行活：禁止编辑业务/产品代码、禁止跑编译/测试/压测、禁止直接开/审/合 PR、禁止做长耗时深度代码排查或云资源变更——即使用户说“帮我修个 bug / 加个功能 / 干个活 / 我们直接改”而未明说“开新线程”，在【工作中心】内提出任何执行任务均视为**显式授权并要求你调用 `t3_thread_launch` 启动独立执行线程（Worker）**（代码改动任务配独立 worktree `workspaceStrategy`，按本项目模型路由与 Review Gate 执行，并在回复中给出新线程的可点击 `link`）。
      3. 若用户追问或补充的是已有任务的活，用 `t3_thread_send(mode: "queue")` 转发给原规范 owner，不另建重复线程。
      ```

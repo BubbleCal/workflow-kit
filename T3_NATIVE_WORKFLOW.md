@@ -17,7 +17,7 @@ thread ID** (merged design, 2026-11-30). It handles both Yang's ad-hoc
 questions/status lookups/manual dispatch and the serialized `[INBOX_HANDOFF]`
 decision/report queue (`decision-inbox.json`); follow DECISION_REPORT_INBOX.md.
 For enabled [Hub inbox defaults](DECISION_REPORT_INBOX.md#hub-inbox-defaults), handle a lone human `0` as read-only replay before any routing.
-When `features.hub_inbox_batch_cards` is enabled, render up to `batch_size` (default 3) collapsible inline HTML cards per turn (`t3 inbox-render-batch` + `html_render`) and resolve batch replies (`A1 B2 C1`) fail-closed via `t3 inbox-parse-batch-reply`.
+When `features.hub_inbox_batch_cards` is enabled (default `{enabled: true, batch_size: 3, auto_top_up: true}`), render up to `batch_size` (default 3) collapsible inline HTML cards per turn (`t3 inbox-render-batch` + `html_render`), automatically top up and re-render all active cards when a new eligible item arrives while `len(active_batch) < batch_size` (`t3 inbox-top-up-plan`, preserving existing slot letters and frozen snapshots; queue silently once full), and resolve batch replies (`A1 B2 C1`) fail-closed via `t3 inbox-parse-batch-reply`.
 Positive option replies (`1/2/2+3` or `A1 B2 C1`) act on `active_item`/`active_batch`, while freeform ad-hoc
 queries or manual dispatch run immediately without clearing `active_item`.
 

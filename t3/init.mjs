@@ -41,9 +41,13 @@ function validateFeatures(features, roles) {
     if (!isPlainObject(entry) || typeof entry.enabled !== 'boolean') {
       throw Error(`features.${role} must be an object with a boolean enabled flag`);
     }
-    if (role === 'hub_inbox_batch_cards' && entry.batch_size !== undefined) {
-      if (!Number.isInteger(entry.batch_size) || entry.batch_size < 1 || entry.batch_size > 5) {
+    if (role === 'hub_inbox_batch_cards') {
+      if (entry.batch_size !== undefined &&
+          (!Number.isInteger(entry.batch_size) || entry.batch_size < 1 || entry.batch_size > 5)) {
         throw Error('features.hub_inbox_batch_cards.batch_size must be an integer between 1 and 5');
+      }
+      if (entry.auto_top_up !== undefined && typeof entry.auto_top_up !== 'boolean') {
+        throw Error('features.hub_inbox_batch_cards.auto_top_up must be a boolean');
       }
     }
     if (!['hub_inbox_clarity', 'hub_inbox_batch_cards'].includes(role) && entry.enabled && !roles[role]) {
@@ -103,7 +107,7 @@ export function initInstance(root, spec, {requiredProfile = null} = {}) {
   validateFeatures(config.features, roles);
   config.features = {
     hub_inbox_clarity: {enabled: true},
-    hub_inbox_batch_cards: {enabled: true, batch_size: 3},
+    hub_inbox_batch_cards: {enabled: true, batch_size: 3, auto_top_up: true},
     ...config.features
   };
   validateSetupInterview(config.setup_interview);

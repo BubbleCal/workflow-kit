@@ -1,6 +1,6 @@
 # workflow-kit
 
-Send **`0`** in the Hub anytime to re-send the active decision card(s) (re-rendering the exact interactive HTML cards when batch cards are enabled, so scrolled-away cards reappear cleanly without mutating state). New T3 projects use [quiet inbox, replay, and collapsible batch HTML cards (`A1 B2 C1`)](DECISION_REPORT_INBOX.md#hub-inbox-defaults) by default. Existing projects can opt in on upgrade.
+Send **`0`** in the Hub anytime to re-send the active decision card(s) (re-rendering the exact interactive HTML cards when batch cards are enabled, so scrolled-away cards reappear cleanly without mutating state). New T3 projects use [quiet inbox, replay, collapsible batch HTML cards (`A1 B2 C1`), and automatic top-up re-render while `< 3` cards are active](DECISION_REPORT_INBOX.md#hub-inbox-defaults) by default. Existing projects adopt this through upgrade.
 
 ![You work through the hub. Maintenance flags blockers, discovery finds tasks, and each task owner works with a reviewer before delivery.](docs/workflow-architecture.png)
 
@@ -37,6 +37,7 @@ node workflow.mjs t3 init --instance <project>/.workflow/t3 --file spec.json
 node workflow.mjs t3 status --instance <project>/.workflow/t3
 node workflow.mjs t3 inbox-replay --instance <project>/.workflow/t3
 node workflow.mjs t3 inbox-render-batch --file cards.json --out cards.html
+node workflow.mjs t3 inbox-top-up-plan --instance <project>/.workflow/t3
 node workflow.mjs t3 inbox-parse-batch-reply --instance <project>/.workflow/t3 --reply "A1 B2 C1"
 node workflow.mjs t3 ledger --instance <project>/.workflow/t3 --file operation.json
 node workflow.mjs t3 pre-push --cwd <worktree> --base origin/main --dry-run
