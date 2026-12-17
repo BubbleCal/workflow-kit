@@ -315,6 +315,20 @@
       ],
       "default_option": null,
       "options": []
+    },
+    {
+      "id": "2026-12-18-hub-zero-replay-default",
+      "introduced_in": "0.9.10",
+      "title": "Enable standalone `0` HTML card re-display by default across all workflow-kit instances",
+      "mode": "auto_apply",
+      "summary": "Makes standalone human `0` read-only replay (`t3 inbox-replay --render-out` + `html_render`) and `0`-option reservation enabled by default across `t3/ledger.mjs`, `t3/cli.mjs` (`preflight-handoff`), `guards/handoff-preflight.mjs`, and `[HUB_ROLE_CONTRACT]` templates even when `features.hub_inbox_clarity` is omitted (still allowing explicit `enabled: false` opt-out), and fixes `{title, body}` section rendering during HTML card replay.",
+      "when": {},
+      "apply_steps": [
+        "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
+        "Confirm the project's Unified Hub instructions include the default `0` -> read-only HTML card re-display rule (`t3 inbox-replay --instance <root> --render-out <tmp.html>` + `html_render`)."
+      ],
+      "default_option": null,
+      "options": []
     }
   ]
 }

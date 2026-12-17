@@ -7,7 +7,7 @@ the 2026-11-22 Decision & Report Inbox design); see DECISION_REPORT_INBOX.md.
 Owners queue genuine decisions, review conclusions, hard blockers and substantive
 completions there as one `[INBOX_HANDOFF]` via `t3_thread_send(mode: "queue")`.
 They no longer open native Ask cards in their own thread. The hub shows Yang one
-item at a time (or a collapsible batch of up to 3–5 inline HTML cards when `features.hub_inbox_batch_cards` is enabled, automatically topping up and re-rendering all active cards when a new item arrives while fewer than `batch_size` cards are displayed and queueing silently once full), handles standalone human `0` as read-only replay when [Hub inbox defaults](DECISION_REPORT_INBOX.md#hub-inbox-defaults) are enabled, forwards positive choices (`1` or `A1 B2 C1`) back to the canonical owner, and
+item at a time (or a collapsible batch of up to 3–5 inline HTML cards by default under `features.hub_inbox_batch_cards`, automatically topping up and re-rendering all active cards when a new item arrives while fewer than `batch_size` cards are displayed and queueing silently once full), handles standalone human `0` by default as read-only replay (re-displaying the exact active interactive HTML cards via `t3 inbox-replay --render-out` + `html_render` without mutating state), forwards positive choices (`1` or `A1 B2 C1`) back to the canonical owner, and
 handles Yang's ad-hoc questions and manual dispatch immediately without clearing
 `active_item`. When upgrading an older split instance, automatically merge `main`
 into `decision_report_inbox` by retaining the `decision_report_inbox` thread and

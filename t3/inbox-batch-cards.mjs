@@ -377,9 +377,10 @@ function renderSection(sec) {
   const parts = [];
   let hasChart = false;
   let hasTable = false;
-  const label = esc(sec.label ?? '');
+  const label = esc(sec.label ?? sec.title ?? '');
   if (label) parts.push(`<div class="sec-label">${label}</div>`);
-  if (sec.text) parts.push(`<div class="sec-text">${esc(sec.text)}</div>`);
+  const bodyText = sec.text ?? sec.body;
+  if (bodyText) parts.push(`<div class="sec-text">${esc(bodyText)}</div>`);
   if (Array.isArray(sec.bullets) && sec.bullets.length > 0) {
     const items = sec.bullets
       .map(b => String(b ?? '').trim())

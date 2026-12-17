@@ -189,7 +189,7 @@ export function shouldEnforceIssueUpdated(workflowConfig){
   return feat.enabled===true&&feat.enforce_issue_updated_on_merged_completion!==false;
 }
 
-export function preflightHandoff(text,{taskType='implementation',exemptTickets=[],enforceIssueUpdated=false,reserveReplay=false}={}){
+export function preflightHandoff(text,{taskType='implementation',exemptTickets=[],enforceIssueUpdated=false,reserveReplay=true}={}){
   if(!VALID_TASK_TYPES.has(taskType)){
     throw new Error(`Unsupported taskType "${taskType}"; use implementation, research, or exempt`);
   }

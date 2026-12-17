@@ -212,8 +212,9 @@ test('init-general publishes an empty instance and refuses to overwrite existing
   assert.throws(() => runT3Ledger(root, {op: 'pending'}), /domain_profile must be/);
 });
 
-test('Hub replay never records an answer or queues a delivery', t => {
-  const f = fixture(t, {features: {hub_inbox_clarity: {enabled: true}}});
+test('Hub replay is enabled by default (even when hub_inbox_clarity is omitted), honors explicit opt-out, and never records an answer or queues a delivery', t => {
+  // Default (hub_inbox_clarity omitted) reserves 0 for read-only replay.
+  const f = fixture(t);
   const ledger = f.open(), task = f.setup(ledger);
   assert.throws(() => f.decide(ledger, task, {options: [{id: '0'}]}), /reserves 0/);
   f.decide(ledger, task);
@@ -231,6 +232,11 @@ test('Hub replay never records an answer or queues a delivery', t => {
   assert.deepEqual(ledger.pending(), initial);
   assert.equal(f.answerFrom(ledger, 'hub').answered, true);
   assert.equal(ledger.pending().deliveries.length, 1);
+
+  // Explicit opt-out (enabled: false) still allows legacy 0 option.
+  const optedOut = fixture(t, {features: {hub_inbox_clarity: {enabled: false}}});
+  const l2 = optedOut.open(), t2 = optedOut.setup(l2);
+  assert.doesNotThrow(() => optedOut.decide(l2, t2, {options: [{id: '0'}, {id: '1'}]}));
 });
 
 test('inbox-replay reads only the active presentation and never advances the inbox', async t => {
@@ -580,7 +586,8 @@ test('inbox-replay --render-out re-renders frozen batch or single HTML cards rea
       presented_options: [{num: 1, label: '发评论', recommended: true}, {num: 2, label: '直接 Approve'}],
       presented_draft: 'Exact draft A',
       presented_head_sha: 'sha-a',
-      presented_charts: [{type: 'bar', title: '延迟对比', unit: 'ms', items: [{label: '改前', value: 140}, {label: '改后', value: 44, note: '-69%'}]}]
+      presented_charts: [{type: 'bar', title: '延迟对比', unit: 'ms', items: [{label: '改前', value: 140}, {label: '改后', value: 44, note: '-69%'}]}],
+      presented_sections: [{title: '亮点摘要', body: '兼容 title/body 段落格式'}]
     }
   };
   const cardB = {
@@ -607,6 +614,8 @@ test('inbox-replay --render-out re-renders frozen batch or single HTML cards rea
   const html = readFileSync(htmlOut, 'utf8');
   assert.match(html, /卡片 A：冷查询加速/);
   assert.match(html, /Exact draft A/);
+  assert.match(html, /亮点摘要/);
+  assert.match(html, /兼容 title\/body 段落格式/);
   assert.match(html, /class="visual-chip">含图表<\/span>/);
   assert.match(html, /class="visual-chip">含对比表<\/span>/);
 

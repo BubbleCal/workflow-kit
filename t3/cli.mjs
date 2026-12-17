@@ -132,12 +132,12 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     const instance=option('instance');
     const explicitWf=option('workflow-config')??(instance?join(resolve(instance),'t3-workflow.json'):undefined);
     const wfFile=explicitWf??findUpWorkflowConfig(dirname(resolve(file)))??findUpWorkflowConfig(process.cwd());
-    let enforceIssueUpdated=false, reserveReplay=false;
+    let enforceIssueUpdated=false, reserveReplay=!args.includes('--no-reserve-replay');
     if(wfFile){
       const cfg=JSON.parse(readFileSync(resolve(wfFile),'utf8'));
       if(!cfg||typeof cfg!=='object'||Array.isArray(cfg))throw Error(`workflow-config must be a JSON object: ${wfFile}`);
       enforceIssueUpdated=shouldEnforceIssueUpdated(cfg);
-      reserveReplay=cfg.features?.hub_inbox_clarity?.enabled===true;
+      if(!args.includes('--no-reserve-replay')&&cfg.features?.hub_inbox_clarity?.enabled===false)reserveReplay=false;
     }
     if(args.includes('--enforce-issue-updated'))enforceIssueUpdated=true;
     if(args.includes('--no-enforce-issue-updated'))enforceIssueUpdated=false;
@@ -424,7 +424,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
             'Retain roles.decision_report_inbox as the single pinned hub (rename to 工作中心 or the project hub title) so running owners keep delivering to the same threadId',
             'Rename, unpin and settle the retired roles.main thread (preserve history; do not delete)',
             'Update t3-workflow.json so roles.main.thread_id and roles.decision_report_inbox.thread_id both point to the retained decision_report_inbox thread and record legacy_main_thread_id',
-            'Update instance AGENTS.md / DECISION_REPORT_INBOX.md with unified hub intent-routing (reserve standalone human 0 for read-only replay when hub_inbox_clarity is enabled; positive choices act on active_item; ad-hoc queries/dispatch run immediately while preserving active_item)',
+            'Update instance AGENTS.md / DECISION_REPORT_INBOX.md with unified hub intent-routing (by default, standalone human 0 always re-displays the active HTML decision cards read-only via t3 inbox-replay --render-out + html_render; positive choices act on active_item/active_batch; ad-hoc queries/dispatch run immediately while preserving active_item)',
             'Send one quiet [WORKFLOW_POLICY_UPDATE] to the retained hub thread without altering or popping active_item'
           ]
         };

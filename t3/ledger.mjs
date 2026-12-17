@@ -191,7 +191,7 @@ export class T3NativeLedger {
     const location=this.decisionLocation();
     let discussion=i.discussion_thread_id??task.owner?.thread_id??null;
     if(location==='decision_report_inbox'){
-      if(this.config.features?.hub_inbox_clarity?.enabled)
+      if(this.config.features?.hub_inbox_clarity?.enabled!==false)
         need(!i.options.some(o=>o.id.trim()==='0'),'The Hub reserves 0 for replay');
       need(task.owner,'A bound original owner is required before requesting a decision');
       discussion=i.discussion_thread_id??this.roles.decision_report_inbox;
@@ -218,7 +218,7 @@ export class T3NativeLedger {
       :this.nativeControl||location==='owner_thread'?[task.owner.thread_id]:[this.roles.main,task.owner.thread_id,data.discussion_thread_id].filter(Boolean))
       .filter(id=>!retired?.has(id));
     const source=human(i.native_proof,{threads,project_id:task.data.project_id,excluded:this.config.authority?.agent_authored_message_ids??[],message_id:i.source_message_id,text:i.verbatim_text});
-    if(this.config.features?.hub_inbox_clarity?.enabled && source.thread_id===this.roles.decision_report_inbox){
+    if(this.config.features?.hub_inbox_clarity?.enabled!==false && source.thread_id===this.roles.decision_report_inbox){
       const reply=source.text.trim();
       if(reply==='0')return {answered:false,action:'replay'};
       // Never let a caller's supplied option turn quoted or combined zero into consent.

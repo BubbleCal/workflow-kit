@@ -1,6 +1,6 @@
 # workflow-kit
 
-Send **`0`** in the Hub anytime to re-send the active decision card(s) (re-rendering the exact interactive HTML cards when batch cards are enabled, so scrolled-away cards reappear cleanly without mutating state). New T3 projects use [quiet inbox, replay, collapsible batch HTML cards (`A1 B2 C1`), and automatic top-up re-render while `< 3` cards are active](DECISION_REPORT_INBOX.md#hub-inbox-defaults) by default. Existing projects adopt this through upgrade.
+By default across all `workflow-kit` instances, sending standalone **`0`** in the Hub immediately re-displays the active interactive HTML decision card(s) read-only (`t3 inbox-replay --render-out` + `html_render`, zero state mutations) so scrolled-away cards reappear cleanly at the bottom of the chat. All instances also use [quiet inbox, collapsible batch HTML cards (`A1 B2 C1`), and automatic top-up re-render while `< 3` cards are active](DECISION_REPORT_INBOX.md#hub-inbox-defaults) by default.
 
 ![You work through the hub. Maintenance flags blockers, discovery finds tasks, and each task owner works with a reviewer before delivery.](docs/workflow-architecture.png)
 

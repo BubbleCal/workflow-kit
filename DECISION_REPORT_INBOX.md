@@ -94,10 +94,15 @@ unanswered ones until Yang answers or migrates them.
 
 ## Hub inbox defaults
 
-`features.hub_inbox_clarity.enabled` defaults to true for new code and general
-instances. Existing projects adopt it through [upgrade](UPGRADE_PROTOCOL.md).
-Apply these rules in owner, service, Hub and enabled Maintenance instructions.
-Preserve project-specific mandatory reports, deadlines and approval boundaries.
+`features.hub_inbox_clarity.enabled` and `features.hub_inbox_batch_cards.enabled`
+**default to `true` across all `workflow-kit` instances** (both `code` and
+`general`, including existing instances unless explicitly opted out with
+`enabled: false`). In particular, **sending standalone `0` in the Hub always
+re-displays the current active HTML decision card(s) read-only** (`t3 inbox-replay --render-out` + `html_render`),
+and **new arrivals while `len(active_batch) < batch_size` (default 3) automatically
+top up and re-render all active cards**. Apply these rules in owner, service, Hub
+and enabled Maintenance instructions. Preserve project-specific mandatory reports,
+deadlines and approval boundaries.
 
 ### Before sending
 
@@ -161,20 +166,20 @@ when a card remains, for example **3 pending · Export is stalled · 0 Replay /
    existing positive choices. A question mentioning zero remains a question.
 3. Read the current instance with
    `node workflow.mjs t3 inbox-replay --instance <root> [--render-out <tmp.html>]`.
-   - **When `features.hub_inbox_batch_cards.enabled === true`**: on `replay` or
-     `replay_batch`, **always re-send the active interactive HTML decision
-     card(s) inline via `html_render`** (using `--render-out <tmp.html>` or
-     re-rendering the verified frozen cards via `t3 inbox-render-batch`, passing
+   - **Default behavior (unless `features.hub_inbox_batch_cards.enabled === false`)**:
+     on `replay` or `replay_batch`, **always re-send the active interactive HTML
+     decision card(s) inline via `html_render`** (using `--render-out <tmp.html>`
+     or re-rendering the verified frozen cards via `t3 inbox-render-batch`, passing
      `recommended_height` if `html_preview` lacks host browser libraries) so
      cards that scrolled off-screen reappear right at the bottom of the chat
      ready to expand, click, and copy; do not duplicate the rendered card text
      in the chat body — append only the concise 1-line active footer.
-   - **In single-card text mode**: on `replay`, show the full decision again in
-     plain language with its background, impact, recommendation, links, exact
-     draft and all labeled choices. Preserve original numbers, including bundle
-     member numbers. For older items check the latest actual presentation in the
-     Hub before relying on raw options. For example, after drafting, `1` may now
-     authorize sending.
+   - **Only when `features.hub_inbox_batch_cards.enabled === false` (single-card text mode)**:
+     on `replay`, show the full decision again in plain language with its
+     background, impact, recommendation, links, exact draft and all labeled
+     choices. Preserve original numbers, including bundle member numbers. For
+     older items check the latest actual presentation in the Hub before relying
+     on raw options. For example, after drafting, `1` may now authorize sending.
 4. On `no_active_item`, say there is no current question. On
    `verify_presentation`, a missing draft, conflicting or stale evidence,
    check the native display read-only. Explain any uncertainty and withhold
@@ -396,8 +401,13 @@ links: <PR / issue / absolute report path>
    Follow [Hub inbox defaults](#hub-inbox-defaults) when enabled. Legacy
    projects retain their local reply bindings, notification rules and order
    (otherwise decisions before completions, FIFO within each queue).
-3. On Yang's message, check the enabled **standalone human `0`** command
-   first. Return after replay, before any of the following actions.
+3. On Yang's message, **always handle standalone human `0` first** (default
+   behavior across all `workflow-kit` instances unless explicitly disabled with
+   `features.hub_inbox_clarity.enabled === false`): run
+   `node workflow.mjs t3 inbox-replay --instance <root> --render-out <tmp.html>`
+   and re-display the active interactive HTML decision card(s) via `html_render`
+   (strictly read-only, zero ledger writes or forwarding), then return
+   immediately before any of the following actions.
    - **Ad-hoc questions, status lookups or manual task dispatch** (freeform
      requests unrelated to `active_item`): answer immediately or launch an
      independent task thread via `t3_thread_launch` (using `deep-research` for
