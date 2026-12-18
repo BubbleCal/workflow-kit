@@ -1,0 +1,160 @@
+#!/usr/bin/env node
+import {execFileSync} from 'node:child_process';
+import {chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {generateSigningKeypair} from '../t3/web-decision-batch.mjs';
+import {createCommandCenterServer} from './server.mjs';
+import {CommandCenterStore} from './store.mjs';
+import {syncAllProjects} from './sync.mjs';
+import {CommandCenterTransport} from './transport.mjs';
+
+const args = process.argv.slice(2);
+const cmd = args[0];
+const opt = name => {
+  const i = args.indexOf('--' + name);
+  return i < 0 ? undefined : args[i + 1];
+};
+
+const dataDir = resolve(opt('data-dir') ?? join(homedir(), '.workflow-command-center'));
+const dbPath = join(dataDir, 'state.sqlite');
+const configPath = join(dataDir, 'config.json');
+const signingKeyPath = join(dataDir, 'signing-key.pem');
+const signingPubPath = join(dataDir, 'signing-pub.json');
+const tlsDir = join(dataDir, 'tls');
+const tlsKeyPath = join(tlsDir, 'server.key');
+const tlsCertPath = join(tlsDir, 'server.crt');
+
+function ensureTlsCert({hostname = 'localhost', lanIp = '127.0.0.1'} = {}) {
+  mkdirSync(tlsDir, {recursive: true, mode: 0o700});
+  if (existsSync(tlsKeyPath) && existsSync(tlsCertPath)) return {created: false};
+  const san = [`DNS:${hostname}`, 'DNS:localhost', 'IP:127.0.0.1'];
+  if (lanIp && lanIp !== '127.0.0.1') san.push(`IP:${lanIp}`);
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'ec',
+    '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+    '-keyout', tlsKeyPath,
+    '-out', tlsCertPath,
+    '-days', '825',
+    '-nodes',
+    '-subj', `/CN=${hostname}`,
+    '-addext', `subjectAltName=${san.join(',')}`
+  ], {stdio: 'pipe'});
+  chmodSync(tlsKeyPath, 0o600);
+  chmodSync(tlsCertPath, 0o644);
+  return {created: true};
+}
+
+if (cmd === 'init') {
+  mkdirSync(dataDir, {recursive: true, mode: 0o700});
+  let keyInfo;
+  if (existsSync(signingKeyPath) && existsSync(signingPubPath)) {
+    keyInfo = JSON.parse(readFileSync(signingPubPath, 'utf8'));
+  } else {
+    const kp = generateSigningKeypair();
+    writeFileSync(signingKeyPath, kp.private_key_pem, {mode: 0o600});
+    keyInfo = {key_id: kp.key_id, public_key_pem: kp.public_key_pem, issuer: 'workflow-command-center'};
+    writeFileSync(signingPubPath, JSON.stringify(keyInfo, null, 2) + '\n', {mode: 0o600});
+  }
+  const hostname = opt('hostname') ?? 'localhost';
+  const lanIp = opt('lan-ip') ?? '127.0.0.1';
+  const port = Number(opt('port') ?? 8760);
+  const tlsRes = ensureTlsCert({hostname, lanIp});
+  if (!existsSync(configPath)) {
+    writeFileSync(configPath, JSON.stringify({
+      schema_version: 1,
+      host: '0.0.0.0',
+      port,
+      allowed_origins: [
+        `https://${hostname}:${port}`,
+        `https://${lanIp}:${port}`,
+        `https://localhost:${port}`,
+        `https://127.0.0.1:${port}`
+      ],
+      sync_interval_ms: 20_000,
+      t3_mcp: {
+        url: 'http://127.0.0.1:3773/mcp',
+        token_file: join(dataDir, 't3-mcp-token')
+      },
+      projects: []
+    }, null, 2) + '\n', {mode: 0o600});
+  }
+  console.log(JSON.stringify({
+    initialized: true,
+    data_dir: dataDir,
+    key_id: keyInfo.key_id,
+    public_key_file: signingPubPath,
+    tls_cert: tlsCertPath,
+    tls_created: tlsRes.created,
+    config_file: configPath
+  }, null, 2));
+  process.exit(0);
+}
+
+if (cmd === 'pair') {
+  const store = new CommandCenterStore(dbPath);
+  const res = store.createPairingCode();
+  store.close();
+  console.log(JSON.stringify(res, null, 2));
+  process.exit(0);
+}
+
+if (cmd === 'revoke-sessions') {
+  const store = new CommandCenterStore(dbPath);
+  const res = store.revokeAllSessions();
+  store.close();
+  console.log(JSON.stringify(res, null, 2));
+  process.exit(0);
+}
+
+if (cmd === 'serve') {
+  if (!existsSync(configPath)) throw Error(`Missing ${configPath}; run "init" first`);
+  const cfg = JSON.parse(readFileSync(configPath, 'utf8'));
+  const signingKey = existsSync(signingKeyPath) && existsSync(signingPubPath)
+    ? {key_id: JSON.parse(readFileSync(signingPubPath, 'utf8')).key_id, private_key_pem: readFileSync(signingKeyPath, 'utf8')}
+    : null;
+  const tls = existsSync(tlsKeyPath) && existsSync(tlsCertPath)
+    ? {keyPem: readFileSync(tlsKeyPath, 'utf8'), certPem: readFileSync(tlsCertPath, 'utf8')}
+    : null;
+
+  const store = new CommandCenterStore(dbPath);
+  const recovery = store.recoverOnStartup();
+  const transport = new CommandCenterTransport({t3McpConfig: cfg.t3_mcp ?? null});
+  const srv = createCommandCenterServer({
+    host: opt('host') ?? cfg.host ?? '0.0.0.0',
+    port: Number(opt('port') ?? cfg.port ?? 8760),
+    tls,
+    allowedOrigins: cfg.allowed_origins ?? [],
+    projects: cfg.projects ?? [],
+    signingKey,
+    store,
+    transport
+  });
+
+  const info = await srv.start();
+  console.log(JSON.stringify({started: true, ...info, recovery, projects: (cfg.projects ?? []).length}));
+
+  const doSync = () => syncAllProjects(cfg.projects ?? [], store).catch(() => {});
+  await doSync();
+  const intervalMs = Math.max(5_000, Number(cfg.sync_interval_ms ?? 20_000));
+  const timer = setInterval(doSync, intervalMs);
+  timer.unref();
+
+  const shutdown = async () => {
+    clearInterval(timer);
+    await srv.stop();
+    store.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+} else {
+  console.log(JSON.stringify({
+    commands: [
+      'init [--data-dir <dir>] [--hostname <host>] [--lan-ip <ip>] [--port 8760]',
+      'pair [--data-dir <dir>]',
+      'revoke-sessions [--data-dir <dir>]',
+      'serve [--data-dir <dir>] [--host 0.0.0.0] [--port 8760]'
+    ]
+  }, null, 2));
+}

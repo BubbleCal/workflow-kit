@@ -279,6 +279,37 @@ defaults to enabled for new code and general instances (`auto_top_up` defaults t
      via `html_render`** (zero ledger writes, zero forwarding, zero queue
      advance) so scrolled-away cards reappear at the bottom of the thread.
 
+### Cross-project Web Command Center (`[WEB_DECISION_BATCH]` & `web_card`)
+
+When an instance authorizes the Workflow Command Center (`authority.web_command_center`
+in `t3-workflow.json` with `enabled: true` and an Ed25519 `public_key_pem`), the
+Unified Hub remains the **single writer** to `decision-inbox.json` and follows
+two lightweight rules:
+
+1. **Pre-translate queued cards on intake (`web_card`)**: whenever a new eligible
+   card enters `open_decisions` or `pending_completions`, populate `item.web_card`
+   with the plain-language translated `title`, `tldr`, `sections`, `charts`,
+   `tables`, `draft`, `links`, and `options` so the Command Center can display
+   all pending cards cleanly without waiting for the top-3 chat batch slot.
+2. **Silent, verified `[WEB_DECISION_BATCH]` execution**:
+   - Save the incoming JSON envelope to a temporary file and run
+     `node workflow.mjs t3 web-batch-claim --instance <root> --file <tmp.json>`
+     first. Never act on an unsigned, invalid, or unverified payload.
+   - For each `claimed` item: record `t3 web-batch-record-forward --state sending`,
+     revalidate live PR/ticket state and apply exact kind-specific routing
+     (forwarding the user's choice, optional `note`, and any `edited_draft` to
+     the canonical `owner_thread_id` with
+     `t3_thread_send(mode: "queue", clientRequestId: "web-forward:<item_id>")`,
+     updating `decision-inbox.json` atomically and invalidating any resolved
+     `active_batch` slot), then record `t3 web-batch-record-forward --state forwarded|settled|conflict`.
+   - For any `reconcile_sending` item: inspect `owner_thread_id` read-only via
+     `t3_thread_read` before recording `forwarded`, `conflict`, or `inconclusive`
+     (never unlock on inconclusive evidence).
+   - End silently (`\u200b`) without flooding the chat thread.
+   - `service-signal-v1`, legacy `company_signal`/`doc_comment_reply`, cross-thread
+     `impacted_threads`, bundled Maintenance `routing_targets`, and workflow
+     upgrade cards remain read-only in Command Center V1 and are handled in Hub.
+
 ### Maintenance feedback
 
 On every enabled Maintenance pass, review the new Hub dialogue since the

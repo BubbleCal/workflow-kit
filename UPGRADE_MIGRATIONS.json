@@ -343,6 +343,20 @@
       ],
       "default_option": null,
       "options": []
+    },
+    {
+      "id": "2026-12-18-command-center-web-batch",
+      "introduced_in": "0.10.0",
+      "title": "Add Workflow Command Center web app, Ed25519 `[WEB_DECISION_BATCH]` verification, and `dashboard.json` v1",
+      "mode": "auto_apply",
+      "summary": "Adds `command-center/` (zero-dependency Node.js HTTPS LAN web app for cross-project decisions and declarative `dashboard.json` boards), Ed25519-signed `[WEB_DECISION_BATCH]` two-phase Hub claim/receipt CLIs (`t3 web-batch-claim`, `t3 web-batch-record-forward`, `t3 web-batch-ack`), and intake `web_card` pre-translation.",
+      "when": {},
+      "apply_steps": [
+        "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
+        "Register `authority.web_command_center` (Ed25519 public key) in `t3-workflow.json` for projects enabled in Command Center and notify Hubs of `[WEB_DECISION_BATCH]` silent handling."
+      ],
+      "default_option": null,
+      "options": []
     }
   ]
 }

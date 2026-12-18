@@ -8,7 +8,7 @@ const source=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const dir=mkdtempSync(join(tmpdir(),'workflow-kit-tests-'));
 try {
   cpSync(join(source,'runtime'),join(dir,'runtime'),{recursive:true});
-  for(const folder of ['t3','guards'])cpSync(join(source,folder),join(dir,folder),{recursive:true});
+  for(const folder of ['t3','guards','command-center'])cpSync(join(source,folder),join(dir,folder),{recursive:true});
   cpSync(join(source,'workflow.mjs'),join(dir,'workflow.mjs'));
   cpSync(join(source,'UPGRADE_MIGRATIONS.json'),join(dir,'UPGRADE_MIGRATIONS.json'));
   const fixture={instance_id:'fixture',threads:{coordinator:'fixture-coordinator',inbox:'fixture-inbox',maintenance:'fixture-maintenance',dispatcher:'fixture-dispatcher',discovery:'fixture-discovery'},

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Workflow Command Center</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="auth-gate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="auth-brand">Workflow Command Center</div>
+      <h1>输入配对码登录</h1>
+      <p class="auth-hint">在 Mac mini 终端运行 <code>node workflow-kit-t3code/command-center/cli.mjs pair</code> 获取 5 分钟一次性配对码。</p>
+      <form id="pair-form">
+        <input id="pair-input" type="password" autocomplete="off" placeholder="xxxxxxxx-xxxxxxxx-xxxxxxxx-xxxxxxxx" required />
+        <button id="pair-submit" type="submit" class="btn primary">验证并进入总台</button>
+      </form>
+      <div id="pair-error" class="auth-error hidden"></div>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="logo">Command Center</div>
+        <div class="logo-sub">跨项目决策总台 · Mac mini</div>
+      </div>
+      <nav id="project-nav" class="project-nav"></nav>
+      <div class="sidebar-footer">
+        <div id="sync-status" class="sync-status">同步中...</div>
+        <div class="sidebar-actions">
+          <button id="btn-sync" class="btn ghost small" type="button">立即刷新</button>
+          <button id="btn-theme" class="btn ghost small" type="button">切换主题</button>
+          <button id="btn-logout" class="btn ghost small" type="button">退出</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="view-title">全部待决</h1>
+          <div id="view-meta" class="view-meta"></div>
+        </div>
+        <div class="topbar-tabs" id="main-tabs">
+          <button class="tab active" data-tab="decisions" type="button">待决中心</button>
+          <button class="tab" data-tab="dashboard" type="button">项目看板</button>
+          <button class="tab" data-tab="submissions" type="button">提交记录</button>
+        </div>
+      </header>
+
+      <section id="toolbar" class="toolbar"></section>
+      <section id="content" class="content"></section>
+
+      <div id="submit-bar" class="submit-bar hidden">
+        <div id="submit-summary" class="submit-summary"></div>
+        <div class="submit-actions">
+          <button id="btn-clear-sel" class="btn ghost" type="button">清空选择</button>
+          <button id="btn-submit-sel" class="btn primary" type="button">提交已选决策</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="detail-drawer" class="detail-drawer hidden" aria-hidden="true">
+    <div class="drawer-header">
+      <h2 id="drawer-title">详情</h2>
+      <button id="drawer-close" class="btn ghost small" type="button">关闭</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

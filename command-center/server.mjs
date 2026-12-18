@@ -1,0 +1,622 @@
+import {randomUUID, timingSafeEqual} from 'node:crypto';
+import {existsSync, readFileSync, statSync} from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import {dirname, extname, join, resolve, sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {
+  MAX_BATCH_LIFETIME_MS,
+  classifyWebCard,
+  signWebBatch
+} from '../t3/web-decision-batch.mjs';
+import {sanitizeUrl} from './dashboard-schema.mjs';
+import {syncAllProjects} from './sync.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = join(__dirname, 'public');
+const MAX_BODY_BYTES = 256 * 1024;
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8'
+};
+
+export function isLoopbackHost(host) {
+  const h = String(host ?? '').trim().toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
+
+export function normalizeClientIp(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s.startsWith('::ffff:')) return s.slice(7);
+  return s;
+}
+
+export function isAllowedClientIp(raw) {
+  const ip = normalizeClientIp(raw);
+  if (!ip) return false;
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  if (ip.startsWith('10.')) return true;
+  if (ip.startsWith('192.168.')) return true;
+  const m172 = ip.match(/^172\.(\d+)\./);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return true;
+  return false;
+}
+
+function parseCookies(header) {
+  const out = {};
+  if (typeof header !== 'string') return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return out;
+}
+
+function readJsonBody(req) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    let bytes = 0;
+    const chunks = [];
+    req.on('data', chunk => {
+      bytes += chunk.length;
+      if (bytes > MAX_BODY_BYTES) {
+        rejectPromise(Object.assign(new Error('payload_too_large'), {statusCode: 413}));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) { resolvePromise({}); return; }
+      try {
+        resolvePromise(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        rejectPromise(Object.assign(new Error('invalid_json'), {statusCode: 400}));
+      }
+    });
+    req.on('error', err => rejectPromise(err));
+  });
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
+function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
+  const inbox = snapshot?.inbox;
+  if (!inbox) return [];
+  const activeBatchMap = new Map();
+  if (Array.isArray(inbox.active_batch)) {
+    for (const entry of inbox.active_batch) {
+      if (entry?.event_key && entry?.slot) activeBatchMap.set(entry.event_key, String(entry.slot).toUpperCase());
+    }
+  }
+  const seen = new Set();
+  const out = [];
+  for (const queue of ['open_decisions', 'pending_completions']) {
+    const arr = Array.isArray(inbox[queue]) ? inbox[queue] : [];
+    for (const raw of arr) {
+      if (!raw || typeof raw !== 'object' || typeof raw.event_key !== 'string' || seen.has(raw.event_key)) continue;
+      seen.add(raw.event_key);
+      const classified = classifyWebCard(raw, {inbox});
+      const subItem = activeItemsMap.get(raw.event_key) ?? null;
+      const disp = classified.effective_display;
+      const safeLinks = (Array.isArray(disp?.links) ? disp.links : (Array.isArray(raw.links) ? raw.links : []))
+        .map(l => {
+          if (typeof l === 'string') {
+            const url = sanitizeUrl(l);
+            return url ? {label: url.slice(0, 80), url} : null;
+          }
+          if (l && typeof l === 'object') {
+            const url = sanitizeUrl(l.url ?? l.href);
+            return url ? {label: String(l.label ?? l.title ?? url).slice(0, 100), url} : null;
+          }
+          return null;
+        })
+        .filter(Boolean);
+
+      // Strip any local image paths from charts/images to guarantee zero arbitrary file exposure.
+      const safeCharts = (Array.isArray(disp?.charts) ? disp.charts : []).filter(
+        c => c && typeof c === 'object' && (c.type === 'bar' || c.type === 'grouped_bar' || c.type === 'line')
+      );
+
+      out.push({
+        project_id: project.id,
+        project_name: project.name,
+        queue,
+        slot: activeBatchMap.get(raw.event_key) ?? null,
+        event_key: raw.event_key,
+        task_id: raw.task_id ?? null,
+        kind: raw.kind ?? 'decision',
+        priority_tier: Number.isInteger(raw.priority_tier) ? raw.priority_tier : 2,
+        direct_reply_priority: Boolean(raw.direct_reply_priority),
+        received_at: raw.received_at ?? null,
+        owner_thread_id: raw.owner_thread_id ?? null,
+        owner_link: project.environment_id && raw.owner_thread_id
+          ? `t3-thread://v2/${project.environment_id}/${raw.owner_thread_id}`
+          : null,
+        hub_link: project.environment_id && project.hub_thread_id
+          ? `t3-thread://v2/${project.environment_id}/${project.hub_thread_id}`
+          : null,
+        side_chat_link: project.environment_id && project.side_chat_thread_id
+          ? `t3-thread://v2/${project.environment_id}/${project.side_chat_thread_id}`
+          : null,
+        read_only: classified.read_only,
+        read_only_reason: classified.read_only_reason,
+        presentation_digest: classified.presentation_digest,
+        title: disp?.title ?? raw.title ?? raw.task_id ?? raw.event_key,
+        tldr: disp?.tldr ?? raw.tldr ?? raw.summary ?? '',
+        badge: disp?.badge ?? raw.badge ?? null,
+        badge_tone: disp?.badge_tone ?? raw.badge_tone ?? 'neutral',
+        meta: disp?.meta ?? raw.meta ?? raw.task_id ?? null,
+        sections: disp?.sections ?? [],
+        charts: safeCharts,
+        tables: Array.isArray(disp?.tables) ? disp.tables : [],
+        draft: disp?.primary_draft ?? null,
+        links: safeLinks,
+        options: classified.options.map(o => ({num: o.num, label: o.label, recommended: Boolean(o.recommended), action: o.action ?? null})),
+        submission: subItem ? {
+          item_id: subItem.item_id,
+          submission_id: subItem.submission_id,
+          status: subItem.status,
+          choice_num: subItem.choice_num,
+          choice_label: subItem.choice_label,
+          outcome_reason: subItem.outcome_reason,
+          updated_at: subItem.updated_at
+        } : null
+      });
+    }
+  }
+  return out;
+}
+
+export function createCommandCenterServer({
+  host = '127.0.0.1',
+  port = 8760,
+  tls = null, // { keyPem, certPem } required whenever host is non-loopback
+  allowedOrigins = [],
+  projects = [],
+  signingKey = null, // { key_id, private_key_pem }
+  store,
+  transport,
+  runSsh,
+  now = () => Date.now()
+}) {
+  const isHttps = Boolean(tls && tls.keyPem && tls.certPem);
+  if (!isLoopbackHost(host) && !isHttps) {
+    throw new Error('Fail-closed: non-loopback bind requires HTTPS TLS certificate and key');
+  }
+
+  const allowedHostSet = new Set();
+  const allowedOriginSet = new Set();
+  for (const raw of allowedOrigins) {
+    try {
+      const u = new URL(raw);
+      allowedOriginSet.add(u.origin.toLowerCase());
+      allowedHostSet.add(u.host.toLowerCase());
+    } catch {}
+  }
+
+  const projectById = new Map(projects.map(p => [p.id, p]));
+
+  function setSecurityHeaders(res) {
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cache-Control', 'no-store');
+    if (isHttps) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
+  }
+
+  function sendJson(res, status, data) {
+    setSecurityHeaders(res);
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify(data));
+  }
+
+  function isValidHostAndOrigin(req, {requireOrigin = false} = {}) {
+    const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
+    if (!hostHeader) return false;
+    if (allowedHostSet.size > 0 && !allowedHostSet.has(hostHeader)) return false;
+
+    const originHeader = String(req.headers.origin ?? '').trim().toLowerCase();
+    if (originHeader) {
+      if (allowedOriginSet.size > 0) {
+        if (!allowedOriginSet.has(originHeader)) return false;
+      } else {
+        const expectedScheme = isHttps ? 'https:' : 'http:';
+        if (originHeader !== `${expectedScheme}//${hostHeader}`) return false;
+      }
+    } else if (requireOrigin) {
+      return false;
+    }
+    return true;
+  }
+
+  function getSession(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    const token = cookies.cc_session;
+    if (!token) return null;
+    const sess = store.validateSession(token);
+    return sess ? {...sess, token} : null;
+  }
+
+  function setSessionCookie(res, token) {
+    const parts = [
+      `cc_session=${encodeURIComponent(token)}`,
+      'HttpOnly',
+      'SameSite=Strict',
+      'Path=/',
+      `Max-Age=${24 * 60 * 60}`
+    ];
+    if (isHttps) parts.push('Secure');
+    res.setHeader('Set-Cookie', parts.join('; '));
+  }
+
+  function clearSessionCookie(res) {
+    const parts = ['cc_session=', 'HttpOnly', 'SameSite=Strict', 'Path=/', 'Max-Age=0'];
+    if (isHttps) parts.push('Secure');
+    res.setHeader('Set-Cookie', parts.join('; '));
+  }
+
+  async function handleRequest(req, res) {
+    const clientIp = req.socket?.remoteAddress ?? '';
+    if (!isAllowedClientIp(clientIp)) {
+      sendJson(res, 403, {error: 'forbidden_client_ip'});
+      return;
+    }
+    if (!isValidHostAndOrigin(req, {requireOrigin: req.method !== 'GET' && req.method !== 'HEAD'})) {
+      sendJson(res, 403, {error: 'invalid_host_or_origin'});
+      return;
+    }
+
+    let urlObj;
+    try {
+      urlObj = new URL(req.url, `${isHttps ? 'https' : 'http'}://${req.headers.host || 'localhost'}`);
+    } catch {
+      sendJson(res, 400, {error: 'invalid_request_url'});
+      return;
+    }
+    const pathname = urlObj.pathname;
+
+    // --- Static frontend assets ---
+    if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+      const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const fullPath = resolve(PUBLIC_DIR, rel);
+      const allowedPrefix = PUBLIC_DIR.endsWith(sep) ? PUBLIC_DIR : PUBLIC_DIR + sep;
+      if (!fullPath.startsWith(allowedPrefix) || !existsSync(fullPath) || !statSync(fullPath).isFile()) {
+        sendJson(res, 404, {error: 'not_found'});
+        return;
+      }
+      setSecurityHeaders(res);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', MIME_TYPES[extname(fullPath)] ?? 'application/octet-stream');
+      res.end(readFileSync(fullPath));
+      return;
+    }
+
+    // --- Auth routes ---
+    if (req.method === 'GET' && pathname === '/api/auth/me') {
+      const sess = getSession(req);
+      if (!sess) {
+        sendJson(res, 200, {authenticated: false});
+        return;
+      }
+      sendJson(res, 200, {authenticated: true, csrf_token: sess.csrf_token, expires_at: sess.expires_at});
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/pair') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { sendJson(res, e.statusCode ?? 400, {error: e.message}); return; }
+      const result = store.redeemPairingCode(body.code, normalizeClientIp(clientIp));
+      if (!result.ok) {
+        const status = result.reason === 'rate_limited' ? 429 : 401;
+        sendJson(res, status, {error: result.reason, locked_until: result.locked_until ?? null});
+        return;
+      }
+      setSessionCookie(res, result.session.token);
+      sendJson(res, 200, {authenticated: true, csrf_token: result.session.csrf_token, expires_at: result.session.expires_at});
+      return;
+    }
+
+    // --- All other /api/* routes require authenticated session (+ CSRF on POST) ---
+    const sess = getSession(req);
+    if (!sess) {
+      sendJson(res, 401, {error: 'unauthorized'});
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const csrfHeader = String(req.headers['x-cc-csrf'] ?? '');
+      if (!safeEqual(csrfHeader, sess.csrf_token)) {
+        sendJson(res, 403, {error: 'invalid_csrf_token'});
+        return;
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      store.revokeSession(sess.token);
+      clearSessionCookie(res);
+      sendJson(res, 200, {ok: true});
+      return;
+    }
+
+    // --- Overview & Decisions ---
+    if (req.method === 'GET' && pathname === '/api/overview') {
+      const items = [];
+      const allDecisions = [];
+      for (const p of projects) {
+        const snap = store.getProjectSnapshot(p.id);
+        const activeMap = store.getActiveItemsMap(p.id);
+        const cards = buildPendingCardsForProject(p, snap, activeMap);
+        allDecisions.push(...cards);
+        const submittableCount = cards.filter(c => !c.read_only && (!c.submission || c.submission.status === 'conflict')).length;
+        items.push({
+          id: p.id,
+          name: p.name,
+          host: p.host ?? 'local',
+          hub_link: p.environment_id && p.hub_thread_id ? `t3-thread://v2/${p.environment_id}/${p.hub_thread_id}` : null,
+          side_chat_name: p.side_chat_group_name ?? `${p.name} Chats`,
+          side_chat_link: p.environment_id && p.side_chat_thread_id ? `t3-thread://v2/${p.environment_id}/${p.side_chat_thread_id}` : null,
+          pending_count: cards.length,
+          submittable_count: submittableCount,
+          has_dashboard: Boolean(snap?.dashboard),
+          transport_ready: Boolean(transport && transport.isConfigured(p) && signingKey?.private_key_pem),
+          synced_at: snap?.synced_at ?? null,
+          sync_error: snap?.sync_error ?? null,
+          stale: Boolean(snap?.sync_error)
+        });
+      }
+      // Sort cross-project decisions by tier -> direct_reply -> received_at
+      allDecisions.sort((a, b) => {
+        if (a.priority_tier !== b.priority_tier) return a.priority_tier - b.priority_tier;
+        if (a.direct_reply_priority !== b.direct_reply_priority) return a.direct_reply_priority ? -1 : 1;
+        return String(a.received_at ?? '').localeCompare(String(b.received_at ?? ''));
+      });
+      sendJson(res, 200, {
+        server_time: new Date(now()).toISOString(),
+        projects: items,
+        all_decisions: allDecisions
+      });
+      return;
+    }
+
+    const decMatch = pathname.match(/^\/api\/projects\/([^/]+)\/decisions$/);
+    if (req.method === 'GET' && decMatch) {
+      const pid = decodeURIComponent(decMatch[1]);
+      const p = projectById.get(pid);
+      if (!p) { sendJson(res, 404, {error: 'unknown_project'}); return; }
+      const snap = store.getProjectSnapshot(p.id);
+      const activeMap = store.getActiveItemsMap(p.id);
+      sendJson(res, 200, {
+        project_id: p.id,
+        synced_at: snap?.synced_at ?? null,
+        sync_error: snap?.sync_error ?? null,
+        decisions: buildPendingCardsForProject(p, snap, activeMap)
+      });
+      return;
+    }
+
+    const dashMatch = pathname.match(/^\/api\/projects\/([^/]+)\/dashboard$/);
+    if (req.method === 'GET' && dashMatch) {
+      const pid = decodeURIComponent(dashMatch[1]);
+      const p = projectById.get(pid);
+      if (!p) { sendJson(res, 404, {error: 'unknown_project'}); return; }
+      const snap = store.getProjectSnapshot(p.id);
+      sendJson(res, 200, {
+        project_id: p.id,
+        synced_at: snap?.synced_at ?? null,
+        sync_error: snap?.sync_error ?? null,
+        dashboard: snap?.dashboard ?? null
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/submissions') {
+      sendJson(res, 200, {submissions: store.listSubmissions({limit: 50})});
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/sync') {
+      const summary = await syncAllProjects(projects, store, {runSsh});
+      sendJson(res, 200, {ok: true, synced_at: new Date(now()).toISOString(), results: summary});
+      return;
+    }
+
+    const ackMatch = pathname.match(/^\/api\/submissions\/([^/]+)\/ack-unknown$/);
+    if (req.method === 'POST' && ackMatch) {
+      const itemId = decodeURIComponent(ackMatch[1]);
+      const resAck = store.acknowledgeUnknownItem(itemId);
+      sendJson(res, resAck.ok ? 200 : 404, resAck);
+      return;
+    }
+
+    // --- Multi-Project Atomic Batch Decision Submit ---
+    if (req.method === 'POST' && pathname === '/api/submissions') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { sendJson(res, e.statusCode ?? 400, {error: e.message}); return; }
+      const selections = Array.isArray(body.selections) ? body.selections : [];
+      if (selections.length === 0) {
+        sendJson(res, 400, {error: 'no_selections'});
+        return;
+      }
+      if (!signingKey?.private_key_pem || !signingKey?.key_id) {
+        sendJson(res, 503, {error: 'signing_key_not_configured'});
+        return;
+      }
+
+      // Group strictly selected items by project and validate against fresh snapshot.
+      const byProject = new Map();
+      const validationErrors = [];
+
+      for (const sel of selections) {
+        const pid = String(sel?.project_id ?? '').trim();
+        const ek = String(sel?.event_key ?? '').trim();
+        const choiceNum = String(sel?.choice_num ?? '').trim();
+        const expectedDigest = String(sel?.presentation_digest ?? '').trim();
+        const p = projectById.get(pid);
+        if (!p) { validationErrors.push({project_id: pid, event_key: ek, reason: 'unknown_project'}); continue; }
+        if (!/^[1-9]\d*$/.test(choiceNum)) {
+          validationErrors.push({project_id: pid, event_key: ek, reason: 'invalid_choice_num'});
+          continue;
+        }
+        const snap = store.getProjectSnapshot(pid);
+        const inbox = snap?.inbox;
+        let rawCard = null;
+        for (const q of ['open_decisions', 'pending_completions']) {
+          const hit = (Array.isArray(inbox?.[q]) ? inbox[q] : []).find(it => it?.event_key === ek);
+          if (hit) { rawCard = hit; break; }
+        }
+        if (!rawCard) { validationErrors.push({project_id: pid, event_key: ek, reason: 'card_not_in_open_queues'}); continue; }
+
+        const classified = classifyWebCard(rawCard, {inbox});
+        if (classified.read_only) {
+          validationErrors.push({project_id: pid, event_key: ek, reason: `read_only_card:${classified.read_only_reason}`});
+          continue;
+        }
+        if (!expectedDigest || expectedDigest !== classified.presentation_digest) {
+          validationErrors.push({project_id: pid, event_key: ek, reason: 'presentation_digest_mismatch'});
+          continue;
+        }
+        const opt = classified.options.find(o => o.num === choiceNum);
+        if (!opt) {
+          validationErrors.push({project_id: pid, event_key: ek, reason: 'choice_out_of_range'});
+          continue;
+        }
+        if (!transport || !transport.isConfigured(p)) {
+          validationErrors.push({project_id: pid, event_key: ek, reason: 'transport_not_configured'});
+          continue;
+        }
+
+        const list = byProject.get(pid) ?? [];
+        if (list.some(x => x.event_key === ek)) {
+          validationErrors.push({project_id: pid, event_key: ek, reason: 'duplicate_selection'});
+          continue;
+        }
+        const rawNote = typeof sel.note === 'string' && sel.note.trim() ? sel.note.trim() : null;
+        if (rawNote && rawNote.length > 4000) {
+          validationErrors.push({project_id: pid, event_key: ek, reason: 'note_too_long'});
+          continue;
+        }
+        const rawDraft = typeof sel.edited_draft === 'string' ? sel.edited_draft : null;
+        if (rawDraft && rawDraft.length > 20000) {
+          validationErrors.push({project_id: pid, event_key: ek, reason: 'edited_draft_too_long'});
+          continue;
+        }
+        list.push({
+          item_id: randomUUID(),
+          event_key: ek,
+          kind: classified.routing.kind,
+          owner_thread_id: classified.routing.owner_thread_id,
+          presentation_digest: classified.presentation_digest,
+          expected_head_sha: rawCard.head_sha ?? null,
+          expected_revision_ids: Array.isArray(rawCard.revision_ids) ? [...rawCard.revision_ids].sort() : null,
+          choice_num: opt.num,
+          choice_label: opt.label,
+          note: rawNote,
+          edited_draft: rawDraft
+        });
+        byProject.set(pid, list);
+      }
+
+      if (validationErrors.length > 0) {
+        const hasTransportErr = validationErrors.every(e => e.reason === 'transport_not_configured');
+        const hasReadOnly = validationErrors.some(e => e.reason.startsWith('read_only_card'));
+        sendJson(res, hasTransportErr ? 503 : (hasReadOnly ? 422 : 400), {error: 'validation_failed', details: validationErrors});
+        return;
+      }
+
+      const projectResults = [];
+      for (const [pid, items] of byProject.entries()) {
+        const p = projectById.get(pid);
+        const submissionId = randomUUID();
+        const issuedMs = now();
+        const payload = {
+          schema_version: 1,
+          submission_id: submissionId,
+          project_id: p.project_id,
+          hub_thread_id: p.hub_thread_id,
+          issuer: 'workflow-command-center',
+          key_id: signingKey.key_id,
+          issued_at: new Date(issuedMs).toISOString(),
+          expires_at: new Date(issuedMs + MAX_BATCH_LIFETIME_MS).toISOString(),
+          items
+        };
+        const envelope = signWebBatch(payload, signingKey.private_key_pem);
+
+        const reserved = store.reserveSubmission({
+          submissionId,
+          projectId: pid,
+          hubThreadId: p.hub_thread_id,
+          signedEnvelope: envelope,
+          items
+        });
+        if (!reserved.ok) {
+          projectResults.push({project_id: pid, status: 'conflict', reason: reserved.reason});
+          continue;
+        }
+
+        store.markSubmissionSending(submissionId);
+        try {
+          const receipt = await transport.sendWebBatch(p, envelope);
+          store.markSubmissionDispatched(submissionId, receipt);
+          projectResults.push({project_id: pid, submission_id: submissionId, status: 'dispatched', item_count: items.length});
+        } catch (err) {
+          if (err?.code === 'transport_not_configured') {
+            store.markSubmissionFailedBeforeSend(submissionId, 'transport_not_configured');
+            projectResults.push({project_id: pid, submission_id: submissionId, status: 'failed_before_send', reason: 'transport_not_configured'});
+          } else {
+            // Send outcome is uncertain: lock as `unknown`, NEVER blindly auto-retry!
+            store.markSubmissionUnknown(submissionId, 'dispatch_outcome_unknown');
+            projectResults.push({project_id: pid, submission_id: submissionId, status: 'unknown', reason: 'dispatch_outcome_unknown'});
+          }
+        }
+      }
+
+      const anyConflict = projectResults.some(r => r.status === 'conflict');
+      sendJson(res, anyConflict && projectResults.every(r => r.status === 'conflict') ? 409 : 200, {
+        ok: !projectResults.every(r => r.status === 'conflict'),
+        results: projectResults
+      });
+      return;
+    }
+
+    sendJson(res, 404, {error: 'not_found'});
+  }
+
+  const server = isHttps
+    ? https.createServer({key: tls.keyPem, cert: tls.certPem}, handleRequest)
+    : http.createServer(handleRequest);
+
+  return {
+    server,
+    isHttps,
+    start() {
+      return new Promise((resolvePromise, rejectPromise) => {
+        server.once('error', rejectPromise);
+        server.listen(port, host, () => {
+          server.off('error', rejectPromise);
+          const addr = server.address();
+          resolvePromise({host: addr.address, port: addr.port, protocol: isHttps ? 'https' : 'http'});
+        });
+      });
+    },
+    stop() {
+      return new Promise(resolvePromise => server.close(() => resolvePromise()));
+    }
+  };
+}
