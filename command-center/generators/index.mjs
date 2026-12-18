@@ -33,7 +33,25 @@ function matchesExcludedId(text, excludeSet) {
 // 1. Engineering Tracker Dashboard (reads local Linear issue export; supports private dashboard-config.json exclusions)
 export function generateLanceDbDashboard({instanceRoot, projectId = 'lancedb', excludeIds = [], ownerMatch = null}) {
   const inbox = readJsonSafe(join(instanceRoot, 'decision-inbox.json')) ?? {};
-  const dashCfg = readJsonSafe(join(instanceRoot, 'dashboard-config.json')) ?? {};
+  const dashCfgPath = join(instanceRoot, 'dashboard-config.json');
+  let dashCfg = {};
+  let rawDashCfg = null;
+  try {
+    rawDashCfg = readFileSync(dashCfgPath, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  if (rawDashCfg !== null) {
+    // Fail closed if private exclusion config exists but is unreadable or malformed!
+    const parsed = JSON.parse(rawDashCfg);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid dashboard-config.json: expected JSON object');
+    }
+    if (parsed.exclude_ids !== undefined && !Array.isArray(parsed.exclude_ids)) {
+      throw new Error('Invalid dashboard-config.json: exclude_ids must be an array');
+    }
+    dashCfg = parsed;
+  }
   const linearRaw = readJsonSafe(join(instanceRoot, 'exports', 'linear', 'issues.json'));
   const rawIssues = Array.isArray(linearRaw) ? linearRaw : (Array.isArray(linearRaw?.issues) ? linearRaw.issues : []);
   const excludeSet = new Set([

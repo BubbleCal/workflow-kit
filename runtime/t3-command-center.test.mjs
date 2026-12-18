@@ -531,6 +531,12 @@ test('dashboard schema & tracker generator strictly exclude configured confident
   const tableBlock = revalidated.dashboard.views[0].blocks.find(b => b.type === 'grouped_table');
   assert.ok(tableBlock.rows.some(r => r.cells.ticket === 'TASK-200' && r.cells.customer === 'AcmeCorp' && r.group === '客户交付'));
 
+  // Fail closed when existing private dashboard-config.json is malformed (never silently drop exclusions!)
+  writeFileSync(join(dir, 'dashboard-config.json'), '{ malformed json');
+  assert.throws(() => generateLanceDbDashboard({instanceRoot: dir}));
+  writeFileSync(join(dir, 'dashboard-config.json'), JSON.stringify({exclude_ids: 'CONF-999'}));
+  assert.throws(() => generateLanceDbDashboard({instanceRoot: dir}), /exclude_ids must be an array/);
+
   const val = validateAndSanitizeDashboard({
     schema_version: 1,
     project_id: 'p1',
