@@ -273,6 +273,7 @@ function renderDecisionCard(card) {
   const sel = state.selections.get(key) ?? null;
   const sub = card.submission;
   const isLocked = sub && ['reserved', 'sending', 'dispatched', 'unknown'].includes(sub.status);
+  const isConflict = sub && sub.status === 'conflict';
   const canPick = !card.read_only && !isLocked;
   const isExpanded = state.expandedCards.has(key);
 
@@ -283,20 +284,45 @@ function renderDecisionCard(card) {
   if (card.slot) badges.push(el('span', {class: 'badge tone-info', text: `槽位 ${card.slot}`}));
   if (card.badge) badges.push(el('span', {class: `badge tone-${card.badge_tone || 'neutral'}`, text: card.badge}));
   if (card.read_only) badges.push(el('span', {class: 'badge tone-warning', text: readOnlyLabel(card.read_only_reason)}));
-  if (sub) {
-    const stTone = sub.status === 'conflict' ? 'danger' : (sub.status === 'unknown' ? 'warning' : 'info');
-    const stText = sub.status === 'dispatched' ? `已投递选项 ${sub.choice_num} · 待 Hub 执行`
-      : sub.status === 'unknown' ? `状态未知 · 请核对 Hub (${sub.outcome_reason || 'timeout'})`
-      : sub.status === 'conflict' ? `冲突已解锁: ${sub.outcome_reason || 'stale'}`
-      : `处理中 (${sub.status})`;
-    badges.push(el('span', {class: `badge tone-${stTone}`, text: stText}));
+  if (isLocked) {
+    badges.push(el('span', {
+      class: `badge tone-${sub.status === 'unknown' ? 'warning' : 'success'}`,
+      text: sub.status === 'unknown' ? '状态未知 · 待核对' : '已提交 · 等待回执'
+    }));
+  } else if (isConflict) {
+    badges.push(el('span', {class: 'badge tone-danger', text: `提交冲突 · 已解锁 (${sub.outcome_reason || 'stale'})`}));
+  }
+
+  let submittedBanner = null;
+  if (isLocked) {
+    const isUnknown = sub.status === 'unknown';
+    const bannerText = isUnknown
+      ? `状态未知：曾提交选项 ${sub.choice_num}（${sub.choice_label}），请核对 Hub 是否已收到 (${sub.outcome_reason || 'timeout'})`
+      : `已提交选项 ${sub.choice_num}（${sub.choice_label}）· 正在等待 Hub 回执确认，确认后自动消失`;
+    submittedBanner = el('div', {class: `submitted-banner ${isUnknown ? 'tone-warning' : ''}`}, [
+      el('div', {class: 'submitted-banner-main'}, [
+        el('span', {class: 'pulse-dot'}),
+        el('span', {text: bannerText})
+      ]),
+      sub.note ? el('div', {class: 'submitted-note', text: `附带备注：${sub.note}`}) : null
+    ]);
+  } else if (isConflict) {
+    submittedBanner = el('div', {class: 'submitted-banner tone-danger'}, [
+      el('div', {class: 'submitted-banner-main'}, [
+        el('span', {text: `上次提交选项 ${sub.choice_num} 未生效（${sub.outcome_reason || '内容已变动'}），已解锁可重新选择`})
+      ])
+    ]);
   }
 
   const optNodes = card.options.map(opt => {
     const picked = sel && sel.choice_num === opt.num;
+    const isSubmittedPick = isLocked && String(sub.choice_num) === String(opt.num);
+    const optCls = isSubmittedPick
+      ? 'opt-btn submitted-pick'
+      : (isLocked ? 'opt-btn submitted-other' : `opt-btn ${picked ? 'picked' : ''}`);
     return el('button', {
       type: 'button',
-      class: `opt-btn ${picked ? 'picked' : ''}`,
+      class: optCls,
       disabled: !canPick,
       onclick: () => {
         if (!canPick) return;
@@ -322,7 +348,8 @@ function renderDecisionCard(card) {
     }, [
       el('span', {class: 'opt-num', text: opt.num}),
       el('span', {text: opt.label}),
-      opt.recommended ? el('span', {class: 'rec-tag', text: '推荐'}) : null
+      isSubmittedPick ? el('span', {class: 'submitted-tag', text: '✓ 已提交'}) : null,
+      !isSubmittedPick && opt.recommended ? el('span', {class: 'rec-tag', text: '推荐'}) : null
     ]);
   });
 
@@ -359,7 +386,11 @@ function renderDecisionCard(card) {
     }));
   }
 
-  const cardNode = el('article', {class: `card ${sel ? 'selected' : ''} ${isLocked ? 'locked' : ''}`}, [
+  const cardStatusCls = isLocked
+    ? (sub.status === 'unknown' ? 'submitted-unknown' : 'submitted')
+    : (isConflict ? 'submitted-conflict' : '');
+  const cardNode = el('article', {class: `card ${sel ? 'selected' : ''} ${cardStatusCls}`}, [
+    submittedBanner,
     el('div', {class: 'card-head'}, [
       el('div', {style: 'flex:1;min-width:0'}, [
         el('div', {class: 'card-badges'}, badges),
@@ -674,6 +705,12 @@ function humanizeSubmitError(err) {
 }
 
 async function startT3OAuth() {
+  const btns = [$('btn-connect-t3'), $('btn-connect-t3-bar')].filter(Boolean);
+  for (const b of btns) {
+    b.disabled = true;
+    b.dataset.origText = b.textContent;
+    b.textContent = '正在连接 T3...';
+  }
   try {
     // Preserve current selections across the short OAuth approval redirect.
     if (state.selections.size > 0) {
@@ -684,6 +721,10 @@ async function startT3OAuth() {
       window.location.href = res.authorize_url;
     }
   } catch (err) {
+    for (const b of btns) {
+      b.disabled = false;
+      if (b.dataset.origText) b.textContent = b.dataset.origText;
+    }
     showToast(`发起 T3 授权失败: ${err.message}`, 5000);
   }
 }
@@ -741,6 +782,14 @@ async function submitSelections() {
     if (unknown) parts.push(`${unknown} 个项目状态未知请核对`);
     showToast(`提交结果：${parts.join('，') || '无变更'}`, conflicts || failed || unknown ? 5000 : 3200);
     await loadOverview();
+    // Poll quickly after dispatch so cards disappear promptly once Hub writes its receipt.
+    if (dispatched > 0) {
+      for (const delayMs of [5000, 12000, 22000]) {
+        setTimeout(() => {
+          api('/api/sync', {method: 'POST'}).then(() => loadOverview()).catch(() => {});
+        }, delayMs);
+      }
+    }
   } catch (err) {
     const msg = humanizeSubmitError(err);
     showToast(`提交失败：${msg}`, 6000);

@@ -208,6 +208,7 @@ function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
           status: subItem.status,
           choice_num: subItem.choice_num,
           choice_label: subItem.choice_label,
+          note: subItem.note ?? null,
           outcome_reason: subItem.outcome_reason,
           updated_at: subItem.updated_at
         } : null
