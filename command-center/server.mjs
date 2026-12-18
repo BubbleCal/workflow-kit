@@ -93,6 +93,39 @@ function safeEqual(a, b) {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
+export function resolvePriorityTier(raw, queue = 'open_decisions') {
+  const candidates = [raw?.priority_tier, raw?.tier, raw?.queue_tier, raw?.priority];
+  for (const c of candidates) {
+    if (Number.isInteger(c) && c >= 0 && c <= 3) return c;
+    if (typeof c === 'string') {
+      const s = c.trim().toLowerCase();
+      const m = s.match(/^(?:tier[_\s-]?|t|p)?([0-3])$/);
+      if (m) return Number(m[1]);
+      if (s === 'sev0' || s === 'sev1' || s === 'urgent' || s === 'critical') return 0;
+      if (s === 'high') return 1;
+      if (s === 'medium' || s === 'normal') return 2;
+      if (s === 'low') return 3;
+    }
+  }
+  const badge = typeof raw?.badge === 'string' ? raw.badge : '';
+  const mBadge = badge.match(/\b(?:tier\s*([0-3])|p([0-3]))\b/i);
+  if (mBadge) return Number(mBadge[1] ?? mBadge[2]);
+
+  const kind = String(raw?.kind ?? '').trim().toLowerCase();
+  if (kind === 'review_ready' || kind === 'pmc_vote' || kind === 'format_vote' || kind === 'colleague_review') return 3;
+  if (queue === 'pending_completions' || kind === 'completion') return 2;
+  return 1;
+}
+
+export function comparePendingCards(a, b) {
+  if (a.priority_tier !== b.priority_tier) return a.priority_tier - b.priority_tier;
+  if (a.direct_reply_priority !== b.direct_reply_priority) return a.direct_reply_priority ? -1 : 1;
+  // Preserve each project Hub's canonical priority queue order (`queue_index`)
+  // instead of re-sorting by received_at, which breaks project-specific priority rules.
+  if (a.queue_index !== b.queue_index) return a.queue_index - b.queue_index;
+  return String(a.received_at ?? '').localeCompare(String(b.received_at ?? ''));
+}
+
 function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
   const inbox = snapshot?.inbox;
   if (!inbox) return [];
@@ -104,11 +137,13 @@ function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
   }
   const seen = new Set();
   const out = [];
+  let queueIndex = 0;
   for (const queue of ['open_decisions', 'pending_completions']) {
     const arr = Array.isArray(inbox[queue]) ? inbox[queue] : [];
     for (const raw of arr) {
       if (!raw || typeof raw !== 'object' || typeof raw.event_key !== 'string' || seen.has(raw.event_key)) continue;
       seen.add(raw.event_key);
+      const currentIdx = queueIndex++;
       const classified = classifyWebCard(raw, {inbox});
       const subItem = activeItemsMap.get(raw.event_key) ?? null;
       const disp = classified.effective_display;
@@ -135,11 +170,12 @@ function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
         project_id: project.id,
         project_name: project.name,
         queue,
+        queue_index: currentIdx,
         slot: activeBatchMap.get(raw.event_key) ?? null,
         event_key: raw.event_key,
         task_id: raw.task_id ?? null,
         kind: raw.kind ?? 'decision',
-        priority_tier: Number.isInteger(raw.priority_tier) ? raw.priority_tier : 2,
+        priority_tier: resolvePriorityTier(raw, queue),
         direct_reply_priority: Boolean(raw.direct_reply_priority),
         received_at: raw.received_at ?? null,
         owner_thread_id: raw.owner_thread_id ?? null,
@@ -178,6 +214,7 @@ function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
       });
     }
   }
+  out.sort(comparePendingCards);
   return out;
 }
 
@@ -381,12 +418,8 @@ export function createCommandCenterServer({
           stale: Boolean(snap?.sync_error)
         });
       }
-      // Sort cross-project decisions by tier -> direct_reply -> received_at
-      allDecisions.sort((a, b) => {
-        if (a.priority_tier !== b.priority_tier) return a.priority_tier - b.priority_tier;
-        if (a.direct_reply_priority !== b.direct_reply_priority) return a.direct_reply_priority ? -1 : 1;
-        return String(a.received_at ?? '').localeCompare(String(b.received_at ?? ''));
-      });
+      // Sort cross-project decisions by tier -> direct_reply -> Hub queue_index -> received_at
+      allDecisions.sort(comparePendingCards);
       sendJson(res, 200, {
         server_time: new Date(now()).toISOString(),
         projects: items,

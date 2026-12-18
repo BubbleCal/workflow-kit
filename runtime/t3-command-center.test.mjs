@@ -18,7 +18,7 @@ import {generateLanceDbDashboard, generateOssDashboard} from '../command-center/
 import {CommandCenterStore} from '../command-center/store.mjs';
 import {syncSshHostProjects} from '../command-center/sync.mjs';
 import {CommandCenterTransport} from '../command-center/transport.mjs';
-import {createCommandCenterServer, isAllowedClientIp} from '../command-center/server.mjs';
+import {comparePendingCards, createCommandCenterServer, isAllowedClientIp, resolvePriorityTier} from '../command-center/server.mjs';
 import {execFileSync} from 'node:child_process';
 
 function makeTempInstance(t, {open_decisions = [], pending_completions = [], keyInfo} = {}) {
@@ -784,4 +784,21 @@ test('Gate 2 R2 regressions: resumed claim re-validates live inbox, sending chec
   const ownerlessClass = classifyWebCard(ownerlessCard, {inbox: ownerlessInbox});
   assert.equal(ownerlessClass.read_only, true);
   assert.equal(ownerlessClass.read_only_reason, 'missing_owner');
+});
+
+test('priority sorting respects explicit/kind tiers AND preserves Hub queue_index order over received_at', () => {
+  // Simulates OSS priority order: newer existing-PR card at queue_index 0 MUST stay ahead of older discovery card at queue_index 1!
+  const cards = [
+    {project_id: 'oss', event_key: 'discovery-old', queue: 'open_decisions', queue_index: 2, received_at: '2026-12-15T10:00:00Z', kind: 'decision', direct_reply_priority: false},
+    {project_id: 'oss', event_key: 'existing-pr-new', queue: 'open_decisions', queue_index: 0, received_at: '2026-12-18T02:00:00Z', kind: 'decision', badge: 'Fork CI (Tier 1)', direct_reply_priority: false},
+    {project_id: 'lancedb', event_key: 'colleague-review', queue: 'open_decisions', queue_index: 0, received_at: '2026-12-14T00:00:00Z', kind: 'review_ready', direct_reply_priority: false},
+    {project_id: 'lancedb', event_key: 'p0-incident', queue: 'open_decisions', queue_index: 5, received_at: '2026-12-18T05:00:00Z', kind: 'decision', priority_tier: 'tier_0', direct_reply_priority: false},
+    {project_id: 'lancedb', event_key: 'completion-item', queue: 'pending_completions', queue_index: 1, received_at: '2026-12-16T00:00:00Z', kind: 'completion', direct_reply_priority: false}
+  ].map(c => ({...c, priority_tier: resolvePriorityTier(c, c.queue)}));
+
+  cards.sort(comparePendingCards);
+  assert.deepEqual(
+    cards.map(c => c.event_key),
+    ['p0-incident', 'existing-pr-new', 'discovery-old', 'completion-item', 'colleague-review']
+  );
 });
