@@ -335,11 +335,11 @@
       "introduced_in": "0.9.10",
       "title": "Standardize pinned `<Project> Chats` interactive Side Chat group (`features.side_chat_group`)",
       "mode": "auto_apply",
-      "summary": "Adds `features.side_chat_group` (`{id, name: \"<Project> Chats\", pinned: true}`) validation in `t3/init.mjs` and automatic exclusion in `t3 sweep-candidates` and `t3 blocked-candidates`, keeping the Unified Hub standalone at top level (1-click access) while organizing pinned freeform chats under a project-qualified `<Project> Chats` group (seeded with an idle `自由对话` thread if empty).",
+      "summary": "Adds `features.side_chat_group` (`{id, name: \"<Project> Chats\", pinned: true}`) and optional `features.hub_group` (`{id, name: \"Hubs\", pinned: true}`) validation in `t3/init.mjs` and automatic exclusion in `t3 sweep-candidates` and `t3 blocked-candidates`, keeping the Unified Hub in its configured `features.hub_group` (never ungrouping Hub out of it; standalone only if unset) while organizing pinned freeform chats under a project-qualified `<Project> Chats` group (seeded with an idle `自由对话` thread if empty).",
       "when": {},
       "apply_steps": [
         "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
-        "Record `features.side_chat_group: {id, name: \"<Project> Chats\", pinned: true}` in `t3-workflow.json`, rename/create the pinned `<Project> Chats` group (seeding an idle `自由对话` thread if empty), and keep the Unified Hub standalone at the top level."
+        "Record `features.side_chat_group: {id, name: \"<Project> Chats\", pinned: true}` (and optional `features.hub_group: {id, name: \"Hubs\", pinned: true}`) in `t3-workflow.json`, rename/create the pinned `<Project> Chats` group (seeding an idle `自由对话` thread if empty), and keep the Unified Hub inside its configured `features.hub_group` (never ungrouping Hub out of it)."
       ],
       "default_option": null,
       "options": []
