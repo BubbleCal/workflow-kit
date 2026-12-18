@@ -8,6 +8,7 @@ import {gzipSync} from 'node:zlib';
 import {
   MAX_BATCH_LIFETIME_MS,
   classifyWebCard,
+  resolveBundleChoice,
   signWebBatch
 } from '../t3/web-decision-batch.mjs';
 import {sanitizeUrl} from './dashboard-schema.mjs';
@@ -577,7 +578,7 @@ export function createCommandCenterServer({
         const expectedDigest = String(sel?.presentation_digest ?? '').trim();
         const p = projectById.get(pid);
         if (!p) { validationErrors.push({project_id: pid, event_key: ek, reason: 'unknown_project'}); continue; }
-        if (!/^[1-9]\d*$/.test(choiceNum)) {
+        if (choiceNum !== 'custom' && !/^[1-9]\d*$/.test(choiceNum)) {
           validationErrors.push({project_id: pid, event_key: ek, reason: 'invalid_choice_num'});
           continue;
         }
@@ -599,24 +600,43 @@ export function createCommandCenterServer({
           validationErrors.push({project_id: pid, event_key: ek, reason: 'presentation_digest_mismatch'});
           continue;
         }
-        const opt = classified.options.find(o => o.num === choiceNum);
-        if (!opt) {
-          validationErrors.push({project_id: pid, event_key: ek, reason: 'choice_out_of_range'});
+        const rawNote = typeof sel.note === 'string' && sel.note.trim() ? sel.note.trim() : null;
+        if (rawNote && rawNote.length > 4000) {
+          validationErrors.push({project_id: pid, event_key: ek, reason: 'note_too_long'});
           continue;
+        }
+        let opt;
+        if (choiceNum === 'custom') {
+          if (!rawNote) {
+            validationErrors.push({project_id: pid, event_key: ek, reason: 'custom_choice_requires_note'});
+            continue;
+          }
+          opt = {num: 'custom', label: '自定义指令（见备注）'};
+        } else {
+          opt = classified.options.find(o => o.num === choiceNum);
+          if (!opt) {
+            validationErrors.push({project_id: pid, event_key: ek, reason: 'choice_out_of_range'});
+            continue;
+          }
         }
         if (!transport || !transport.isConfigured(p)) {
           validationErrors.push({project_id: pid, event_key: ek, reason: 'transport_not_configured'});
           continue;
         }
+        if (classified.has_bundled_routing_targets) {
+          const bRes = resolveBundleChoice(classified.effective_display.routing_targets, opt.num, rawNote, {
+            maintThreadId: classified.routing.owner_thread_id,
+            hubThreadId: p.hub_thread_id
+          });
+          if (!bRes.ok) {
+            validationErrors.push({project_id: pid, event_key: ek, reason: bRes.reason});
+            continue;
+          }
+        }
 
         const list = byProject.get(pid) ?? [];
         if (list.some(x => x.event_key === ek)) {
           validationErrors.push({project_id: pid, event_key: ek, reason: 'duplicate_selection'});
-          continue;
-        }
-        const rawNote = typeof sel.note === 'string' && sel.note.trim() ? sel.note.trim() : null;
-        if (rawNote && rawNote.length > 4000) {
-          validationErrors.push({project_id: pid, event_key: ek, reason: 'note_too_long'});
           continue;
         }
         const rawDraft = typeof sel.edited_draft === 'string' ? sel.edited_draft : null;
@@ -630,7 +650,7 @@ export function createCommandCenterServer({
           kind: classified.routing.kind,
           owner_thread_id: classified.routing.owner_thread_id,
           presentation_digest: classified.presentation_digest,
-          expected_head_sha: rawCard.head_sha ?? null,
+          expected_head_sha: rawCard.head_sha ?? rawCard.target_commit ?? null,
           expected_revision_ids: Array.isArray(rawCard.revision_ids) ? [...rawCard.revision_ids].sort() : null,
           choice_num: opt.num,
           choice_label: opt.label,

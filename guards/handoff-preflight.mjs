@@ -10,7 +10,7 @@ const VALID_KINDS=new Set(['decision','completion','review_ready','hard_blocker'
 const VALID_TASK_TYPES=new Set(['implementation','research','exempt']);
 const REQUIRED_FIELDS=['kind','event_key','task_id','owner_thread_id','title','background','summary','links'];
 const PROTOCOL_METADATA_FIELDS=['protocol','owner_settleable'];
-const KNOWN_FIELDS=new Set([...REQUIRED_FIELDS,...PROTOCOL_METADATA_FIELDS,'review_gate','issue_updated','linear_updated','options','vm_disposition','clock_wake','schedule_ref']);
+const KNOWN_FIELDS=new Set([...REQUIRED_FIELDS,...PROTOCOL_METADATA_FIELDS,'head_sha','target_commit','review_gate','issue_updated','linear_updated','options','vm_disposition','clock_wake','schedule_ref']);
 const VALID_OWNER_THREAD_ID=/^[A-Za-z0-9:._%-]+$/;
 const GATE1_SEG_RE=/^\s*Gate\s*1\s*=\s*(APPROVE|ESCALATE|EXEMPT)\s*\(\s*([^)]+)\)\s*$/i;
 const GATE2_SEG_RE=/^\s*Gate\s*2\s*=\s*(APPROVE|ESCALATE)\s*\(\s*([^)]+)\)\s*$/i;

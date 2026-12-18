@@ -8,6 +8,7 @@ import {closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statS
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {domainProfile, roleBindings} from './domain-profile.mjs';
+import {commitMatches, normalizeCommitSha, verifyWebBatchEnvelope} from './web-decision-batch.mjs';
 import {preflightHandoff} from '../guards/handoff-preflight.mjs';
 
 const KIT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -111,12 +112,115 @@ function nativeRead(proof) {
   throw new Error('No native T3 thread readback found in proof');
 }
 
-function verifyHumanAuthority(config, roles, {source_message_id: msgId, verbatim_text: text, native_proof: proof}) {
+function verifyHumanAuthority(
+  config,
+  roles,
+  {source_message_id: msgId, verbatim_text: text, native_proof: proof},
+  {instanceRoot = null, existing = null, requestedCommit = null, nowMs = Date.now()} = {}
+) {
   if (typeof msgId !== 'string' || !msgId.trim()) {
     throw new Error('Human-authorized upgrade record requires non-empty source_message_id');
   }
   if (typeof text !== 'string' || !text.trim()) {
     throw new Error('Human-authorized upgrade record requires non-empty verbatim_text matching the native message');
+  }
+  // Authenticated Ed25519 Workflow Command Center web proof path (cryptographically bound
+  // to registered authority.web_command_center public key, real wall-clock expiry / active claim,
+  // upgrade event scope, target commit, and complete choice + note verbatim_text).
+  if (proof && typeof proof === 'object' && proof.source === 'workflow_command_center.ed25519') {
+    const authCfg = config.authority?.web_command_center ?? null;
+    const envelope = proof.envelope ?? (typeof proof.evidence_ref === 'string' && proof.evidence_ref.trim()
+      ? JSON.parse(readFileSync(proof.evidence_ref, 'utf8'))
+      : null);
+    const expectedHub = roles.decision_report_inbox ?? roles.main ?? null;
+    const ver = verifyWebBatchEnvelope(envelope, authCfg, {
+      expectedProjectId: config.project_id ?? null,
+      expectedHubThreadId: expectedHub,
+      nowMs
+    });
+    if (!ver.authentic || (ver.reason && !ver.expired)) {
+      throw new Error(`Invalid Command Center Ed25519 upgrade proof: ${ver.reason || 'unverified'}`);
+    }
+    const items = Array.isArray(envelope?.payload?.items) ? envelope.payload.items : [];
+    const matched = items.find(it => it && it.item_id === msgId);
+    if (!matched) {
+      throw new Error(`Command Center upgrade proof does not contain item_id "${msgId}"`);
+    }
+    const ek = String(matched.event_key ?? '').trim();
+    if (!ek || !(/workflow-upgrade/i.test(ek) || /^upgrade:/i.test(ek))) {
+      throw new Error(`Command Center proof event_key "${ek}" is not an upgrade migration event`);
+    }
+    const expectedEventKey = typeof existing?.last_notified_event_key === 'string' && existing.last_notified_event_key.trim()
+      ? existing.last_notified_event_key.trim()
+      : null;
+    if (!expectedEventKey || ek !== expectedEventKey) {
+      throw new Error(`Command Center upgrade proof event_key "${ek}" does not match persisted last_notified_event_key "${expectedEventKey ?? ''}"`);
+    }
+    const expectedNotifiedCommit = normalizeCommitSha(existing?.last_notified_commit);
+    if (!expectedNotifiedCommit) {
+      throw new Error('Command Center upgrade proof requires persisted last_notified_commit in upgrade state');
+    }
+    const signedCommit = normalizeCommitSha(matched.expected_head_sha ?? matched.target_commit);
+    if (!signedCommit) {
+      throw new Error('Command Center upgrade proof item must bind a valid target commit SHA in expected_head_sha');
+    }
+    if (!commitMatches(signedCommit, expectedNotifiedCommit)) {
+      throw new Error(`Command Center upgrade proof commit "${signedCommit}" does not match persisted last_notified_commit "${expectedNotifiedCommit}"`);
+    }
+    if (requestedCommit) {
+      if (!commitMatches(requestedCommit, expectedNotifiedCommit) || !commitMatches(signedCommit, requestedCommit)) {
+        throw new Error(`Command Center upgrade proof cannot authorize commit "${requestedCommit}" (signed "${signedCommit}", last_notified_commit "${expectedNotifiedCommit}")`);
+      }
+    }
+    // Verify active Hub claim or verified terminal forwarded/settled receipt in web-submission-state.json.
+    if (!instanceRoot) {
+      throw new Error('Command Center upgrade proof requires instanceRoot to verify active Hub claim');
+    }
+    const statePath = join(instanceRoot, 'web-submission-state.json');
+    if (!existsSync(statePath)) {
+      throw new Error('Command Center upgrade proof requires verified web-submission-state.json claim');
+    }
+    const ws = JSON.parse(readFileSync(statePath, 'utf8'));
+    const subId = envelope.payload.submission_id;
+    const rk = `${subId}:${msgId}`;
+    const claim = ws?.claims?.[ek];
+    const hasClaim = Boolean(claim && claim.submission_id === subId && claim.item_id === msgId);
+    const rec = ws?.receipts?.[rk] ?? ws?.acked_items?.[rk] ?? null;
+    const hasVerifiedReceipt = Boolean(rec && (rec.outcome === 'forwarded' || rec.outcome === 'settled'));
+    if (ver.expired) {
+      // Post-expiry allowed ONLY for crash recovery of an already-sending claim or already-verified receipt.
+      if (!(hasClaim && claim.status === 'sending') && !hasVerifiedReceipt) {
+        throw new Error('Command Center upgrade proof is expired without verified sending recovery or receipt');
+      }
+    } else if (!hasClaim && !hasVerifiedReceipt) {
+      throw new Error('Command Center upgrade proof has no active Hub claim or verified receipt');
+    }
+    const stateRecord = hasClaim ? claim : rec;
+    const stateCommit = normalizeCommitSha(stateRecord?.expected_head_sha ?? stateRecord?.target_commit);
+    if (!stateCommit || !commitMatches(stateCommit, expectedNotifiedCommit) || !commitMatches(stateCommit, signedCommit)) {
+      throw new Error(`Command Center upgrade claim/receipt commit "${stateCommit ?? ''}" does not match notified commit "${expectedNotifiedCommit}"`);
+    }
+    if (typeof matched.presentation_digest !== 'string' || !matched.presentation_digest.trim() ||
+        typeof stateRecord?.presentation_digest !== 'string' || !stateRecord.presentation_digest.trim() ||
+        stateRecord.presentation_digest !== matched.presentation_digest) {
+      throw new Error('Command Center upgrade claim/receipt presentation_digest missing or mismatch');
+    }
+    // Require exact COMPLETE authorization text — never silently drop an attached note/restriction!
+    const noteTrim = typeof matched.note === 'string' && matched.note.trim() ? matched.note.trim() : '';
+    const choiceStr = String(matched.choice_num ?? '').trim();
+    const expectedCanonical = choiceStr === 'custom'
+      ? noteTrim
+      : (noteTrim ? `${choiceStr} ${noteTrim}` : choiceStr);
+    if (!expectedCanonical || text.trim() !== expectedCanonical) {
+      throw new Error('Command Center upgrade verbatim_text must match exact complete signed choice and note');
+    }
+    return {
+      thread_id: envelope.payload.hub_thread_id,
+      message_id: msgId,
+      verbatim_text: text,
+      evidence_ref: proof.evidence_ref ?? `web-batch:${subId}:${msgId}`,
+      source: 'workflow_command_center.ed25519'
+    };
   }
   const excluded = Array.isArray(config.authority?.agent_authored_message_ids)
     ? config.authority.agent_authored_message_ids
@@ -153,20 +257,21 @@ function verifyHumanAuthority(config, roles, {source_message_id: msgId, verbatim
 function describeMenu({decisionRequired, autoApply}) {
   const decisionIds = decisionRequired.map(m => m.id);
   if (decisionRequired.length > 0 && autoApply.length > 0) {
-    return {kind: 'mixed', skip_option: '3', low_risk_only_option: '2', decision_ids: decisionIds};
+    return {kind: 'mixed', skip_option: '3', low_risk_only_option: '2', combo_option: '4', decision_ids: decisionIds};
   }
   if (decisionRequired.length === 1) {
     return {
       kind: 'single_decision',
       skip_option: String(decisionRequired[0].options.length + 1),
       low_risk_only_option: null,
+      combo_option: null,
       decision_ids: decisionIds
     };
   }
   if (decisionRequired.length > 1) {
-    return {kind: 'multi_decision', skip_option: '2', low_risk_only_option: null, decision_ids: decisionIds};
+    return {kind: 'multi_decision', skip_option: '2', low_risk_only_option: null, combo_option: '3', decision_ids: decisionIds};
   }
-  return {kind: 'auto_only', skip_option: '2', low_risk_only_option: null, decision_ids: []};
+  return {kind: 'auto_only', skip_option: '2', low_risk_only_option: null, combo_option: null, decision_ids: []};
 }
 
 function verifyChoiceMatchesReply(
@@ -180,18 +285,29 @@ function verifyChoiceMatchesReply(
           kind: 'single_decision',
           skip_option: String(byId.get((appliedDecisions[0] ?? declinedDecisions[0]).id).options.length + 1),
           low_risk_only_option: null,
+          combo_option: null,
           decision_ids: [(appliedDecisions[0] ?? declinedDecisions[0]).id]
         }
       : hasAutoApply && (appliedDecisions.length + declinedDecisions.length > 0)
-        ? {kind: 'mixed', skip_option: '3', low_risk_only_option: '2', decision_ids: []}
+        ? {kind: 'mixed', skip_option: '3', low_risk_only_option: '2', combo_option: '4', decision_ids: []}
         : hasAutoApply || (appliedDecisions.length + declinedDecisions.length === 0)
-          ? {kind: 'auto_only', skip_option: '2', low_risk_only_option: null, decision_ids: []}
-          : {kind: 'multi_decision', skip_option: '2', low_risk_only_option: null, decision_ids: []}
+          ? {kind: 'auto_only', skip_option: '2', low_risk_only_option: null, combo_option: null, decision_ids: []}
+          : {kind: 'multi_decision', skip_option: '2', low_risk_only_option: null, combo_option: '3', decision_ids: []}
+  );
+  const comboOption = inferredMenu.combo_option ?? (
+    inferredMenu.kind === 'mixed' ? '4' : (inferredMenu.kind === 'multi_decision' ? '3' : null)
   );
 
-  // 1. Check strict whole-string per-item combo replies (e.g. "A2+B1+C1" or "A2, B1, C1"; never freeform prose containing "A2").
-  if (/^[A-Z]\d+(?:\s*[+,，、\s]\s*[A-Z]\d+)*$/.test(trimmed)) {
-    const comboMatches = [...trimmed.matchAll(/([A-Z])(\d+)/g)];
+  // 1. Check strict whole-string per-item combo replies (e.g. "A2+B1+C1" or "A2, B1, C1",
+  //    or "<combo_option> A2+B1+C1" when the user clicked the menu's per-item selector option
+  //    and entered the combo in the Command Center note box; never freeform prose or other "<num> <text>").
+  let comboCandidate = trimmed;
+  if (comboOption) {
+    const prefixed = trimmed.match(new RegExp(`^${comboOption}\\s+([A-Z]\\d+(?:\\s*[+,，、\\s]\\s*[A-Z]\\d+)*)$`));
+    if (prefixed) comboCandidate = prefixed[1];
+  }
+  if (/^[A-Z]\d+(?:\s*[+,，、\s]\s*[A-Z]\d+)*$/.test(comboCandidate)) {
+    const comboMatches = [...comboCandidate.matchAll(/([A-Z])(\d+)/g)];
     if (!Array.isArray(inferredMenu.decision_ids) || inferredMenu.decision_ids.length === 0) {
       throw new Error(`Combo reply "${trimmed}" is not valid for menu kind "${inferredMenu.kind}"`);
     }
@@ -418,6 +534,7 @@ function buildInboxHandoff({decisionRequired, autoApply, roles, targetCommit, co
     'task_id: workflow-upgrade',
     `owner_thread_id: ${ownerThreadId}`,
     'owner_settleable: false',
+    ...(targetCommit ? [`head_sha: ${targetCommit}`] : []),
     `title: 工作流上游有可用更新（${commitTag} · 低风险 ${autoApply.length} 项 / 需拍板 ${decisionRequired.length} 项）`,
     `background: 项目维护角色例行只读检查上游 workflow-kit，发现新版本（${commitTag}）。默认不擅自修改本地工作流文件，先向工作中心汇报并等待你的选择。`,
     `summary: ${summaryParts.join(' ')}`,
@@ -704,13 +821,18 @@ export function recordUpgrade(instanceRoot, record, {migrationsPath = DEFAULT_MI
       newAppliedDecisions.length > 0 ||
       newDeclinedDecisions.length > 0;
 
+    const authCtx = {
+      instanceRoot: root,
+      existing,
+      requestedCommit: requestedLastApplied ?? requestedSkippedCommit ?? null
+    };
     let topAuth = null;
     if (requiresHumanAuth && (record.source_message_id || record.native_proof || advancingCommit || newSkippedCommit || hasNewAutoApply)) {
       topAuth = verifyHumanAuthority(config, roles, {
         source_message_id: record.source_message_id,
         verbatim_text: record.verbatim_text,
         native_proof: record.native_proof
-      });
+      }, authCtx);
     }
 
     // Verify per-entry human proof (or shared top-level proof) and choice-reply alignment.
@@ -721,12 +843,12 @@ export function recordUpgrade(instanceRoot, record, {migrationsPath = DEFAULT_MI
             source_message_id: entry.source_message_id ?? record.source_message_id,
             verbatim_text: entry.verbatim_text ?? record.verbatim_text,
             native_proof: entry.native_proof ?? record.native_proof
-          })
+          }, authCtx)
         : topAuth ?? verifyHumanAuthority(config, roles, {
             source_message_id: record.source_message_id,
             verbatim_text: record.verbatim_text,
             native_proof: record.native_proof
-          });
+          }, authCtx);
       verifiedAppliedEntries.push({entry, spec, chosenOpt, auth});
     }
 
@@ -737,12 +859,12 @@ export function recordUpgrade(instanceRoot, record, {migrationsPath = DEFAULT_MI
             source_message_id: entry.source_message_id ?? record.source_message_id,
             verbatim_text: entry.verbatim_text ?? record.verbatim_text,
             native_proof: entry.native_proof ?? record.native_proof
-          })
+          }, authCtx)
         : topAuth ?? verifyHumanAuthority(config, roles, {
             source_message_id: record.source_message_id,
             verbatim_text: record.verbatim_text,
             native_proof: record.native_proof
-          });
+          }, authCtx);
       verifiedDeclinedEntries.push({entry, spec, auth});
     }
 
@@ -754,7 +876,7 @@ export function recordUpgrade(instanceRoot, record, {migrationsPath = DEFAULT_MI
             source_message_id: entry.source_message_id ?? record.source_message_id,
             verbatim_text: entry.verbatim_text ?? record.verbatim_text,
             native_proof: entry.native_proof ?? record.native_proof
-          })
+          }, authCtx)
         : topAuth;
       verifiedAutoApplyEntries.push({entry, spec, auth});
     }

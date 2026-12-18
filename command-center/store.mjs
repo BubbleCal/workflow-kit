@@ -455,7 +455,7 @@ export class CommandCenterStore {
       const rk = `${row.submission_id}:${row.item_id}`;
       const rec = receipts[rk];
       if (rec) {
-        if (rec.outcome === 'forwarded' || rec.outcome === 'settled') {
+        if (rec.outcome === 'forwarded' || rec.outcome === 'settled' || rec.outcome === 'nonterminal') {
           updItem.run('settled', rec.reason ?? rec.outcome, rec.owner_message_id ?? null, t, row.item_id);
           touchedSubmissions.add(row.submission_id);
         } else if (rec.outcome === 'conflict') {

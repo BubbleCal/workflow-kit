@@ -111,9 +111,9 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
   }
   if(command==='web-batch-record-forward'){
     const instance=option('instance'),submissionId=option('submission-id'),itemId=option('item-id'),state=option('state');
-    if(!instance||!submissionId||!itemId||!state)throw Error('Use t3 web-batch-record-forward --instance <root> --submission-id <id> --item-id <id> --state sending|forwarded|settled|conflict|inconclusive [--owner-message-id <mid>] [--reason <text>]');
+    if(!instance||!submissionId||!itemId||!state)throw Error('Use t3 web-batch-record-forward --instance <root> --submission-id <id> --item-id <id> --state sending|forwarded|settled|nonterminal|skipped|conflict|inconclusive [--target-key <key>] [--target-thread <tid>] [--owner-message-id <mid>] [--reason <text>]');
     const {recordWebForward}=await import('./web-decision-batch.mjs');
-    const res=recordWebForward(resolve(instance),{submissionId,itemId,state,ownerMessageId:option('owner-message-id')??null,reason:option('reason')??null});
+    const res=recordWebForward(resolve(instance),{submissionId,itemId,state,targetKey:option('target-key')??null,targetThread:option('target-thread')??null,ownerMessageId:option('owner-message-id')??null,reason:option('reason')??null});
     if(!res.ok)process.exitCode=2;
     output(res);return;
   }
@@ -479,7 +479,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]',
     't3 inbox-top-up-plan --instance <root> [--batch-size <1..5>]',
     't3 web-batch-claim --instance <root> --file <batch.json>',
-    't3 web-batch-record-forward --instance <root> --submission-id <id> --item-id <id> --state sending|forwarded|settled|conflict|inconclusive',
+    't3 web-batch-record-forward --instance <root> --submission-id <id> --item-id <id> [--target-key <key>|--target-thread <tid>] --state sending|forwarded|settled|nonterminal|skipped|conflict|inconclusive',
     't3 web-batch-ack --instance <root> --submission-id <id>',
     't3 inbox-parse-batch-reply (--instance <root> | --batch-file <batch.json>) --reply "<text>" [--no-reserve-replay]',
     't3 ledger --instance <root> --file <operation.json>',

@@ -2,6 +2,7 @@ import {createHash, generateKeyPairSync, sign, verify} from 'node:crypto';
 import {closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
+import {parseBundleReply} from '../guards/blocked-tasks.mjs';
 import {hasZeroChoice} from '../guards/handoff-preflight.mjs';
 
 export const MAX_BATCH_LIFETIME_MS = 15 * 60 * 1000; // 15 minutes max signed payload lifetime
@@ -12,7 +13,7 @@ const text = v => typeof v === 'string' && v.trim().length > 0;
 
 export const DRAFT_ALIASES = Object.freeze(['draft', 'draft_reply', 'comment_draft', 'suggested_comment']);
 export const VERSION_FIELDS = Object.freeze([
-  'revision', 'revision_id', 'revision_ids', 'head_sha',
+  'revision', 'revision_id', 'revision_ids', 'head_sha', 'target_commit',
   'source_head_sha', 'pr_head_at_intake', 'task_version'
 ]);
 export const EFFECTIVE_DISPLAY_FIELDS = Object.freeze([
@@ -20,7 +21,7 @@ export const EFFECTIVE_DISPLAY_FIELDS = Object.freeze([
   'background', 'summary', 'why_now', 'prod_impact', 'review_gate',
   'recommendation', 'owner_recommendation', 'findings', 'sections',
   'charts', 'images', 'tables', 'links', 'options', 'numbered_items',
-  'bundled_members', 'menu', ...DRAFT_ALIASES, 'audience', 'scope',
+  'bundled_members', 'menu', 'routing_targets', ...DRAFT_ALIASES, 'audience', 'scope',
   'action_deadline', 'impacted_threads'
 ]);
 
@@ -38,6 +39,105 @@ export function canonicalJson(value) {
 
 export function sha256Hex(input) {
   return createHash('sha256').update(input).digest('hex');
+}
+
+export function normalizeCommitSha(value) {
+  const s = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return /^[0-9a-f]{7,40}$/.test(s) ? s : null;
+}
+
+export function commitMatches(a, b) {
+  const na = normalizeCommitSha(a);
+  const nb = normalizeCommitSha(b);
+  if (!na || !nb) return false;
+  return na === nb || na.startsWith(nb) || nb.startsWith(na);
+}
+
+/**
+ * Resolves a Maintenance blocked-task bundle choice using the authoritative
+ * `parseBundleReply` parser from `guards/blocked-tasks.mjs`.
+ */
+export function resolveBundleChoice(routingTargets, choiceNum, note, {maintThreadId = null, hubThreadId = null} = {}) {
+  if (!Array.isArray(routingTargets) || routingTargets.length === 0) {
+    return {ok: false, reason: 'missing_routing_targets'};
+  }
+  const cleanChoice = String(choiceNum ?? '').trim();
+  const cleanNote = typeof note === 'string' ? note.trim() : '';
+
+  let selections = null;
+  let bundleReply = null;
+  if (cleanChoice === 'custom') {
+    if (!cleanNote) return {ok: false, reason: 'custom_choice_requires_note'};
+    try {
+      selections = parseBundleReply(cleanNote, routingTargets);
+      bundleReply = cleanNote;
+    } catch (err) {
+      return {ok: false, reason: `invalid_bundle_reply:${err.message}`};
+    }
+  } else if (!cleanNote) {
+    try {
+      selections = parseBundleReply(cleanChoice, routingTargets);
+      bundleReply = cleanChoice;
+    } catch (err) {
+      return {ok: false, reason: `invalid_bundle_reply:${err.message}`};
+    }
+  } else {
+    // Never silently ignore a non-empty note on a Maintenance bundle!
+    // If `cleanChoice` is already a direct bundle reply (e.g. "1" or "2"), combining it with
+    // a note would conflict or silently drop the note -> fail closed.
+    // Only allow `cleanNote` as the authoritative bundle reply when `cleanChoice` is a non-direct
+    // combo-selector option (e.g. option "3" "逐项自选" + note "A2+B1").
+    let directChoiceValid = false;
+    try {
+      parseBundleReply(cleanChoice, routingTargets);
+      directChoiceValid = true;
+    } catch {}
+    if (directChoiceValid) {
+      return {ok: false, reason: 'invalid_bundle_reply:direct_choice_cannot_combine_with_note'};
+    }
+    try {
+      selections = parseBundleReply(cleanNote, routingTargets);
+      bundleReply = cleanNote;
+    } catch (err) {
+      return {ok: false, reason: `invalid_bundle_reply:${err.message}`};
+    }
+  }
+
+  const resolvedTargets = [];
+  for (const {target, opt} of selections) {
+    const mid = text(target.member_id) ? target.member_id.trim() : null;
+    if (!mid) return {ok: false, reason: 'bundle_target_missing_member_id'};
+    let destTid = null;
+    if (opt.target === 'business_owner') {
+      destTid = text(target.business_owner_thread_id) ? target.business_owner_thread_id.trim() : null;
+      if (!destTid) return {ok: false, reason: `orphan_member_missing_business_owner:${mid}`};
+    } else if (opt.target === 'maintenance') {
+      destTid = text(maintThreadId) ? maintThreadId.trim() : null;
+      if (!destTid) return {ok: false, reason: `bundle_missing_maintenance_thread:${mid}`};
+    } else if (opt.target === 'hub') {
+      destTid = text(hubThreadId) ? hubThreadId.trim() : null;
+      if (!destTid) return {ok: false, reason: `bundle_missing_hub_thread:${mid}`};
+    } else if (opt.target === 'none') {
+      destTid = null;
+    } else {
+      return {ok: false, reason: `unknown_bundle_target_role:${opt.target}`};
+    }
+    resolvedTargets.push({
+      target_key: `member:${mid}`,
+      member_id: mid,
+      slot: text(target.slot) ? target.slot.trim() : null,
+      thread_id: destTid,
+      role: 'bundled_member',
+      routing_mode: 'blocked_bundle_cli',
+      choice: String(opt.id ?? ''),
+      action: opt.action ?? null,
+      target_role: opt.target ?? null,
+      business_owner_thread_id: text(target.business_owner_thread_id) ? target.business_owner_thread_id.trim() : null,
+      maintenance_thread_id: text(maintThreadId) ? maintThreadId.trim() : null,
+      options: Array.isArray(target.options) ? target.options : []
+    });
+  }
+  return {ok: true, targets: resolvedTargets, bundle_reply: bundleReply};
 }
 
 /**
@@ -143,7 +243,7 @@ export function buildEffectiveCardView(item) {
     if (DRAFT_ALIASES.some(k => item[k] != null) && !DRAFT_ALIASES.some(k => frozen[k])) {
       return {ok: false, reason: 'incomplete snapshot: missing presented draft'};
     }
-    for (const key of ['audience', 'scope', 'numbered_items', 'bundled_members', 'menu']) {
+    for (const key of ['audience', 'scope', 'numbered_items', 'bundled_members', 'menu', 'routing_targets']) {
       if (item[key] != null && frozen[key] == null) {
         return {ok: false, reason: `incomplete snapshot: missing presented ${key}`};
       }
@@ -236,6 +336,7 @@ export function buildEffectiveCardView(item) {
     action_deadline: view.action_deadline ?? null,
     numbered_items: view.numbered_items ?? null,
     bundled_members: view.bundled_members ?? null,
+    routing_targets: view.routing_targets ?? null,
     impacted_threads: Array.isArray(view.impacted_threads) ? view.impacted_threads : []
   };
 
@@ -255,11 +356,13 @@ export function buildEffectiveCardView(item) {
   };
 
   const digest = 'sha256:' + sha256Hex(canonicalJson({effective_display: effectiveDisplay, routing: routingAndVersions}));
+  const effectiveTargets = extractEffectiveTargets(routingAndVersions.owner_thread_id, effectiveDisplay);
   return {
     ok: true,
     effective_display: effectiveDisplay,
     routing: routingAndVersions,
     options: optRes.options,
+    targets: effectiveTargets,
     presentation_digest: digest
   };
 }
@@ -353,13 +456,68 @@ export function resolveCardInInbox(inbox, eventKey) {
   return {found: true, item: {...item, ...active}, queue, conflict: null};
 }
 
+export function extractEffectiveTargets(ownerThreadId, effectiveDisplay) {
+  const targets = [];
+  const seenKeys = new Set();
+  const addTarget = (targetKey, threadId, role, extra = {}) => {
+    if (!text(targetKey)) return;
+    const cleanKey = targetKey.trim();
+    const cleanTid = text(threadId) ? threadId.trim() : null;
+    if (seenKeys.has(cleanKey)) return;
+    seenKeys.add(cleanKey);
+    targets.push({target_key: cleanKey, thread_id: cleanTid, role, ...extra});
+  };
+
+  // Maintenance blocked-task bundles are governed strictly by `routing_targets` +
+  // `parseBundleReply` (`guards/blocked-tasks.mjs`) — do NOT inject an extra phantom
+  // `thread:<maint>` target that nothing dispatches to!
+  const rawRt = effectiveDisplay?.routing_targets;
+  const rtList = Array.isArray(rawRt) ? rawRt : (record(rawRt) ? Object.values(rawRt) : []);
+  if (rtList.length > 0) {
+    const maintTid = text(ownerThreadId) ? ownerThreadId.trim() : null;
+    for (let i = 0; i < rtList.length; i++) {
+      const rt = rtList[i];
+      if (typeof rt === 'string' && text(rt)) {
+        addTarget(`member:${i + 1}`, rt.trim(), 'bundled_member', {member_id: String(i + 1), routing_mode: 'blocked_bundle_cli'});
+      } else if (record(rt)) {
+        const mid = text(rt.member_id) ? rt.member_id.trim() : (text(rt.id) ? rt.id.trim() : String(i + 1));
+        const bizTid = text(rt.business_owner_thread_id) ? rt.business_owner_thread_id.trim() : null;
+        const fallbackTid = bizTid ?? (text(rt.owner_thread_id) ? rt.owner_thread_id.trim() : (text(rt.thread_id) ? rt.thread_id.trim() : maintTid));
+        addTarget(`member:${mid}`, fallbackTid, 'bundled_member', {
+          member_id: mid,
+          routing_mode: 'blocked_bundle_cli',
+          business_owner_thread_id: bizTid,
+          maintenance_thread_id: maintTid,
+          ...(Array.isArray(rt.options) ? {options: rt.options} : {}),
+          ...(text(rt.slot) ? {slot: rt.slot.trim()} : {})
+        });
+      }
+    }
+    return targets;
+  }
+
+  if (text(ownerThreadId)) {
+    addTarget(`thread:${ownerThreadId.trim()}`, ownerThreadId.trim(), 'owner');
+  }
+  const impacted = Array.isArray(effectiveDisplay?.impacted_threads) ? effectiveDisplay.impacted_threads : [];
+  for (const v of impacted) {
+    const tid = typeof v === 'string' ? v : (record(v) ? v.thread_id : null);
+    if (text(tid)) addTarget(`thread:${tid.trim()}`, tid.trim(), 'impacted');
+  }
+  return targets;
+}
+
 /**
- * Classifies whether a pending inbox card can be submitted via Command Center V1,
- * enforcing identical fail-closed rules on both Command Center submit and Hub claim.
+ * Classifies whether a pending inbox card can be submitted via Command Center.
+ * All valid card kinds (standard decisions, completions, service-signal-v1,
+ * company_signal, doc_comment_reply, cross-thread impacted_threads,
+ * bundled routing_targets, and workflow-upgrade cards) are actionable directly
+ * in Command Center with full Ed25519 signing and per-target crash-safe claims.
+ * Only structurally invalid, stale, or conflicting cards remain read-only.
  */
 export function classifyWebCard(item, {inbox = null} = {}) {
   if (!record(item) || !text(item.event_key)) {
-    return {read_only: true, read_only_reason: 'invalid_card', presentation_digest: null, effective_display: null, options: []};
+    return {read_only: true, read_only_reason: 'invalid_card', presentation_digest: null, effective_display: null, options: [], targets: []};
   }
 
   let effectiveItem = item;
@@ -367,7 +525,7 @@ export function classifyWebCard(item, {inbox = null} = {}) {
   if (inbox) {
     const resolved = resolveCardInInbox(inbox, item.event_key);
     if (!resolved.found) {
-      return {read_only: true, read_only_reason: 'not_in_open_queues', presentation_digest: null, effective_display: null, options: []};
+      return {read_only: true, read_only_reason: 'not_in_open_queues', presentation_digest: null, effective_display: null, options: [], targets: []};
     }
     if (resolved.conflict) {
       activeConflict = resolved.conflict;
@@ -381,7 +539,11 @@ export function classifyWebCard(item, {inbox = null} = {}) {
   const baseOptions = viewRes.ok ? viewRes.options : [];
   const digest = viewRes.ok ? viewRes.presentation_digest : null;
   const ownerThreadId = text(effectiveItem.owner_thread_id) ? effectiveItem.owner_thread_id.trim() : null;
-  const kind = text(effectiveItem.kind) ? effectiveItem.kind.trim().toLowerCase() : '';
+  // Targets are derived strictly from the digest-bound effective presentation!
+  const targets = viewRes.ok ? viewRes.targets : [];
+  const protocol = isServiceSignalV1(effectiveItem) ? 'service-signal-v1' : null;
+  const isUpgrade = isUpgradeMigrationCard(effectiveItem);
+  const hasBundledRoutingTargets = Array.isArray(baseDisplay?.routing_targets) && baseDisplay.routing_targets.length > 0;
 
   const ro = reason => ({
     read_only: true,
@@ -389,34 +551,20 @@ export function classifyWebCard(item, {inbox = null} = {}) {
     presentation_digest: digest,
     effective_display: baseDisplay,
     options: baseOptions,
+    targets,
+    protocol,
+    is_upgrade: isUpgrade,
+    has_bundled_routing_targets: hasBundledRoutingTargets,
     routing: viewRes.ok ? viewRes.routing : null
   });
 
   if (activeConflict) return ro(activeConflict);
   if (!ownerThreadId) return ro('missing_owner');
-  if (isServiceSignalV1(effectiveItem)) return ro('service_signal_v1_use_hub');
-  if (kind === 'company_signal' || kind === 'doc_comment_reply') return ro('signal_or_cross_thread_use_hub');
-  if (record(effectiveItem.routing_targets) || (Array.isArray(effectiveItem.routing_targets) && effectiveItem.routing_targets.length > 0)) {
-    return ro('bundled_routing_targets_use_hub');
-  }
-  if (isUpgradeMigrationCard(effectiveItem)) return ro('native_upgrade_proof_required');
-
-  // Check impacted_threads across raw item and frozen snapshot/web_card.
-  const impactedCandidates = [
-    ...(Array.isArray(effectiveItem.impacted_threads) ? effectiveItem.impacted_threads : []),
-    ...(Array.isArray(effectiveItem.presented_snapshot?.impacted_threads) ? effectiveItem.presented_snapshot.impacted_threads : []),
-    ...(Array.isArray(effectiveItem.presented_snapshot?.presented_impacted_threads) ? effectiveItem.presented_snapshot.presented_impacted_threads : []),
-    ...(Array.isArray(effectiveItem.web_card?.impacted_threads) ? effectiveItem.web_card.impacted_threads : [])
-  ]
-    .map(v => (typeof v === 'string' ? v.trim() : (record(v) && text(v.thread_id) ? v.thread_id.trim() : '')))
-    .filter(Boolean);
-
-  if (impactedCandidates.some(tid => tid !== ownerThreadId)) {
-    return ro('signal_or_cross_thread_use_hub');
-  }
-
   if (!viewRes.ok) {
     return ro(`invalid_presentation:${viewRes.reason}`);
+  }
+  if (isUpgrade && !normalizeCommitSha(effectiveItem.head_sha ?? effectiveItem.target_commit)) {
+    return ro('upgrade_missing_target_commit');
   }
 
   return {
@@ -425,6 +573,10 @@ export function classifyWebCard(item, {inbox = null} = {}) {
     presentation_digest: digest,
     effective_display: baseDisplay,
     options: baseOptions,
+    targets,
+    protocol,
+    is_upgrade: isUpgrade,
+    has_bundled_routing_targets: hasBundledRoutingTargets,
     routing: viewRes.routing
   };
 }
@@ -664,30 +816,64 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
 
         const liveOwner = classified.routing.owner_thread_id;
         if (item.owner_thread_id && item.owner_thread_id !== liveOwner) return {ok: false, reason: 'owner_thread_id_mismatch'};
-        if (item.expected_head_sha !== undefined && item.expected_head_sha !== null &&
-            (resolved.item.head_sha ?? null) !== item.expected_head_sha) {
+        const liveHeadSha = resolved.item.head_sha ?? resolved.item.target_commit ?? null;
+        if (classified.is_upgrade) {
+          if (!normalizeCommitSha(item.expected_head_sha) || !commitMatches(item.expected_head_sha, liveHeadSha)) {
+            return {ok: false, reason: 'stale_head_sha'};
+          }
+        } else if (item.expected_head_sha !== undefined && item.expected_head_sha !== null &&
+            liveHeadSha !== item.expected_head_sha) {
           return {ok: false, reason: 'stale_head_sha'};
         }
         if (item.expected_revision_ids !== undefined && item.expected_revision_ids !== null &&
             !sameVersion('revision_ids', resolved.item.revision_ids ?? null, item.expected_revision_ids)) {
           return {ok: false, reason: 'stale_revision_ids'};
         }
-        const chosenOpt = classified.options.find(o => o.num === String(item.choice_num).trim());
-        if (!chosenOpt) return {ok: false, reason: `invalid_choice_num:${item.choice_num}`};
-        return {ok: true, queue: resolved.queue, classified, liveOwner, chosenOpt};
+        const rawChoice = String(item.choice_num).trim();
+        let chosenOpt;
+        if (rawChoice === 'custom') {
+          if (!text(item.note)) return {ok: false, reason: 'custom_choice_requires_note'};
+          chosenOpt = {num: 'custom', label: '自定义指令（见备注）', action: 'custom_note'};
+        } else {
+          chosenOpt = classified.options.find(o => o.num === rawChoice);
+          if (!chosenOpt) return {ok: false, reason: `invalid_choice_num:${item.choice_num}`};
+        }
+        let bundleTargets = null;
+        let bundleReply = null;
+        if (classified.has_bundled_routing_targets) {
+          const bRes = resolveBundleChoice(classified.effective_display.routing_targets, rawChoice, item.note, {
+            maintThreadId: liveOwner,
+            hubThreadId: expectedHubThreadId
+          });
+          if (!bRes.ok) return {ok: false, reason: bRes.reason};
+          bundleTargets = bRes.targets;
+          bundleReply = bRes.bundle_reply;
+        }
+        return {ok: true, queue: resolved.queue, classified, liveOwner, liveHeadSha, chosenOpt, bundleTargets, bundleReply};
       };
 
       // Case A: Resuming our own existing claim (crash recovery before/after owner send).
       if (existingClaim && existingClaim.submission_id === payload.submission_id && existingClaim.item_id === item.item_id) {
-        if (existingClaim.status === 'sending') {
+        const targetEntries = record(existingClaim.targets) ? Object.values(existingClaim.targets) : [];
+        const sendingTargets = targetEntries.filter(t => t.status === 'sending');
+        const forwardedTargets = targetEntries.filter(t => t.status === 'forwarded');
+        const pendingTargets = targetEntries.filter(t => t.status === 'pending');
+
+        if (existingClaim.status === 'sending' || sendingTargets.length > 0 || (v.expired && forwardedTargets.length > 0)) {
           reconcile_sending.push({
             submission_id: payload.submission_id,
             item_id: item.item_id,
             event_key: item.event_key,
             owner_thread_id: existingClaim.owner_thread_id,
             client_request_id: existingClaim.client_request_id,
+            protocol: existingClaim.protocol ?? null,
+            is_upgrade: Boolean(existingClaim.is_upgrade),
+            sending_targets: sendingTargets,
+            forwarded_targets: forwardedTargets,
+            pending_targets: pendingTargets,
             expired: v.expired,
             choice_num: item.choice_num,
+            choice_action: existingClaim.choice_action ?? null,
             note: item.note ?? null,
             edited_draft: item.edited_draft ?? null
           });
@@ -696,7 +882,11 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
         if (existingClaim.status === 'claimed') {
           if (v.expired) {
             delete state.claims[item.event_key];
-            const rec = recordReceipt(item, 'conflict', 'claim_expired_before_forward');
+            const rec = recordReceipt(item, 'conflict', 'claim_expired_before_forward', {
+              ...(record(existingClaim.targets) && Object.keys(existingClaim.targets).length > 0 ? {targets: existingClaim.targets} : {}),
+              expected_head_sha: existingClaim.expected_head_sha ?? null,
+              presentation_digest: existingClaim.presentation_digest ?? null
+            });
             rejected.push(rec);
             continue;
           }
@@ -704,7 +894,11 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
           const liveCheck = validateLiveItem();
           if (!liveCheck.ok) {
             delete state.claims[item.event_key];
-            const rec = recordReceipt(item, 'conflict', liveCheck.reason);
+            const rec = recordReceipt(item, 'conflict', liveCheck.reason, {
+              ...(record(existingClaim.targets) && Object.keys(existingClaim.targets).length > 0 ? {targets: existingClaim.targets} : {}),
+              expected_head_sha: existingClaim.expected_head_sha ?? null,
+              presentation_digest: existingClaim.presentation_digest ?? null
+            });
             rejected.push(rec);
             continue;
           }
@@ -735,13 +929,51 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
         continue;
       }
 
+      const targetsMap = {};
+      if (liveCheck.bundleTargets) {
+        for (const t of liveCheck.bundleTargets) {
+          targetsMap[t.target_key] = {
+            target_key: t.target_key,
+            thread_id: t.thread_id,
+            role: t.role,
+            routing_mode: t.routing_mode,
+            member_id: t.member_id,
+            ...(t.slot ? {slot: t.slot} : {}),
+            choice: t.choice,
+            action: t.action,
+            target_role: t.target_role,
+            business_owner_thread_id: t.business_owner_thread_id,
+            maintenance_thread_id: t.maintenance_thread_id,
+            options: t.options,
+            client_request_id: `blocked-bundle:${item.event_key}:${t.member_id}:${t.choice}`,
+            status: t.thread_id === null ? 'skipped' : 'pending',
+            ...(t.thread_id === null ? {reason: 'defer_no_dispatch', recorded_at: nowIso} : {})
+          };
+        }
+      } else {
+        for (const t of liveCheck.classified.targets ?? []) {
+          targetsMap[t.target_key] = {
+            target_key: t.target_key,
+            thread_id: t.thread_id,
+            role: t.role,
+            client_request_id: `web-forward:${item.item_id}:${sha256Hex(t.target_key).slice(0, 12)}`,
+            status: 'pending'
+          };
+        }
+      }
+
       const claimObj = {
         submission_id: payload.submission_id,
         item_id: item.item_id,
         event_key: item.event_key,
         queue: liveCheck.queue,
         kind: liveCheck.classified.routing.kind,
+        protocol: liveCheck.classified.protocol ?? null,
+        is_upgrade: Boolean(liveCheck.classified.is_upgrade),
         owner_thread_id: liveCheck.liveOwner,
+        expected_head_sha: liveCheck.liveHeadSha ?? item.expected_head_sha ?? null,
+        ...(liveCheck.bundleReply ? {bundle_reply: liveCheck.bundleReply} : {}),
+        targets: targetsMap,
         presentation_digest: liveCheck.classified.presentation_digest,
         choice_num: liveCheck.chosenOpt.num,
         choice_label: liveCheck.chosenOpt.label,
@@ -777,15 +1009,19 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
 }
 
 /**
- * Hub-side Phase 2: Transitions a claimed item `claimed -> sending` before
- * calling `t3_thread_send(mode: "queue", clientRequestId: "web-forward:<item_id>")`,
- * or settles it to terminal `forwarded | settled | conflict` with an unbounded
- * durable receipt. Passing `--state inconclusive` keeps `sending` locked.
+ * Hub-side Phase 2: Transitions a claimed item (or a specific per-target recipient
+ * via `targetKey` or unambiguous `targetThread`) through
+ * `sending -> forwarded | settled | nonterminal | skipped | conflict`.
+ * Passing `--state inconclusive` keeps `sending` locked.
  */
-export function recordWebForward(instanceRoot, {submissionId, itemId, state: nextState, ownerMessageId = null, reason = null, nowMs = Date.now()}) {
+export function recordWebForward(instanceRoot, {submissionId, itemId, state: nextState, targetKey = null, targetThread = null, ownerMessageId = null, reason = null, nowMs = Date.now()}) {
   if (!text(submissionId) || !text(itemId)) throw Error('submissionId and itemId are required');
-  if (!['sending', 'forwarded', 'settled', 'conflict', 'inconclusive'].includes(nextState)) {
-    throw Error(`Invalid state "${nextState}"; expected sending|forwarded|settled|conflict|inconclusive`);
+  const hasTargetSelector = text(targetKey) || text(targetThread);
+  const validStates = hasTargetSelector
+    ? ['sending', 'forwarded', 'skipped', 'conflict', 'inconclusive']
+    : ['sending', 'forwarded', 'settled', 'nonterminal', 'conflict', 'inconclusive'];
+  if (!validStates.includes(nextState)) {
+    throw Error(`Invalid state "${nextState}"; expected ${validStates.join('|')}`);
   }
   const statePath = join(instanceRoot, 'web-submission-state.json');
   const nowIso = new Date(nowMs).toISOString();
@@ -795,7 +1031,7 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
     const rk = receiptKey(submissionId, itemId);
     const existingTerminal = st.receipts[rk] ?? st.acked_items[rk] ?? null;
     if (existingTerminal) {
-      if (nextState === 'sending' || nextState === 'inconclusive' || existingTerminal.outcome !== nextState) {
+      if (hasTargetSelector || nextState === 'sending' || nextState === 'inconclusive' || existingTerminal.outcome !== nextState) {
         return {ok: false, already_terminal: true, receipt: existingTerminal};
       }
       return {ok: true, unchanged: true, receipt: existingTerminal};
@@ -806,9 +1042,86 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
     }
     const [eventKey, claim] = entry;
 
+    // Per-target state machine for multi-recipient / impacted_threads / bundled routing_targets.
+    if (hasTargetSelector) {
+      const targets = record(claim.targets) ? claim.targets : {};
+      let tgt = null;
+      if (text(targetKey)) {
+        tgt = targets[targetKey.trim()] ?? null;
+      } else {
+        const cleanTid = targetThread.trim();
+        const matches = Object.values(targets).filter(t => t.thread_id === cleanTid);
+        if (matches.length > 1) {
+          return {ok: false, reason: `ambiguous_target_thread:${cleanTid}`, matching_target_keys: matches.map(m => m.target_key)};
+        }
+        tgt = matches[0] ?? targets[`thread:${cleanTid}`] ?? null;
+      }
+      if (!tgt) {
+        return {ok: false, reason: `unknown_target:${targetKey ?? targetThread}`};
+      }
+      // Never allow an already-terminal target to re-enter sending or change terminal outcome!
+      if (['forwarded', 'skipped', 'conflict'].includes(tgt.status)) {
+        if (nextState === tgt.status) {
+          return {ok: true, unchanged: true, target: tgt, claim};
+        }
+        return {ok: false, target_already_terminal: true, target: tgt};
+      }
+      if (nextState === 'inconclusive') {
+        // Require a prior active `sending` transition; never allow `pending -> inconclusive -> sending`!
+        if (tgt.status !== 'sending') {
+          return {ok: false, reason: 'inconclusive_requires_prior_sending', target: tgt};
+        }
+        tgt.last_reconcile_inconclusive_at = nowIso;
+        if (reason) tgt.last_inconclusive_reason = reason;
+        st.updated_at = nowIso;
+        atomicWriteJson(statePath, st);
+        return {ok: true, locked_in_sending: true, target: tgt, claim};
+      }
+      if (nextState === 'sending') {
+        const expiresMs = Date.parse(claim.expires_at ?? '');
+        if (tgt.status !== 'sending' && (!Number.isFinite(expiresMs) || nowMs > expiresMs)) {
+          tgt.status = 'conflict';
+          tgt.reason = 'claim_expired_before_target_forward';
+          tgt.recorded_at = nowIso;
+          st.updated_at = nowIso;
+          atomicWriteJson(statePath, st);
+          return {ok: false, expired: true, reason: 'claim_expired_before_target_forward', target: tgt};
+        }
+        tgt.status = 'sending';
+        tgt.sending_started_at = tgt.sending_started_at ?? nowIso;
+        st.updated_at = nowIso;
+        atomicWriteJson(statePath, st);
+        return {ok: true, target: tgt, claim};
+      }
+      if (nextState === 'forwarded' && tgt.status !== 'sending') {
+        const expiresMs = Date.parse(claim.expires_at ?? '');
+        if (!Number.isFinite(expiresMs) || nowMs > expiresMs) {
+          tgt.status = 'conflict';
+          tgt.reason = 'claim_expired_before_target_forward';
+          tgt.recorded_at = nowIso;
+          st.updated_at = nowIso;
+          atomicWriteJson(statePath, st);
+          return {ok: false, expired: true, reason: 'claim_expired_before_target_forward', target: tgt};
+        }
+      }
+      tgt.status = nextState;
+      tgt.owner_message_id = ownerMessageId ?? tgt.owner_message_id ?? null;
+      if (reason) tgt.reason = reason;
+      tgt.recorded_at = nowIso;
+      st.updated_at = nowIso;
+      atomicWriteJson(statePath, st);
+      return {ok: true, target: tgt, claim};
+    }
+
+    const targetList = record(claim.targets) ? Object.values(claim.targets) : [];
+    const unresolvedSending = targetList.filter(t => t.status === 'sending');
+
     if (nextState === 'inconclusive') {
-      // Explicitly retain the `sending` lock when delivery evidence is inconclusive.
-      claim.status = 'sending';
+      // Require an existing prior `sending` transition; NEVER let an expired `claimed` item
+      // synthesize a `sending` lock via `inconclusive`!
+      if (claim.status !== 'sending') {
+        return {ok: false, reason: 'inconclusive_requires_prior_sending', claim};
+      }
       claim.last_reconcile_inconclusive_at = nowIso;
       if (reason) claim.last_inconclusive_reason = reason;
       st.updated_at = nowIso;
@@ -819,6 +1132,10 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
     if (nextState === 'sending') {
       const expiresMs = Date.parse(claim.expires_at ?? '');
       if (claim.status !== 'sending' && (!Number.isFinite(expiresMs) || nowMs > expiresMs)) {
+        // Never drop a claim while any per-target recipient is still locked in `sending`!
+        if (unresolvedSending.length > 0) {
+          return {ok: false, reason: 'unresolved_sending_targets', sending_targets: unresolvedSending};
+        }
         delete st.claims[eventKey];
         const rec = {
           submission_id: submissionId,
@@ -826,8 +1143,11 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
           event_key: eventKey,
           outcome: 'conflict',
           owner_thread_id: claim.owner_thread_id,
+          expected_head_sha: claim.expected_head_sha ?? null,
+          presentation_digest: claim.presentation_digest ?? null,
           client_request_id: claim.client_request_id,
           owner_message_id: null,
+          ...(targetList.length > 0 ? {targets: claim.targets} : {}),
           reason: 'claim_expired_before_forward',
           recorded_at: nowIso
         };
@@ -843,7 +1163,50 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
       return {ok: true, claim};
     }
 
-    // Terminal outcome: write unbounded receipt and release active claim lock.
+    // NEVER allow ANY item-level finalize (including `conflict`!) while any target is still locked in `sending`!
+    if (unresolvedSending.length > 0) {
+      return {ok: false, reason: 'unresolved_sending_targets', sending_targets: unresolvedSending};
+    }
+
+    // NEVER allow an expired `claimed` item with NO prior pre-expiry send to produce an accepted
+    // (`forwarded`/`settled`/`nonterminal`) receipt!
+    if (['forwarded', 'settled', 'nonterminal'].includes(nextState)) {
+      const expiresMs = Date.parse(claim.expires_at ?? '');
+      const isExpired = !Number.isFinite(expiresMs) || nowMs > expiresMs;
+      const hadPriorSend = claim.status === 'sending' || (targetList.length > 0 && targetList.some(t => t.status === 'forwarded'));
+      if (isExpired && !hadPriorSend) {
+        delete st.claims[eventKey];
+        const rec = {
+          submission_id: submissionId,
+          item_id: itemId,
+          event_key: eventKey,
+          outcome: 'conflict',
+          owner_thread_id: claim.owner_thread_id,
+          expected_head_sha: claim.expected_head_sha ?? null,
+          presentation_digest: claim.presentation_digest ?? null,
+          client_request_id: claim.client_request_id,
+          owner_message_id: null,
+          ...(targetList.length > 0 ? {targets: claim.targets} : {}),
+          reason: 'claim_expired_before_forward',
+          recorded_at: nowIso
+        };
+        st.receipts[rk] = rec;
+        st.updated_at = nowIso;
+        atomicWriteJson(statePath, st);
+        return {ok: false, expired: true, terminal: true, receipt: rec};
+      }
+    }
+
+    // For multi-target claims, `forwarded`/`settled` requires EVERY target to be explicitly
+    // finalized as `forwarded` or `skipped` (no leftover `pending` or failed `conflict` targets!).
+    if (targetList.length > 1 && (nextState === 'forwarded' || nextState === 'settled')) {
+      const incomplete = targetList.filter(t => t.status !== 'forwarded' && t.status !== 'skipped');
+      if (incomplete.length > 0) {
+        return {ok: false, reason: 'incomplete_targets', incomplete_targets: incomplete};
+      }
+    }
+
+    // Terminal outcome: write unbounded receipt (including per-target receipts) and release active claim lock.
     delete st.claims[eventKey];
     const rec = {
       submission_id: submissionId,
@@ -851,8 +1214,11 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
       event_key: eventKey,
       outcome: nextState,
       owner_thread_id: claim.owner_thread_id,
+      expected_head_sha: claim.expected_head_sha ?? null,
+      presentation_digest: claim.presentation_digest ?? null,
       client_request_id: claim.client_request_id,
       owner_message_id: ownerMessageId ?? null,
+      ...(targetList.length > 0 ? {targets: claim.targets} : {}),
       reason: reason ?? null,
       recorded_at: nowIso
     };
@@ -880,6 +1246,8 @@ export function ackWebReceipts(instanceRoot, submissionIds, {nowMs = Date.now()}
           submission_id: rec.submission_id,
           item_id: rec.item_id,
           event_key: rec.event_key,
+          expected_head_sha: rec.expected_head_sha ?? null,
+          presentation_digest: rec.presentation_digest ?? null,
           outcome: rec.outcome,
           reason: rec.reason ?? null,
           expires_at: expiresAt,

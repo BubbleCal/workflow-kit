@@ -1442,7 +1442,7 @@ export function evaluateBlockedCandidates(
   };
 }
 
-function parseBundleReply(replyText, routingTargets) {
+export function parseBundleReply(replyText, routingTargets) {
   const trimmed = String(replyText ?? '').trim();
   if (!trimmed) throw new Error('Reply text must be non-empty');
   const bySlot = new Map(routingTargets.map(t => [String(t.slot).toUpperCase(), t]));

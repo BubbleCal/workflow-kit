@@ -12,8 +12,10 @@ const state = {
   kanbanFilters: {},
   // Map of `${project_id}::${event_key}` -> { project_id, event_key, presentation_digest, choice_num, note, edited_draft }
   selections: new Map(),
-  // Preserves user draft edits made before clicking an option pill.
+  // Preserves user draft edits and note edits made before clicking an option pill.
   draftEdits: new Map(),
+  noteEdits: new Map(),
+  pendingRenderMain: false,
   expandedCards: new Set(),
   oauthConfigured: false,
   serverTime: null
@@ -84,8 +86,17 @@ function readOnlyLabel(reason) {
     signal_or_cross_thread_use_hub: '跨线程/公司信号卡 · 请前往 Hub 处理',
     bundled_routing_targets_use_hub: '维护聚合卡 · 请前往 Hub 处理',
     native_upgrade_proof_required: '工作流升级卡 · 需在 T3 原生回复授权',
-    missing_owner: '缺少规范 owner · 仅预览'
+    upgrade_missing_target_commit: '升级卡缺少目标版本 commit · 仅预览',
+    missing_owner: '缺少规范 owner · 仅预览',
+    invalid_card: '卡片格式不完整 · 仅预览',
+    not_in_open_queues: '卡片已不在待决队列 · 仅预览'
   };
+  if (typeof reason === 'string' && reason.startsWith('conflicting_active_presentation:')) {
+    return '卡片与 Hub 当前展示版本冲突 · 请刷新核对';
+  }
+  if (typeof reason === 'string' && reason.startsWith('invalid_presentation:')) {
+    return '卡片展示结构不完整 · 仅预览';
+  }
   return map[reason] || `仅预览 (${reason || 'read_only'})`;
 }
 
@@ -127,8 +138,24 @@ async function loadOverview() {
       state.draftEdits.delete(k);
     }
   }
+  for (const [k, noteEntry] of [...state.noteEdits.entries()]) {
+    const live = liveByKey.get(k);
+    if (!live || live.read_only || live.presentation_digest !== noteEntry.digest ||
+        (live.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(live.submission.status))) {
+      state.noteEdits.delete(k);
+    }
+  }
   renderNav();
-  renderMain();
+  // Never destroy DOM / steal keyboard focus while user is actively typing a note or editing a draft!
+  const activeEl = document.activeElement;
+  const isTypingInContent = activeEl && $('content')?.contains(activeEl) &&
+    (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+  if (isTypingInContent) {
+    state.pendingRenderMain = true;
+  } else {
+    state.pendingRenderMain = false;
+    renderMain();
+  }
   renderSubmitBar();
   $('sync-status').textContent = `最近同步 ${fmtTime(Date.now())}`;
   // Warm all project dashboards quietly in the background so switching to「项目看板」is instant!
@@ -299,7 +326,8 @@ function renderTable(tbl) {
 
 function renderDecisionCard(card) {
   const key = cardKey(card);
-  const sel = state.selections.get(key) ?? null;
+  const rawSel = state.selections.get(key) ?? null;
+  const sel = (rawSel && rawSel.presentation_digest === card.presentation_digest) ? rawSel : null;
   const sub = card.submission;
   const isLocked = sub && ['reserved', 'sending', 'dispatched', 'unknown'].includes(sub.status);
   const isConflict = sub && sub.status === 'conflict';
@@ -325,9 +353,12 @@ function renderDecisionCard(card) {
   let submittedBanner = null;
   if (isLocked) {
     const isUnknown = sub.status === 'unknown';
+    const choiceDesc = String(sub.choice_num) === 'custom'
+      ? '自定义备注指令'
+      : `选项 ${sub.choice_num}（${sub.choice_label}）`;
     const bannerText = isUnknown
-      ? `状态未知：曾提交选项 ${sub.choice_num}（${sub.choice_label}），请核对 Hub 是否已收到 (${sub.outcome_reason || 'timeout'})`
-      : `已提交选项 ${sub.choice_num}（${sub.choice_label}）· 正在等待 Hub 回执确认，确认后自动消失`;
+      ? `状态未知：曾提交${choiceDesc}，请核对 Hub 是否已收到 (${sub.outcome_reason || 'timeout'})`
+      : `已提交${choiceDesc} · 正在等待 Hub 回执确认，确认后自动消失`;
     submittedBanner = el('div', {class: `submitted-banner ${isUnknown ? 'tone-warning' : ''}`}, [
       el('div', {class: 'submitted-banner-main'}, [
         el('span', {class: 'pulse-dot'}),
@@ -355,20 +386,53 @@ function renderDecisionCard(card) {
       disabled: !canPick,
       onclick: () => {
         if (!canPick) return;
-        if (picked) {
+        const liveCard = state.allDecisions.find(c => cardKey(c) === key);
+        if (!liveCard || liveCard.read_only || liveCard.presentation_digest !== card.presentation_digest) {
           state.selections.delete(key);
+          state.noteEdits.delete(key);
+          state.draftEdits.delete(key);
+          state.pendingRenderMain = false;
+          showToast('该卡片内容已更新，已刷新请重新核对', 4000);
+          renderMain();
+          renderSubmitBar();
+          return;
+        }
+        const curSel = state.selections.get(key);
+        const validSel = (curSel && curSel.presentation_digest === card.presentation_digest) ? curSel : null;
+        if (picked) {
+          const savedNote = state.noteEdits.get(key);
+          const matchingNote = (savedNote && savedNote.digest === card.presentation_digest && savedNote.text.trim())
+            ? savedNote.text
+            : '';
+          if (matchingNote) {
+            // Keep custom note-only selection if user already typed a note.
+            state.selections.set(key, {
+              project_id: card.project_id,
+              event_key: card.event_key,
+              presentation_digest: card.presentation_digest,
+              choice_num: 'custom',
+              note: matchingNote,
+              edited_draft: validSel?.edited_draft ?? null
+            });
+          } else {
+            state.selections.delete(key);
+          }
         } else {
           const savedDraft = state.draftEdits.get(key);
           const matchingDraft = (card.draft && savedDraft && savedDraft.digest === card.presentation_digest)
             ? savedDraft.text
             : null;
+          const savedNote = state.noteEdits.get(key);
+          const matchingNote = (savedNote && savedNote.digest === card.presentation_digest)
+            ? savedNote.text
+            : '';
           state.selections.set(key, {
             project_id: card.project_id,
             event_key: card.event_key,
             presentation_digest: card.presentation_digest,
             choice_num: opt.num,
-            note: sel?.note ?? '',
-            edited_draft: sel?.edited_draft ?? matchingDraft
+            note: validSel?.note ?? matchingNote,
+            edited_draft: validSel?.edited_draft ?? matchingDraft
           });
         }
         renderMain();
@@ -429,15 +493,68 @@ function renderDecisionCard(card) {
     ]),
     card.tldr ? el('p', {class: 'card-tldr', text: card.tldr}) : null,
     el('div', {class: 'card-options'}, optNodes),
-    sel ? el('div', {class: 'card-note-row'}, [
-      el('input', {
+    canPick ? (() => {
+      const savedNote = state.noteEdits.get(key);
+      const currentNote = sel?.note ?? (savedNote && savedNote.digest === card.presentation_digest ? savedNote.text : '');
+      const noteInput = el('input', {
         class: 'card-note-input',
         type: 'text',
-        value: sel.note || '',
-        placeholder: '可选：补充一句备注或限制条件（随所选选项一起发给 Hub）',
-        oninput: e => { sel.note = e.target.value; }
-      })
-    ]) : null,
+        placeholder: sel && sel.choice_num !== 'custom'
+          ? '可选：补充一句备注或限制条件（随所选选项一起发给 Hub）'
+          : '可选：补充备注；或直接在此输入自定义指令（不点选项也可提交）',
+        oninput: e => {
+          const liveCard = state.allDecisions.find(c => cardKey(c) === key);
+          if (!liveCard || liveCard.read_only || liveCard.presentation_digest !== card.presentation_digest) {
+            state.selections.delete(key);
+            state.noteEdits.delete(key);
+            state.draftEdits.delete(key);
+            state.pendingRenderMain = false;
+            showToast('该卡片内容已更新，已刷新请重新输入备注', 4000);
+            renderMain();
+            renderSubmitBar();
+            return;
+          }
+          const val = e.target.value;
+          if (val.trim()) {
+            state.noteEdits.set(key, {digest: card.presentation_digest, text: val});
+          } else {
+            state.noteEdits.delete(key);
+          }
+          const rawCur = state.selections.get(key);
+          const cur = (rawCur && rawCur.presentation_digest === card.presentation_digest) ? rawCur : null;
+          if (cur) {
+            cur.note = val;
+            if (cur.choice_num === 'custom' && !val.trim()) {
+              state.selections.delete(key);
+              cardNode.classList.remove('selected');
+            }
+          } else if (val.trim()) {
+            const savedDraft = state.draftEdits.get(key);
+            const matchingDraft = (card.draft && savedDraft && savedDraft.digest === card.presentation_digest)
+              ? savedDraft.text
+              : null;
+            state.selections.set(key, {
+              project_id: card.project_id,
+              event_key: card.event_key,
+              presentation_digest: card.presentation_digest,
+              choice_num: 'custom',
+              note: val,
+              edited_draft: matchingDraft
+            });
+            cardNode.classList.add('selected');
+          }
+          renderSubmitBar();
+        },
+        onblur: () => {
+          if (state.pendingRenderMain) {
+            state.pendingRenderMain = false;
+            renderMain();
+          }
+        }
+      });
+      noteInput.value = currentNote;
+      return el('div', {class: 'card-note-row'}, [noteInput]);
+    })() : null,
     el('div', {class: 'card-controls', style: 'margin-top:10px'}, [
       el('div', {class: 'card-links'}, links),
       el('div', {style: 'display:flex;gap:8px'}, controlsRight)
@@ -466,9 +583,25 @@ function renderDecisionCard(card) {
         class: 'draft-box',
         disabled: !canPick,
         oninput: e => {
+          const liveCard = state.allDecisions.find(c => cardKey(c) === key);
+          if (!liveCard || liveCard.read_only || !liveCard.draft || liveCard.presentation_digest !== card.presentation_digest) {
+            state.selections.delete(key);
+            state.draftEdits.delete(key);
+            state.pendingRenderMain = false;
+            showToast('该卡片草稿已更新，已刷新请重新核对', 4000);
+            renderMain();
+            renderSubmitBar();
+            return;
+          }
           state.draftEdits.set(key, {digest: card.presentation_digest, text: e.target.value});
           const cur = state.selections.get(key);
-          if (cur) cur.edited_draft = e.target.value;
+          if (cur && cur.presentation_digest === card.presentation_digest) cur.edited_draft = e.target.value;
+        },
+        onblur: () => {
+          if (state.pendingRenderMain) {
+            state.pendingRenderMain = false;
+            renderMain();
+          }
         }
       });
       const savedDraft = state.draftEdits.get(key);
@@ -724,14 +857,23 @@ function humanizeSubmitError(err) {
     if (reasons.every(r => r === 'transport_not_configured')) {
       return '尚未完成 T3 OAuth 授权，请点击左下角「连接 T3（开启一键提交）」批准一次即可';
     }
-    const labels = reasons.map(r => {
-      if (r === 'transport_not_configured') return '尚未连接 T3 OAuth 授权';
-      if (r === 'presentation_digest_mismatch') return '卡片内容已更新，请刷新核对后再提交';
-      if (r === 'card_not_in_open_queues') return '卡片已不在待决队列中';
-      if (r === 'note_too_long') return '备注超出 4000 字上限';
-      if (r === 'edited_draft_too_long') return '草稿超出 20000 字上限';
-      if (r.startsWith('read_only_card:')) return readOnlyLabel(r.slice('read_only_card:'.length));
-      return r;
+    const labels = details.map(d => {
+      const r = d?.reason;
+      const card = state.allDecisions.find(c => c.project_id === d?.project_id && c.event_key === d?.event_key);
+      const tag = card?.title ? `「${card.title.slice(0, 28)}」` : (d?.event_key ? `「${String(d.event_key).slice(0, 24)}」` : '');
+      let text = r || 'validation_failed';
+      if (r === 'transport_not_configured') text = '尚未连接 T3 OAuth 授权';
+      else if (r === 'presentation_digest_mismatch') text = '卡片内容已更新，已自动刷新请核对后再提交';
+      else if (r === 'card_not_in_open_queues') text = '卡片已不在待决队列中（可能已在 Hub 处理）';
+      else if (r === 'note_too_long') text = '备注超出 4000 字上限';
+      else if (r === 'edited_draft_too_long') text = '草稿超出 20000 字上限';
+      else if (r === 'custom_choice_requires_note') text = '自定义指令必须填写备注';
+      else if (r === 'choice_out_of_range' || r === 'invalid_choice_num') text = '所选选项已失效，请刷新重选';
+      else if (r === 'duplicate_selection') text = '存在重复勾选';
+      else if (r === 'unknown_project') text = '项目配置已变更，请刷新页面';
+      else if (typeof r === 'string' && r.startsWith('invalid_bundle_reply:')) text = `维护聚合卡指令格式有误（如 A2+B1）：${r.slice('invalid_bundle_reply:'.length)}`;
+      else if (typeof r === 'string' && r.startsWith('read_only_card:')) text = readOnlyLabel(r.slice('read_only_card:'.length));
+      return tag ? `${tag}${text}` : text;
     });
     return [...new Set(labels)].join('；');
   }
@@ -803,6 +945,7 @@ async function submitSelections() {
       if (dispatchedPids.has(s.project_id)) {
         state.selections.delete(k);
         state.draftEdits.delete(k);
+        state.noteEdits.delete(k);
       }
     }
     const dispatched = results.filter(r => r.status === 'dispatched').length;
@@ -827,8 +970,8 @@ async function submitSelections() {
   } catch (err) {
     const msg = humanizeSubmitError(err);
     showToast(`提交失败：${msg}`, 6000);
-    const reasons = (err?.data?.details || []).map(d => d?.reason);
-    if (reasons.includes('presentation_digest_mismatch') || reasons.includes('card_not_in_open_queues')) {
+    const reasons = (err?.data?.details || []).map(d => String(d?.reason || ''));
+    if (reasons.some(r => r === 'presentation_digest_mismatch' || r === 'card_not_in_open_queues' || r === 'choice_out_of_range' || r.startsWith('read_only_card:'))) {
       await loadOverview().catch(() => {});
     }
   } finally {
@@ -895,6 +1038,7 @@ $('btn-logout').addEventListener('click', async () => {
 
 $('btn-clear-sel').addEventListener('click', () => {
   state.selections.clear();
+  state.noteEdits.clear();
   renderMain();
   renderSubmitBar();
 });

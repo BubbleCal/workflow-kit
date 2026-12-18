@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {recordUpgrade} from '../t3/upgrade.mjs';
 import {
   ackWebReceipts,
   buildEffectiveCardView,
@@ -18,7 +19,7 @@ import {generateLanceDbDashboard, generateOssDashboard} from '../command-center/
 import {CommandCenterStore} from '../command-center/store.mjs';
 import {syncSshHostProjects} from '../command-center/sync.mjs';
 import {T3OAuthManager} from '../command-center/t3-oauth.mjs';
-import {CommandCenterTransport} from '../command-center/transport.mjs';
+import {CommandCenterTransport, formatWebDecisionBatchMessage} from '../command-center/transport.mjs';
 import {comparePendingCards, createCommandCenterServer, isAllowedClientIp, resolvePriorityTier} from '../command-center/server.mjs';
 import {execFileSync} from 'node:child_process';
 
@@ -110,8 +111,8 @@ test('presentation digest catches summary drift, option action drift, draft alia
   assert.equal(whitespaceTitle.effective_display.title, 'TASK-100');
 });
 
-test('fail-closed read_only classification blocks single-impacted and multi-recipient company_signal, service-signal-v1, routing_targets, upgrade, and cross-thread decisions', t => {
-  // Single-impacted-thread company_signal where impacted_threads[0] !== owner_thread_id!
+test('V2 full-coverage classification enables service-signal-v1, company_signal, multi-target impacted_threads, bundled routing_targets, upgrade cards & custom note-only choices with per-target crash-safe claims', t => {
+  // Single-impacted-thread company_signal where impacted_threads[0] !== owner_thread_id
   const ltsCard = {
     event_key: 'slack:C000TEST:lts-policy',
     kind: 'company_signal',
@@ -141,56 +142,532 @@ test('fail-closed read_only classification blocks single-impacted and multi-reci
     event_key: 'maint:blocked:20261218',
     kind: 'decision',
     owner_thread_id: 'maint-1',
-    routing_targets: [{member_id: 'A', business_owner_thread_id: 'owner-a'}],
+    routing_targets: [
+      {
+        member_id: 'A',
+        slot: 'A',
+        business_owner_thread_id: 'owner-shared',
+        options: [{id: '1', action: 'resume', target: 'business_owner'}, {id: '2', action: 'mark_hold', target: 'maintenance'}]
+      },
+      {
+        member_id: 'B',
+        slot: 'B',
+        business_owner_thread_id: 'owner-shared',
+        options: [{id: '1', action: 'resume', target: 'business_owner'}, {id: '2', action: 'mark_hold', target: 'maintenance'}]
+      }
+    ],
     title: 'Blocked tasks',
-    options: ['1 Resume', '2 Hold']
+    options: ['1 Resume all', '2 Defer all']
   };
   const upgradeCard = {
-    event_key: 'workflow-upgrade:20261218',
+    event_key: 'workflow-upgrade:migrations:2271dc59a0',
     kind: 'decision',
     owner_thread_id: 'maint-1',
+    head_sha: '7fced1087b1a',
     title: 'Upgrade workflow-kit',
     options: ['1 Update all', '2 Skip']
   };
-  const crossThreadDecision = {
-    event_key: 'ent-999:decision:cross-thread',
+  const upgradeMissingCommit = {
+    event_key: 'workflow-upgrade:migrations:no-sha',
     kind: 'decision',
-    owner_thread_id: 'owner-1',
-    impacted_threads: ['owner-2'],
-    title: 'Cross-thread decision',
-    options: ['1 Apply', '2 Hold']
+    owner_thread_id: 'maint-1',
+    title: 'Upgrade missing commit SHA',
+    options: ['1 Update all', '2 Skip']
+  };
+  const brokenOwnerless = {
+    event_key: 'broken:no-owner',
+    kind: 'decision',
+    title: 'Corrupted card without owner',
+    options: ['1 Go']
   };
 
-  for (const [card, expectedReason] of [
-    [ltsCard, 'signal_or_cross_thread_use_hub'],
-    [multiCard, 'signal_or_cross_thread_use_hub'],
-    [serviceV1Card, 'service_signal_v1_use_hub'],
-    [bundledMaint, 'bundled_routing_targets_use_hub'],
-    [upgradeCard, 'native_upgrade_proof_required'],
-    [crossThreadDecision, 'signal_or_cross_thread_use_hub']
-  ]) {
+  for (const card of [ltsCard, multiCard, serviceV1Card, bundledMaint, upgradeCard]) {
     const c = classifyWebCard(card);
-    assert.equal(c.read_only, true, `expected read_only for ${card.event_key}`);
-    assert.equal(c.read_only_reason, expectedReason);
+    assert.equal(c.read_only, false, `expected actionable for ${card.event_key}`);
+    assert.equal(c.read_only_reason, null);
   }
+  assert.equal(classifyWebCard(upgradeMissingCommit).read_only, true);
+  assert.equal(classifyWebCard(upgradeMissingCommit).read_only_reason, 'upgrade_missing_target_commit');
+  // Two bundled members sharing one owner thread MUST remain distinct per-member targets with NO phantom thread:maint!
+  const bundledClass = classifyWebCard(bundledMaint);
+  assert.equal(bundledClass.targets.length, 2);
+  assert.ok(bundledClass.targets.some(x => x.target_key === 'member:A' && x.thread_id === 'owner-shared'));
+  assert.ok(bundledClass.targets.some(x => x.target_key === 'member:B' && x.thread_id === 'owner-shared'));
+  assert.ok(!bundledClass.targets.some(x => x.target_key === 'thread:maint-1'));
+  // Mutating routing_targets owner MUST change presentation_digest!
+  const bundledMut = {
+    ...bundledMaint,
+    routing_targets: [
+      {member_id: 'A', business_owner_thread_id: 'owner-EVIL'},
+      {member_id: 'B', business_owner_thread_id: 'owner-shared'}
+    ]
+  };
+  assert.notEqual(bundledClass.presentation_digest, classifyWebCard(bundledMut).presentation_digest);
 
-  // Also verify Hub claim rejects LTS card identically!
-  const {instanceRoot, kp} = makeTempInstance(t, {open_decisions: [ltsCard]});
+  // Targets MUST be derived strictly from frozen presentation (never sneaking in live-only impacted_threads)!
+  const frozenLts = {
+    ...ltsCard,
+    impacted_threads: ['sneaky-live-thread'],
+    presented_snapshot: {
+      presented_options: ltsCard.options,
+      presented_impacted_threads: ['enterprise-lts-owner-thread']
+    }
+  };
+  const frozenClass = classifyWebCard(frozenLts);
+  assert.ok(frozenClass.targets.some(x => x.thread_id === 'enterprise-lts-owner-thread'));
+  assert.ok(!frozenClass.targets.some(x => x.thread_id === 'sneaky-live-thread'));
+
+  assert.equal(classifyWebCard(serviceV1Card).protocol, 'service-signal-v1');
+  assert.equal(classifyWebCard(upgradeCard).is_upgrade, true);
+  assert.equal(classifyWebCard(brokenOwnerless).read_only, true);
+  assert.equal(classifyWebCard(brokenOwnerless).read_only_reason, 'missing_owner');
+
+  // Verify per-target crash-safe claim, terminal lock, and finalize guard on multi-recipient company_signal!
+  const {instanceRoot, kp} = makeTempInstance(t, {open_decisions: [ltsCard, serviceV1Card, upgradeCard]});
   const ltsDigest = buildEffectiveCardView(ltsCard).presentation_digest;
+  const svcDigest = buildEffectiveCardView(serviceV1Card).presentation_digest;
+  const upgDigest = buildEffectiveCardView(upgradeCard).presentation_digest;
+  const t0 = Date.now();
   const env = makeSignedEnvelope(kp, {
-    items: [{
-      item_id: 'item-lts',
-      event_key: ltsCard.event_key,
-      owner_thread_id: ltsCard.owner_thread_id,
-      presentation_digest: ltsDigest,
-      choice_num: '3',
-      choice_label: '联动调整相关任务'
-    }]
+    submissionId: 'sub-v2-multi',
+    issuedMs: t0,
+    items: [
+      {
+        item_id: 'item-lts',
+        event_key: ltsCard.event_key,
+        owner_thread_id: ltsCard.owner_thread_id,
+        presentation_digest: ltsDigest,
+        choice_num: '3',
+        choice_label: 'Coordinate impacted task'
+      },
+      {
+        item_id: 'item-svc',
+        event_key: serviceV1Card.event_key,
+        owner_thread_id: serviceV1Card.owner_thread_id,
+        presentation_digest: svcDigest,
+        choice_num: '2',
+        choice_label: 'Evidence'
+      }
+    ]
   });
-  const res = claimWebBatch(instanceRoot, env);
-  assert.equal(res.claimed.length, 0);
-  assert.equal(res.rejected.length, 1);
-  assert.match(res.rejected[0].reason, /read_only_card:signal_or_cross_thread_use_hub/);
+  const res = claimWebBatch(instanceRoot, env, {nowMs: t0 + 1000});
+  assert.equal(res.claimed.length, 2);
+  const ltsClaim = res.claimed.find(c => c.item_id === 'item-lts');
+  assert.ok(ltsClaim.targets['thread:company-digest-service']);
+  assert.ok(ltsClaim.targets['thread:enterprise-lts-owner-thread']);
+
+  // service-signal-v1 show_evidence supports nonterminal receipt (before expiry)!
+  const nonTerm = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-svc', state: 'nonterminal', reason: 'evidence_shown', nowMs: t0 + 2000});
+  assert.equal(nonTerm.ok, true);
+  assert.equal(nonTerm.receipt.outcome, 'nonterminal');
+
+  // Transition impacted target -> sending; BOTH item-level `forwarded`, `conflict`, AND expired `sending` MUST be blocked while sending!
+  // Also verify `pending -> inconclusive` without prior `sending` is rejected!
+  const badIncTgt = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', targetKey: 'thread:enterprise-lts-owner-thread', state: 'inconclusive', nowMs: t0 + 1500});
+  assert.equal(badIncTgt.ok, false);
+  assert.equal(badIncTgt.reason, 'inconclusive_requires_prior_sending');
+  const badIncItem = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', state: 'inconclusive', nowMs: t0 + 1500});
+  assert.equal(badIncItem.ok, false);
+  assert.equal(badIncItem.reason, 'inconclusive_requires_prior_sending');
+
+  const s1 = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', targetKey: 'thread:enterprise-lts-owner-thread', state: 'sending', nowMs: t0 + 2000});
+  assert.equal(s1.ok, true);
+  const badFin = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', state: 'forwarded', nowMs: t0 + 3000});
+  assert.equal(badFin.ok, false);
+  assert.equal(badFin.reason, 'unresolved_sending_targets');
+  const badConflict = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', state: 'conflict', nowMs: t0 + 3000});
+  assert.equal(badConflict.ok, false);
+  assert.equal(badConflict.reason, 'unresolved_sending_targets');
+  const badExpSend = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', state: 'sending', nowMs: t0 + 20 * 60 * 1000});
+  assert.equal(badExpSend.ok, false);
+  assert.equal(badExpSend.reason, 'unresolved_sending_targets');
+
+  // Crash recovery reports sending_targets explicitly; inconclusive keeps target locked!
+  const recov = claimWebBatch(instanceRoot, env, {nowMs: t0 + 20 * 60 * 1000});
+  assert.equal(recov.reconcile_sending.length, 1);
+  assert.equal(recov.reconcile_sending[0].sending_targets[0].thread_id, 'enterprise-lts-owner-thread');
+  const incTgt = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', targetKey: 'thread:enterprise-lts-owner-thread', state: 'inconclusive', nowMs: t0 + 21 * 60 * 1000});
+  assert.equal(incTgt.locked_in_sending, true);
+
+  // Mark impacted target forwarded -> CANNOT re-enter sending!
+  recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', targetKey: 'thread:enterprise-lts-owner-thread', state: 'forwarded', ownerMessageId: 'msg-lts-1', nowMs: t0 + 22 * 60 * 1000});
+  const resendBlocked = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', targetKey: 'thread:enterprise-lts-owner-thread', state: 'sending', nowMs: t0 + 22 * 60 * 1000});
+  assert.equal(resendBlocked.ok, false);
+  assert.equal(resendBlocked.target_already_terminal, true);
+
+  // Second target still pending -> item-level forwarded MUST fail with incomplete_targets!
+  const partialFin = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', state: 'forwarded', ownerMessageId: 'msg-lts-1', nowMs: t0 + 22 * 60 * 1000});
+  assert.equal(partialFin.ok, false);
+  assert.equal(partialFin.reason, 'incomplete_targets');
+
+  // Second target expires when trying to send -> marked conflict -> item-level forwarded STILL blocked!
+  const expSecond = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', targetKey: 'thread:company-digest-service', state: 'sending', nowMs: t0 + 22 * 60 * 1000});
+  assert.equal(expSecond.ok, false);
+  assert.equal(expSecond.expired, true);
+  const stillIncomplete = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', state: 'forwarded', ownerMessageId: 'msg-lts-1', nowMs: t0 + 22 * 60 * 1000});
+  assert.equal(stillIncomplete.ok, false);
+  assert.equal(stillIncomplete.reason, 'incomplete_targets');
+
+  // Recording item-level conflict now succeeds cleanly because zero targets are in `sending`!
+  const partialConflict = recordWebForward(instanceRoot, {submissionId: 'sub-v2-multi', itemId: 'item-lts', state: 'conflict', reason: 'partial_expiry', nowMs: t0 + 22 * 60 * 1000});
+  assert.equal(partialConflict.ok, true);
+  assert.equal(partialConflict.terminal, true);
+  assert.equal(partialConflict.receipt.targets['thread:enterprise-lts-owner-thread'].owner_message_id, 'msg-lts-1');
+
+  // Custom note-only choice requires non-empty note!
+  const envBadCustom = makeSignedEnvelope(kp, {
+    submissionId: 'sub-custom-empty',
+    issuedMs: t0,
+    items: [{item_id: 'it-ce', event_key: serviceV1Card.event_key, owner_thread_id: serviceV1Card.owner_thread_id, presentation_digest: svcDigest, choice_num: 'custom', note: '   '}]
+  });
+  const rBadC = claimWebBatch(instanceRoot, envBadCustom, {nowMs: t0 + 5000});
+  assert.equal(rBadC.claimed.length, 0);
+  assert.equal(rBadC.rejected[0].reason, 'custom_choice_requires_note');
+
+  const envGoodCustom = makeSignedEnvelope(kp, {
+    submissionId: 'sub-custom-ok',
+    issuedMs: t0,
+    items: [{item_id: 'it-co', event_key: serviceV1Card.event_key, owner_thread_id: serviceV1Card.owner_thread_id, presentation_digest: svcDigest, choice_num: 'custom', note: '改为仅观察不重启'}]
+  });
+  const rGoodC = claimWebBatch(instanceRoot, envGoodCustom, {nowMs: t0 + 5000});
+  assert.equal(rGoodC.claimed.length, 1);
+  assert.equal(rGoodC.claimed[0].choice_num, 'custom');
+  assert.equal(rGoodC.claimed[0].note, '改为仅观察不重启');
+
+  // Ed25519 upgrade proof: MUST enforce upgrade event_key, active Hub claim, real expiry, and complete note text!
+  // 1) Non-upgrade event_key rejected
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    skipped_commit: 'abc1234',
+    source_message_id: 'it-co',
+    verbatim_text: '改为仅观察不重启',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: envGoodCustom}
+  }), /not an upgrade migration event/);
+
+  // 2) Unclaimed or unnotified upgrade envelope rejected
+  const upgEnv = makeSignedEnvelope(kp, {
+    submissionId: 'sub-upg-1',
+    issuedMs: t0,
+    items: [{item_id: 'it-upg-1', event_key: upgradeCard.event_key, owner_thread_id: 'maint-1', expected_head_sha: '7fced1087b1a', presentation_digest: upgDigest, choice_num: '2', choice_label: 'Skip', note: '等周末再升'}]
+  });
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    skipped_commit: '7fced1087b1a',
+    source_message_id: 'it-upg-1',
+    verbatim_text: '2 等周末再升',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: upgEnv}
+  }), /last_notified_event_key/);
+
+  // Persist real notification scope (last_notified_event_key + last_notified_commit) as Maintenance does
+  recordUpgrade(instanceRoot, {
+    notified_commit: '7fced1087b1a',
+    notified_event_key: upgradeCard.event_key
+  });
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    skipped_commit: '7fced1087b1a',
+    source_message_id: 'it-upg-1',
+    verbatim_text: '2 等周末再升',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: upgEnv}
+  }), /no active Hub claim/);
+
+  // 3) Claim upgrade envelope with attached restriction -> dropping note rejected AND unrecognized restriction rejected!
+  const upgClaim = claimWebBatch(instanceRoot, upgEnv, {nowMs: t0 + 1000});
+  assert.equal(upgClaim.claimed.length, 1);
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    skipped_commit: '7fced1087b1a',
+    source_message_id: 'it-upg-1',
+    verbatim_text: '2',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: upgEnv}
+  }), /exact complete signed choice and note/);
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    skipped_commit: '7fced1087b1a',
+    source_message_id: 'it-upg-1',
+    verbatim_text: '2 等周末再升',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: upgEnv}
+  }), /Unrecognized upgrade decision reply/);
+
+  // 3b) Expired `claimed` item CANNOT transition directly to `settled` without prior pre-expiry `sending`!
+  const expDirectSettle = recordWebForward(instanceRoot, {
+    submissionId: 'sub-upg-1',
+    itemId: 'it-upg-1',
+    state: 'settled',
+    nowMs: t0 + 20 * 60 * 1000
+  });
+  assert.equal(expDirectSettle.ok, false);
+  assert.equal(expDirectSettle.expired, true);
+  assert.equal(expDirectSettle.receipt.outcome, 'conflict');
+  assert.ok(expDirectSettle.receipt.targets);
+
+  // 4) Clean claimed upgrade choice: wrong commit rejected, matching commit succeeds, and SAME event_key for NEW commit rejected!
+  const upgCleanEnv = makeSignedEnvelope(kp, {
+    submissionId: 'sub-upg-2',
+    issuedMs: t0,
+    items: [{item_id: 'it-upg-2', event_key: upgradeCard.event_key, owner_thread_id: 'maint-1', expected_head_sha: '7fced1087b1a', presentation_digest: upgDigest, choice_num: '2', choice_label: 'Skip'}]
+  });
+  const upgClaim2 = claimWebBatch(instanceRoot, upgCleanEnv, {nowMs: t0 + 3000});
+  assert.equal(upgClaim2.claimed.length, 1);
+  // Cannot use signed skip for commit 7fced1087b1a to skip a different commit bbb9999!
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    skipped_commit: 'bbb9999',
+    source_message_id: 'it-upg-2',
+    verbatim_text: '2',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: upgCleanEnv}
+  }), /last_notified_commit/);
+  const upgRes = recordUpgrade(instanceRoot, {
+    skipped_commit: '7fced1087b1a',
+    source_message_id: 'it-upg-2',
+    verbatim_text: '2',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: upgCleanEnv}
+  });
+  assert.equal(upgRes.recorded, true);
+  // Settle receipt, then notify a NEW upgrade commit `7ab5696730b6` with the EXACT SAME `event_key`!
+  // Old settled receipt for `7fced1087b1a` MUST NOT authorize `7ab5696730b6`!
+  recordWebForward(instanceRoot, {submissionId: 'sub-upg-2', itemId: 'it-upg-2', state: 'settled', nowMs: t0 + 4000});
+  recordUpgrade(instanceRoot, {
+    notified_commit: '7ab5696730b6',
+    notified_event_key: upgradeCard.event_key
+  });
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    skipped_commit: '7ab5696730b6',
+    source_message_id: 'it-upg-2',
+    verbatim_text: '2',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: upgCleanEnv}
+  }), /does not match persisted last_notified_commit/);
+
+  // 5) Forged signature rejected!
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    skipped_commit: '7ab5696730b6',
+    source_message_id: 'it-upg-2',
+    verbatim_text: '2',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: {...upgCleanEnv, signature_b64: 'AAAA'}}
+  }), /Invalid Command Center Ed25519 upgrade proof/);
+
+  // 6) Maintenance blocked-task bundle authoritative parity with guards/blocked-tasks.mjs:
+  //    a) Single-member choice 2 (`mark_hold`) -> routes to maint-1, preserving `options`, NO phantom thread:maint!
+  //    b) Multi-member choice 2 -> defers ALL members with ZERO dispatches (`status: 'skipped'`, `thread_id: null`)!
+  //    c) Multi-member custom `A2+B1` -> A routes to `maint-1`, B routes to `owner-b`, and resolving both finalizes cleanly!
+  const maintHoldCard = {
+    event_key: 'maint:blocked:hold-test',
+    kind: 'decision',
+    owner_thread_id: 'maint-1',
+    routing_targets: [{
+      member_id: 'A',
+      slot: 'A',
+      business_owner_thread_id: 'owner-biz',
+      options: [{id: '1', action: 'resume', target: 'business_owner'}, {id: '2', action: 'mark_hold', target: 'maintenance'}]
+    }],
+    title: 'Blocked task hold test',
+    options: ['1 Resume', '2 Hold']
+  };
+  const multiBundleCard = {
+    event_key: 'maint:blocked:multi-bundle',
+    kind: 'decision',
+    owner_thread_id: 'maint-1',
+    routing_targets: [
+      {
+        member_id: 'A',
+        slot: 'A',
+        business_owner_thread_id: 'owner-a',
+        options: [{id: '1', action: 'resume', target: 'business_owner'}, {id: '2', action: 'mark_hold', target: 'maintenance'}]
+      },
+      {
+        member_id: 'B',
+        slot: 'B',
+        business_owner_thread_id: 'owner-b',
+        options: [{id: '1', action: 'resume', target: 'business_owner'}, {id: '2', action: 'mark_hold', target: 'maintenance'}]
+      }
+    ],
+    title: 'Multi blocked bundle',
+    options: ['1 Resume all', '2 Defer all', '3 Custom per slot']
+  };
+  const mhInbox = JSON.parse(readFileSync(join(instanceRoot, 'decision-inbox.json'), 'utf8'));
+  mhInbox.open_decisions.push(maintHoldCard, multiBundleCard);
+  writeFileSync(join(instanceRoot, 'decision-inbox.json'), JSON.stringify(mhInbox, null, 2));
+
+  const mhDigest = buildEffectiveCardView(maintHoldCard).presentation_digest;
+  const mhEnv = makeSignedEnvelope(kp, {
+    submissionId: 'sub-mh-1',
+    issuedMs: t0,
+    items: [{item_id: 'it-mh-1', event_key: maintHoldCard.event_key, owner_thread_id: 'maint-1', presentation_digest: mhDigest, choice_num: '2', choice_label: 'Hold'}]
+  });
+  const mhClaim = claimWebBatch(instanceRoot, mhEnv, {nowMs: t0 + 1000});
+  assert.equal(mhClaim.claimed.length, 1);
+  assert.deepEqual(Object.keys(mhClaim.claimed[0].targets), ['member:A']);
+  assert.equal(mhClaim.claimed[0].targets['member:A'].thread_id, 'maint-1');
+  assert.equal(mhClaim.claimed[0].targets['member:A'].options.length, 2);
+
+  // Expired reclaim on `claimed` item MUST preserve targets evidence in conflict receipt!
+  const mhExpReclaim = claimWebBatch(instanceRoot, mhEnv, {nowMs: t0 + 20 * 60 * 1000});
+  assert.equal(mhExpReclaim.rejected.length, 1);
+  assert.ok(mhExpReclaim.rejected[0].targets['member:A']);
+
+  // Multi-member choice `2` -> Defer all (ZERO dispatches, both skipped, settled cleanly!)
+  const mbDigest = buildEffectiveCardView(multiBundleCard).presentation_digest;
+  const mbDeferEnv = makeSignedEnvelope(kp, {
+    submissionId: 'sub-mb-defer',
+    issuedMs: t0,
+    items: [{item_id: 'it-mb-defer', event_key: multiBundleCard.event_key, owner_thread_id: 'maint-1', presentation_digest: mbDigest, choice_num: '2', choice_label: 'Defer all'}]
+  });
+  const mbDeferClaim = claimWebBatch(instanceRoot, mbDeferEnv, {nowMs: t0 + 1000});
+  assert.equal(mbDeferClaim.claimed.length, 1);
+  assert.deepEqual(Object.keys(mbDeferClaim.claimed[0].targets).sort(), ['member:A', 'member:B']);
+  assert.equal(mbDeferClaim.claimed[0].targets['member:A'].status, 'skipped');
+  assert.equal(mbDeferClaim.claimed[0].targets['member:A'].thread_id, null);
+  assert.equal(mbDeferClaim.claimed[0].targets['member:B'].status, 'skipped');
+  assert.equal(mbDeferClaim.claimed[0].targets['member:B'].thread_id, null);
+  const mbDeferSettle = recordWebForward(instanceRoot, {submissionId: 'sub-mb-defer', itemId: 'it-mb-defer', state: 'settled', nowMs: t0 + 2000});
+  assert.equal(mbDeferSettle.ok, true);
+
+  // Multi-member custom `A2+B1` -> A routes to maint-1, B routes to owner-b, finalizing both succeeds!
+  const mbCustomEnv = makeSignedEnvelope(kp, {
+    submissionId: 'sub-mb-custom',
+    issuedMs: t0,
+    items: [{item_id: 'it-mb-custom', event_key: multiBundleCard.event_key, owner_thread_id: 'maint-1', presentation_digest: mbDigest, choice_num: 'custom', note: 'A2+B1'}]
+  });
+  const mbCustomClaim = claimWebBatch(instanceRoot, mbCustomEnv, {nowMs: t0 + 3000});
+  assert.equal(mbCustomClaim.claimed.length, 1);
+  assert.deepEqual(Object.keys(mbCustomClaim.claimed[0].targets).sort(), ['member:A', 'member:B']);
+  assert.equal(mbCustomClaim.claimed[0].targets['member:A'].thread_id, 'maint-1');
+  assert.equal(mbCustomClaim.claimed[0].targets['member:A'].action, 'mark_hold');
+  assert.equal(mbCustomClaim.claimed[0].targets['member:B'].thread_id, 'owner-b');
+  assert.equal(mbCustomClaim.claimed[0].targets['member:B'].action, 'resume');
+  recordWebForward(instanceRoot, {submissionId: 'sub-mb-custom', itemId: 'it-mb-custom', targetKey: 'member:A', state: 'sending', nowMs: t0 + 3100});
+  recordWebForward(instanceRoot, {submissionId: 'sub-mb-custom', itemId: 'it-mb-custom', targetKey: 'member:A', state: 'forwarded', ownerMessageId: 'msg-a', nowMs: t0 + 3200});
+  recordWebForward(instanceRoot, {submissionId: 'sub-mb-custom', itemId: 'it-mb-custom', targetKey: 'member:B', state: 'sending', nowMs: t0 + 3300});
+  recordWebForward(instanceRoot, {submissionId: 'sub-mb-custom', itemId: 'it-mb-custom', targetKey: 'member:B', state: 'forwarded', ownerMessageId: 'msg-b', nowMs: t0 + 3400});
+  const mbCustomDone = recordWebForward(instanceRoot, {submissionId: 'sub-mb-custom', itemId: 'it-mb-custom', state: 'forwarded', ownerMessageId: 'msg-a,msg-b', nowMs: t0 + 3500});
+  assert.equal(mbCustomDone.ok, true);
+  assert.equal(mbCustomClaim.claimed[0].bundle_reply, 'A2+B1');
+
+  // 6b) Direct choice `1`/`2` + non-empty note on a Maintenance bundle MUST fail closed (zero silent note-drop!)
+  const mbConflictNoteEnv = makeSignedEnvelope(kp, {
+    submissionId: 'sub-mb-note-conflict',
+    issuedMs: t0,
+    items: [{item_id: 'it-mb-nc', event_key: multiBundleCard.event_key, owner_thread_id: 'maint-1', presentation_digest: mbDigest, choice_num: '1', note: 'A2+B1'}]
+  });
+  const mbConflictNote = claimWebBatch(instanceRoot, mbConflictNoteEnv, {nowMs: t0 + 3600});
+  assert.equal(mbConflictNote.claimed.length, 0);
+  assert.equal(mbConflictNote.rejected[0].reason, 'invalid_bundle_reply:direct_choice_cannot_combine_with_note');
+
+  // 6c) Non-direct combo-selector option `3` + note `A2+B1` resolves cleanly with bundle_reply === 'A2+B1'!
+  const mbSelectorEnv = makeSignedEnvelope(kp, {
+    submissionId: 'sub-mb-selector',
+    issuedMs: t0,
+    items: [{item_id: 'it-mb-sel', event_key: multiBundleCard.event_key, owner_thread_id: 'maint-1', presentation_digest: mbDigest, choice_num: '3', note: 'A2+B1'}]
+  });
+  const mbSelectorClaim = claimWebBatch(instanceRoot, mbSelectorEnv, {nowMs: t0 + 3700});
+  assert.equal(mbSelectorClaim.claimed.length, 1);
+  assert.equal(mbSelectorClaim.claimed[0].bundle_reply, 'A2+B1');
+  assert.equal(mbSelectorClaim.claimed[0].targets['member:A'].thread_id, 'maint-1');
+  assert.equal(mbSelectorClaim.claimed[0].targets['member:B'].thread_id, 'owner-b');
+  recordWebForward(instanceRoot, {submissionId: 'sub-mb-selector', itemId: 'it-mb-sel', state: 'conflict', reason: 'cleanup', nowMs: t0 + 3800});
+
+  // 7) Upgrade per-item combo (`4 A1+B1` via mixed menu option 4 + note AND `custom` + `A1+B1`) + transport instructions!
+  const migPath = join(instanceRoot, 'test-migrations.json');
+  writeFileSync(migPath, JSON.stringify({
+    schema_version: 1,
+    migrations: [
+      {id: 'low-1', mode: 'auto_apply', title: 'Low risk 1', summary: 'Auto', when: {}},
+      {
+        id: 'dec-a', mode: 'decision_required', title: 'Decision A', summary: 'A', default_option: '1', when: {},
+        options: [{id: '1', label: 'Enable A', effect: {}}, {id: '2', label: 'Decline A', effect: {decline: true}}]
+      },
+      {
+        id: 'dec-b', mode: 'decision_required', title: 'Decision B', summary: 'B', default_option: '1', when: {},
+        options: [{id: '1', label: 'Enable B', effect: {}}, {id: '2', label: 'Decline B', effect: {decline: true}}]
+      }
+    ]
+  }, null, 2));
+  const mixedUpgCard = {
+    event_key: 'workflow-upgrade:migrations:mixedcombo',
+    kind: 'decision',
+    owner_thread_id: 'maint-1',
+    head_sha: 'deadbeef1234',
+    title: 'Mixed upgrade combo test',
+    options: ['1 All', '2 Low only', '3 Skip', '4 Per-item combo']
+  };
+  const mhInbox2 = JSON.parse(readFileSync(join(instanceRoot, 'decision-inbox.json'), 'utf8'));
+  mhInbox2.open_decisions.push(mixedUpgCard);
+  writeFileSync(join(instanceRoot, 'decision-inbox.json'), JSON.stringify(mhInbox2, null, 2));
+  const mixedDigest = buildEffectiveCardView(mixedUpgCard).presentation_digest;
+  recordUpgrade(instanceRoot, {
+    notified_commit: 'deadbeef1234',
+    notified_event_key: mixedUpgCard.event_key,
+    notified_menu: {kind: 'mixed', skip_option: '3', low_risk_only_option: '2', combo_option: '4', decision_ids: ['dec-a', 'dec-b']}
+  }, {migrationsPath: migPath});
+  const mixedComboEnv = makeSignedEnvelope(kp, {
+    submissionId: 'sub-upg-combo-4',
+    issuedMs: t0,
+    items: [{item_id: 'it-upg-c4', event_key: mixedUpgCard.event_key, owner_thread_id: 'maint-1', expected_head_sha: 'deadbeef1234', presentation_digest: mixedDigest, choice_num: '4', note: 'A1+B2'}]
+  });
+  const mixedComboClaim = claimWebBatch(instanceRoot, mixedComboEnv, {nowMs: t0 + 4000});
+  assert.equal(mixedComboClaim.claimed.length, 1);
+  // Wrong prefix (`2 A1+B2`) or prose (`4 等周末再升`) stays rejected!
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    last_applied_commit: 'deadbeef1234',
+    applied: [{id: 'low-1'}, {id: 'dec-a', chosen_option: '1'}],
+    declined: [{id: 'dec-b', chosen_option: '2'}],
+    source_message_id: 'it-upg-c4',
+    verbatim_text: '2 A1+B2',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: mixedComboEnv}
+  }, {migrationsPath: migPath}), /exact complete signed choice and note/);
+  // Exact canonical `4 A1+B2` succeeds!
+  const comboRecRes = recordUpgrade(instanceRoot, {
+    last_applied_commit: 'deadbeef1234',
+    applied: [{id: 'low-1'}, {id: 'dec-a', chosen_option: '1'}],
+    declined: [{id: 'dec-b', chosen_option: '2'}],
+    source_message_id: 'it-upg-c4',
+    verbatim_text: '4 A1+B2',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: mixedComboEnv}
+  }, {migrationsPath: migPath});
+  assert.equal(comboRecRes.recorded, true);
+
+  // Also verify `choice_num: 'custom', note: 'A1+B2'` (`verbatim_text: 'A1+B2'`) works end-to-end on a fresh commit!
+  recordWebForward(instanceRoot, {submissionId: 'sub-upg-combo-4', itemId: 'it-upg-c4', state: 'settled', nowMs: t0 + 4100});
+  const mixedUpgCard2 = {
+    event_key: 'workflow-upgrade:migrations:mixedcombo2',
+    kind: 'decision',
+    owner_thread_id: 'maint-1',
+    head_sha: 'deadbeef5678',
+    title: 'Mixed upgrade combo custom test',
+    options: ['1 All', '2 Low only', '3 Skip', '4 Per-item combo']
+  };
+  mhInbox2.open_decisions.push(mixedUpgCard2);
+  writeFileSync(join(instanceRoot, 'decision-inbox.json'), JSON.stringify(mhInbox2, null, 2));
+  const mixedDigest2 = buildEffectiveCardView(mixedUpgCard2).presentation_digest;
+  recordUpgrade(instanceRoot, {
+    notified_commit: 'deadbeef5678',
+    notified_event_key: mixedUpgCard2.event_key,
+    notified_menu: {kind: 'mixed', skip_option: '3', low_risk_only_option: '2', combo_option: '4', decision_ids: ['dec-a', 'dec-b']}
+  }, {migrationsPath: migPath});
+  const mixedCustomEnv = makeSignedEnvelope(kp, {
+    submissionId: 'sub-upg-combo-custom',
+    issuedMs: t0,
+    items: [{item_id: 'it-upg-cc', event_key: mixedUpgCard2.event_key, owner_thread_id: 'maint-1', expected_head_sha: 'deadbeef5678', presentation_digest: mixedDigest2, choice_num: 'custom', note: 'A1+B2'}]
+  });
+  const mixedCustomClaim = claimWebBatch(instanceRoot, mixedCustomEnv, {nowMs: t0 + 4200});
+  assert.equal(mixedCustomClaim.claimed.length, 1);
+  // Passing `"custom A1+B2"` is rejected; exact canonical `"A1+B2"` is accepted!
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    last_applied_commit: 'deadbeef5678',
+    applied: [{id: 'low-1'}, {id: 'dec-a', chosen_option: '1'}],
+    declined: [{id: 'dec-b', chosen_option: '2'}],
+    source_message_id: 'it-upg-cc',
+    verbatim_text: 'custom A1+B2',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: mixedCustomEnv}
+  }, {migrationsPath: migPath}), /exact complete signed choice and note/);
+  const customComboRes = recordUpgrade(instanceRoot, {
+    last_applied_commit: 'deadbeef5678',
+    applied: [{id: 'low-1'}, {id: 'dec-a', chosen_option: '1'}],
+    declined: [{id: 'dec-b', chosen_option: '2'}],
+    source_message_id: 'it-upg-cc',
+    verbatim_text: 'A1+B2',
+    native_proof: {source: 'workflow_command_center.ed25519', envelope: mixedCustomEnv}
+  }, {migrationsPath: migPath});
+  assert.equal(customComboRes.recorded, true);
+
+  // Transport instructions MUST mention `claim.bundle_reply` and `choice_num === "custom"` for upgrade verbatim_text!
+  const batchMsg = formatWebDecisionBatchMessage(mixedComboEnv);
+  assert.match(batchMsg, /claim\.bundle_reply/);
+  assert.match(batchMsg, /choice_num === "custom"/);
 });
 
 test('Ed25519 verification, 15m max lifetime, post-expiry durable conflict receipts, sending reconciliation & unbounded receipts', t => {
@@ -388,19 +865,18 @@ test('Command Center server enforces fail-closed HTTPS on LAN, IP allowlist, pai
   const noCsrf = await fetch(`${base}/api/sync`, {method: 'POST', headers: {Cookie: cookie, Origin: base}});
   assert.equal(noCsrf.status, 403);
 
-  // Read overview & verify LTS card is read_only
+  // Read overview & verify company_signal LTS card is now actionable, while broken ownerless card stays read_only (422)
   const ov = await (await fetch(`${base}/api/overview`, {headers: {Cookie: cookie}})).json();
   const ltsOut = ov.all_decisions.find(c => c.event_key === 'slack:lts');
-  assert.equal(ltsOut.read_only, true);
-  assert.equal(ltsOut.read_only_reason, 'signal_or_cross_thread_use_hub');
+  assert.equal(ltsOut.read_only, false);
 
-  // Submitting LTS read_only card rejected with 422!
-  const badLtsSubmit = await fetch(`${base}/api/submissions`, {
+  // Submitting custom choice WITHOUT note MUST be rejected with 400!
+  const badCustom = await fetch(`${base}/api/submissions`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', Cookie: cookie, Origin: base, 'X-CC-CSRF': csrf_token},
-    body: JSON.stringify({selections: [{project_id: 'oss', event_key: 'slack:lts', presentation_digest: ltsOut.presentation_digest, choice_num: '3'}]})
+    body: JSON.stringify({selections: [{project_id: 'oss', event_key: 'slack:lts', presentation_digest: ltsOut.presentation_digest, choice_num: 'custom', note: ''}]})
   });
-  assert.equal(badLtsSubmit.status, 422);
+  assert.equal(badCustom.status, 400);
 
   // Oversized note or edited_draft MUST be rejected (400), NEVER silently truncated!
   const validCard = ov.all_decisions.find(c => c.event_key === 'oss-1:pr-approval');
