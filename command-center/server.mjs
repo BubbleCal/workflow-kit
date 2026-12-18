@@ -4,6 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import {dirname, extname, join, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {gzipSync} from 'node:zlib';
 import {
   MAX_BATCH_LIFETIME_MS,
   classifyWebCard,
@@ -260,11 +261,19 @@ export function createCommandCenterServer({
     }
   }
 
-  function sendJson(res, status, data) {
+  function sendJson(res, status, data, req = null) {
     setSecurityHeaders(res);
     res.statusCode = status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify(data));
+    const buf = Buffer.from(JSON.stringify(data), 'utf8');
+    const acceptEnc = String(req?.headers?.['accept-encoding'] ?? '');
+    if (buf.length > 2048 && /\bgzip\b/i.test(acceptEnc)) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.end(gzipSync(buf, {level: 1}));
+      return;
+    }
+    res.end(buf);
   }
 
   function isValidHostAndOrigin(req, {requireOrigin = false} = {}) {
@@ -461,7 +470,7 @@ export function createCommandCenterServer({
       const items = [];
       const allDecisions = [];
       for (const p of projects) {
-        const snap = store.getProjectSnapshot(p.id);
+        const snap = store.getProjectOverviewRow(p.id);
         const activeMap = store.getActiveItemsMap(p.id);
         const cards = buildPendingCardsForProject(p, snap, activeMap);
         allDecisions.push(...cards);
@@ -475,7 +484,7 @@ export function createCommandCenterServer({
           side_chat_link: p.environment_id && p.side_chat_thread_id ? `t3-thread://v2/${p.environment_id}/${p.side_chat_thread_id}` : null,
           pending_count: cards.length,
           submittable_count: submittableCount,
-          has_dashboard: Boolean(snap?.dashboard),
+          has_dashboard: Boolean(snap?.has_dashboard),
           transport_ready: Boolean(transport && transport.isConfigured(p) && signingKey?.private_key_pem),
           synced_at: snap?.synced_at ?? null,
           sync_error: snap?.sync_error ?? null,
@@ -489,7 +498,7 @@ export function createCommandCenterServer({
         oauth_configured: Boolean(oauthManager && oauthManager.defaultMcpUrl),
         projects: items,
         all_decisions: allDecisions
-      });
+      }, req);
       return;
     }
 
@@ -498,14 +507,14 @@ export function createCommandCenterServer({
       const pid = decodeURIComponent(decMatch[1]);
       const p = projectById.get(pid);
       if (!p) { sendJson(res, 404, {error: 'unknown_project'}); return; }
-      const snap = store.getProjectSnapshot(p.id);
+      const snap = store.getProjectOverviewRow(p.id);
       const activeMap = store.getActiveItemsMap(p.id);
       sendJson(res, 200, {
         project_id: p.id,
         synced_at: snap?.synced_at ?? null,
         sync_error: snap?.sync_error ?? null,
         decisions: buildPendingCardsForProject(p, snap, activeMap)
-      });
+      }, req);
       return;
     }
 
@@ -514,13 +523,13 @@ export function createCommandCenterServer({
       const pid = decodeURIComponent(dashMatch[1]);
       const p = projectById.get(pid);
       if (!p) { sendJson(res, 404, {error: 'unknown_project'}); return; }
-      const snap = store.getProjectSnapshot(p.id);
+      const snap = store.getProjectDashboard(p.id);
       sendJson(res, 200, {
         project_id: p.id,
         synced_at: snap?.synced_at ?? null,
         sync_error: snap?.sync_error ?? null,
         dashboard: snap?.dashboard ?? null
-      });
+      }, req);
       return;
     }
 

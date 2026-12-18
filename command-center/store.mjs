@@ -267,6 +267,32 @@ export class CommandCenterStore {
     };
   }
 
+  getProjectOverviewRow(projectId) {
+    const row = this.db.prepare(
+      'SELECT project_id, inbox_json, synced_at, sync_error, (dashboard_json IS NOT NULL) AS has_dashboard FROM project_snapshots WHERE project_id = ?'
+    ).get(projectId);
+    if (!row) return null;
+    return {
+      project_id: row.project_id,
+      inbox: row.inbox_json ? JSON.parse(row.inbox_json) : null,
+      synced_at: row.synced_at,
+      sync_error: row.sync_error,
+      has_dashboard: Boolean(row.has_dashboard)
+    };
+  }
+
+  getProjectDashboard(projectId) {
+    const row = this.db.prepare(
+      'SELECT dashboard_json, synced_at, sync_error FROM project_snapshots WHERE project_id = ?'
+    ).get(projectId);
+    if (!row) return null;
+    return {
+      synced_at: row.synced_at,
+      sync_error: row.sync_error,
+      dashboard: row.dashboard_json ? JSON.parse(row.dashboard_json) : null
+    };
+  }
+
   // --- Atomic Submission Reservation & Lifecycle ---
 
   reserveSubmission({submissionId, projectId, hubThreadId, signedEnvelope, items}) {

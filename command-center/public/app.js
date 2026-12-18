@@ -131,11 +131,38 @@ async function loadOverview() {
   renderMain();
   renderSubmitBar();
   $('sync-status').textContent = `最近同步 ${fmtTime(Date.now())}`;
+  // Warm all project dashboards quietly in the background so switching to「项目看板」is instant!
+  preloadDashboards();
 }
 
+const dashInFlight = new Map();
+
 async function loadDashboard(projectId) {
-  const data = await api(`/api/projects/${encodeURIComponent(projectId)}/dashboard`);
-  state.dashboards.set(projectId, data.dashboard);
+  if (!projectId || projectId === 'all') return null;
+  if (dashInFlight.has(projectId)) return await dashInFlight.get(projectId);
+  const p = api(`/api/projects/${encodeURIComponent(projectId)}/dashboard`)
+    .then(data => {
+      const hadPrev = state.dashboards.has(projectId);
+      const prev = state.dashboards.get(projectId);
+      const next = data.dashboard ?? null;
+      state.dashboards.set(projectId, next);
+      if (state.activeTab === 'dashboard' && state.selectedProject === projectId &&
+          (!hadPrev || prev?.updated_at !== next?.updated_at)) {
+        renderMain();
+      }
+      return next;
+    })
+    .finally(() => { dashInFlight.delete(projectId); });
+  dashInFlight.set(projectId, p);
+  return await p;
+}
+
+function preloadDashboards() {
+  for (const p of state.projects) {
+    if (p.has_dashboard && !state.dashboards.has(p.id) && !dashInFlight.has(p.id)) {
+      loadDashboard(p.id).catch(() => {});
+    }
+  }
 }
 
 async function loadSubmissions() {
@@ -167,13 +194,15 @@ function renderNav() {
     nav.appendChild(el('button', {
       type: 'button',
       class: `nav-item ${state.selectedProject === p.id ? 'active' : ''}`,
-      onclick: async () => {
+      onclick: () => {
         state.selectedProject = p.id;
         state.activeDashViewIdx = 0;
         state.kanbanFilters = {};
-        if (state.activeTab === 'dashboard') await loadDashboard(p.id);
         renderNav();
         renderMain();
+        if (state.activeTab === 'dashboard') {
+          loadDashboard(p.id).catch(() => {});
+        }
       }
     }, [
       el('span', {class: 'nav-left'}, [el('span', {class: dotClass}), el('span', {class: 'nav-name', text: p.name})]),
@@ -633,7 +662,12 @@ function renderMain() {
   }
 
   if (state.activeTab === 'dashboard' && proj) {
+    const hasEntry = state.dashboards.has(proj.id);
     const dash = state.dashboards.get(proj.id);
+    if (!hasEntry && proj.has_dashboard) {
+      content.appendChild(el('div', {class: 'empty-state', text: '正在加载项目看板...'}));
+      return;
+    }
     if (!dash || !Array.isArray(dash.views) || dash.views.length === 0) {
       content.appendChild(el('div', {class: 'empty-state', text: '该项目暂无 dashboard.json 看板数据。'}));
       return;
@@ -824,12 +858,14 @@ for (const btn of $('main-tabs').querySelectorAll('.tab')) {
   btn.addEventListener('click', async () => {
     state.activeTab = btn.getAttribute('data-tab');
     state.search = '';
+    // Render immediately from preloaded cache (0ms), then refresh quietly in background!
+    renderMain();
     if (state.activeTab === 'dashboard' && state.selectedProject !== 'all') {
-      await loadDashboard(state.selectedProject);
+      loadDashboard(state.selectedProject).catch(() => {});
     } else if (state.activeTab === 'submissions') {
       await loadSubmissions();
+      renderMain();
     }
-    renderMain();
   });
 }
 

@@ -49,6 +49,18 @@ function readOptionalJson(filePath) {
   return {present: true, data: JSON.parse(readFileSync(filePath, 'utf8'))};
 }
 
+function trimInboxForSnapshot(inbox) {
+  if (!inbox || typeof inbox !== 'object') return inbox;
+  return {
+    schema_version: inbox.schema_version ?? 2,
+    updated_at: inbox.updated_at ?? null,
+    active_item: inbox.active_item ?? null,
+    active_batch: Array.isArray(inbox.active_batch) ? inbox.active_batch : [],
+    open_decisions: Array.isArray(inbox.open_decisions) ? inbox.open_decisions : [],
+    pending_completions: Array.isArray(inbox.pending_completions) ? inbox.pending_completions : []
+  };
+}
+
 export function syncLocalProject(project) {
   const inboxPath = join(project.instance_dir, 'decision-inbox.json');
   const statePath = join(project.instance_dir, 'web-submission-state.json');
@@ -67,7 +79,7 @@ export function syncLocalProject(project) {
   }
   return {
     ok: true,
-    inbox: inboxRes.data,
+    inbox: trimInboxForSnapshot(inboxRes.data),
     webState: stateRes.present ? stateRes.data : {schema_version: 1, claims: {}, receipts: {}, seen_submissions: {}},
     webStateSynced: true,
     dashboard
@@ -87,11 +99,12 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     dashboard: p.dashboard_path ?? join(p.instance_dir, 'dashboard.json')
   }));
 
-  // Fixed script reads JSON file specs from stdin; base64-encoded literal avoids
-  // any remote shell word-splitting or quoting hazards while capping file reads.
+  // Fixed script reads JSON file specs from stdin; trims historical inbox arrays
+  // before transferring so multi-MB resolved_history never bloats SSH or SQLite.
   const remotePy = [
     'import json, os, sys',
-    'MAX_BYTES = 4 * 1024 * 1024',
+    'MAX_BYTES = 8 * 1024 * 1024',
+    'INBOX_KEYS = ("schema_version", "updated_at", "active_item", "active_batch", "open_decisions", "pending_completions")',
     'specs = json.load(sys.stdin)',
     'out = {}',
     'for s in specs:',
@@ -100,7 +113,10 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     '    p = s.get(k)',
     '    if p and os.path.isfile(p) and os.path.getsize(p) <= MAX_BYTES:',
     '      try:',
-    '        with open(p, "r", encoding="utf-8") as f: rec[k] = json.load(f)',
+    '        with open(p, "r", encoding="utf-8") as f: data = json.load(f)',
+    '        if k == "inbox" and isinstance(data, dict):',
+    '          data = {ik: data.get(ik) for ik in INBOX_KEYS if ik in data}',
+    '        rec[k] = data',
     '      except Exception:',
     '        rec[k] = None; rec[k + "_err"] = True',
     '    else:',
