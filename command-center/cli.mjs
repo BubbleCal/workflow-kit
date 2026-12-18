@@ -28,16 +28,24 @@ const tlsCertPath = join(tlsDir, 'server.crt');
 function ensureTlsCert({hostname = 'localhost', lanIp = '127.0.0.1'} = {}) {
   mkdirSync(tlsDir, {recursive: true, mode: 0o700});
   if (existsSync(tlsKeyPath) && existsSync(tlsCertPath)) return {created: false};
-  const san = [`DNS:${hostname}`, 'DNS:localhost', 'IP:127.0.0.1'];
+  const hostLower = hostname.toLowerCase();
+  const san = [`DNS:${hostname}`];
+  if (hostLower !== hostname) san.push(`DNS:${hostLower}`);
+  san.push('DNS:localhost', 'IP:127.0.0.1');
   if (lanIp && lanIp !== '127.0.0.1') san.push(`IP:${lanIp}`);
+  // Use RSA-2048 + SHA-256 + 397-day validity + standard X.509 v3 serverAuth extensions
+  // so macOS LibreSSL never emits RFC 5480-invalid explicit EC curve parameters (which
+  // trigger Chrome ERR_SSL_PROTOCOL_ERROR on TLS 1.3).
   execFileSync('openssl', [
-    'req', '-x509', '-newkey', 'ec',
-    '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+    'req', '-x509', '-newkey', 'rsa:2048', '-sha256',
     '-keyout', tlsKeyPath,
     '-out', tlsCertPath,
-    '-days', '825',
+    '-days', '397',
     '-nodes',
     '-subj', `/CN=${hostname}`,
+    '-addext', 'basicConstraints=CA:FALSE',
+    '-addext', 'keyUsage=critical,digitalSignature,keyEncipherment',
+    '-addext', 'extendedKeyUsage=serverAuth',
     '-addext', `subjectAltName=${san.join(',')}`
   ], {stdio: 'pipe'});
   chmodSync(tlsKeyPath, 0o600);
