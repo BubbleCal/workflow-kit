@@ -17,6 +17,7 @@ import {validateAndSanitizeDashboard} from '../command-center/dashboard-schema.m
 import {generateLanceDbDashboard, generateOssDashboard} from '../command-center/generators/index.mjs';
 import {CommandCenterStore} from '../command-center/store.mjs';
 import {syncSshHostProjects} from '../command-center/sync.mjs';
+import {T3OAuthManager} from '../command-center/t3-oauth.mjs';
 import {CommandCenterTransport} from '../command-center/transport.mjs';
 import {comparePendingCards, createCommandCenterServer, isAllowedClientIp, resolvePriorityTier} from '../command-center/server.mjs';
 import {execFileSync} from 'node:child_process';
@@ -801,4 +802,60 @@ test('priority sorting respects explicit/kind tiers AND preserves Hub queue_inde
     cards.map(c => c.event_key),
     ['p0-incident', 'existing-pr-new', 'discovery-old', 'completion-item', 'colleague-review']
   );
+});
+
+test('T3 OAuth 2.1 PKCE manager enforces session binding, issuer check, single-use state, and live token verification', async () => {
+  const issued = [];
+  const fakeFetch = async (url, opts = {}) => {
+    if (url.endsWith('/.well-known/oauth-protected-resource/mcp')) {
+      return {ok: true, status: 200, async json() { return {resource: 'https://t3.example.test/mcp', authorization_servers: ['https://t3.example.test']}; }};
+    }
+    if (url.endsWith('/.well-known/oauth-authorization-server')) {
+      return {
+        ok: true, status: 200,
+        async json() {
+          return {
+            issuer: 'https://t3.example.test',
+            authorization_endpoint: 'https://t3.example.test/oauth/mcp/authorize',
+            token_endpoint: 'https://t3.example.test/oauth/mcp/token',
+            registration_endpoint: 'https://t3.example.test/oauth/mcp/register'
+          };
+        }
+      };
+    }
+    if (url.endsWith('/oauth/mcp/register')) {
+      return {ok: true, status: 200, async json() { return {client_id: 'client-123'}; }};
+    }
+    if (url.endsWith('/oauth/mcp/token')) {
+      assert.match(String(opts.body), /grant_type=authorization_code/);
+      assert.match(String(opts.body), /code_verifier=/);
+      return {ok: true, status: 200, async json() { return {access_token: 'oauth-tok-ok'}; }};
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+
+  const oauth = new T3OAuthManager({
+    defaultMcpUrl: 'https://t3.example.test/mcp',
+    fetch: fakeFetch,
+    verifyClientFactory: () => ({async call(name) { assert.equal(name, 'orchestrator_capabilities'); return {ok: true}; }}),
+    onTokenIssued: async info => { issued.push(info); }
+  });
+
+  // 1) Session mismatch MUST fail and consume state
+  const s1 = await oauth.start({redirectUri: 'https://cc.local:8760/api/oauth/t3/callback', sessionToken: 'sess-A'});
+  assert.match(s1.authorize_url, /code_challenge_method=S256/);
+  await assert.rejects(() => oauth.complete({code: 'c1', state: s1.state, iss: 'https://t3.example.test', sessionToken: 'sess-B'}), /oauth_session_mismatch/);
+  await assert.rejects(() => oauth.complete({code: 'c1', state: s1.state, iss: 'https://t3.example.test', sessionToken: 'sess-A'}), /oauth_invalid_or_expired_state/);
+
+  // 2) Issuer mismatch MUST fail
+  const s2 = await oauth.start({redirectUri: 'https://cc.local:8760/api/oauth/t3/callback', sessionToken: 'sess-A'});
+  await assert.rejects(() => oauth.complete({code: 'c2', state: s2.state, iss: 'https://evil.test', sessionToken: 'sess-A'}), /oauth_issuer_mismatch/);
+
+  // 3) Valid PKCE exchange verifies token and invokes onTokenIssued
+  const s3 = await oauth.start({redirectUri: 'https://cc.local:8760/api/oauth/t3/callback', sessionToken: 'sess-A'});
+  const done = await oauth.complete({code: 'c3', state: s3.state, iss: 'https://t3.example.test', sessionToken: 'sess-A'});
+  assert.equal(done.ok, true);
+  assert.equal(issued.length, 1);
+  assert.equal(issued[0].url, 'https://t3.example.test/mcp');
+  assert.equal(issued[0].token, 'oauth-tok-ok');
 });

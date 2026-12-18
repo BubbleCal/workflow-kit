@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import {execFileSync} from 'node:child_process';
-import {chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {generateSigningKeypair} from '../t3/web-decision-batch.mjs';
 import {createCommandCenterServer} from './server.mjs';
 import {CommandCenterStore} from './store.mjs';
 import {syncAllProjects} from './sync.mjs';
+import {T3OAuthManager} from './t3-oauth.mjs';
 import {CommandCenterTransport} from './transport.mjs';
 
 const args = process.argv.slice(2);
@@ -128,6 +129,22 @@ if (cmd === 'serve') {
   const store = new CommandCenterStore(dbPath);
   const recovery = store.recoverOnStartup();
   const transport = new CommandCenterTransport({t3McpConfig: cfg.t3_mcp ?? null});
+  const tokenFilePath = cfg.t3_mcp?.token_file ?? join(dataDir, 't3-mcp-token');
+  const defaultOauthMcpUrl = cfg.t3_oauth?.mcp_url ?? cfg.t3_mcp?.url ?? null;
+  const oauthManager = defaultOauthMcpUrl ? new T3OAuthManager({
+    defaultMcpUrl: defaultOauthMcpUrl,
+    onTokenIssued: async ({url, token}) => {
+      const tmpTok = `${tokenFilePath}.tmp.${process.pid}.${Date.now()}`;
+      writeFileSync(tmpTok, token + '\n', {mode: 0o600});
+      renameSync(tmpTok, tokenFilePath);
+      const nextT3Mcp = {url, token_file: tokenFilePath};
+      cfg.t3_mcp = nextT3Mcp;
+      const tmpCfg = `${configPath}.tmp.${process.pid}.${Date.now()}`;
+      writeFileSync(tmpCfg, JSON.stringify(cfg, null, 2) + '\n', {mode: 0o600});
+      renameSync(tmpCfg, configPath);
+      transport.t3McpConfig = nextT3Mcp;
+    }
+  }) : null;
   const srv = createCommandCenterServer({
     host: opt('host') ?? cfg.host ?? '0.0.0.0',
     port: Number(opt('port') ?? cfg.port ?? 8760),
@@ -136,7 +153,8 @@ if (cmd === 'serve') {
     projects: cfg.projects ?? [],
     signingKey,
     store,
-    transport
+    transport,
+    oauthManager
   });
 
   const info = await srv.start();

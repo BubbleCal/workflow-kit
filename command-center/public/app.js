@@ -15,6 +15,7 @@ const state = {
   // Preserves user draft edits made before clicking an option pill.
   draftEdits: new Map(),
   expandedCards: new Set(),
+  oauthConfigured: false,
   serverTime: null
 };
 
@@ -103,7 +104,14 @@ async function loadOverview() {
   const data = await api('/api/overview');
   state.projects = data.projects || [];
   state.allDecisions = data.all_decisions || [];
+  state.oauthConfigured = Boolean(data.oauth_configured);
   state.serverTime = data.server_time;
+  const anyTransportMissing = state.projects.some(p => !p.transport_ready);
+  const connectBtn = $('btn-connect-t3');
+  if (connectBtn) {
+    if (anyTransportMissing && state.oauthConfigured) connectBtn.classList.remove('hidden');
+    else connectBtn.classList.add('hidden');
+  }
   // Prune selections and draft edits whose card vanished, lost draft, or changed digest.
   const liveByKey = new Map(state.allDecisions.map(c => [cardKey(c), c]));
   for (const [k, sel] of [...state.selections.entries()]) {
@@ -644,6 +652,42 @@ function renderMain() {
   }
 }
 
+function humanizeSubmitError(err) {
+  const details = Array.isArray(err?.data?.details) ? err.data.details : [];
+  const reasons = details.map(d => d?.reason).filter(Boolean);
+  if (reasons.length > 0) {
+    if (reasons.every(r => r === 'transport_not_configured')) {
+      return '尚未完成 T3 OAuth 授权，请点击左下角「连接 T3（开启一键提交）」批准一次即可';
+    }
+    const labels = reasons.map(r => {
+      if (r === 'transport_not_configured') return '尚未连接 T3 OAuth 授权';
+      if (r === 'presentation_digest_mismatch') return '卡片内容已更新，请刷新核对后再提交';
+      if (r === 'card_not_in_open_queues') return '卡片已不在待决队列中';
+      if (r === 'note_too_long') return '备注超出 4000 字上限';
+      if (r === 'edited_draft_too_long') return '草稿超出 20000 字上限';
+      if (r.startsWith('read_only_card:')) return readOnlyLabel(r.slice('read_only_card:'.length));
+      return r;
+    });
+    return [...new Set(labels)].join('；');
+  }
+  return err?.message || '未知错误';
+}
+
+async function startT3OAuth() {
+  try {
+    // Preserve current selections across the short OAuth approval redirect.
+    if (state.selections.size > 0) {
+      sessionStorage.setItem('cc-pending-selections', JSON.stringify([...state.selections.entries()]));
+    }
+    const res = await api('/api/oauth/t3/start', {method: 'POST', body: {}});
+    if (res.authorize_url) {
+      window.location.href = res.authorize_url;
+    }
+  } catch (err) {
+    showToast(`发起 T3 授权失败: ${err.message}`, 5000);
+  }
+}
+
 function renderSubmitBar() {
   const bar = $('submit-bar');
   const count = state.selections.size;
@@ -651,8 +695,22 @@ function renderSubmitBar() {
     bar.classList.add('hidden');
     return;
   }
-  const projCount = new Set([...state.selections.values()].map(s => s.project_id)).size;
-  $('submit-summary').textContent = `已选 ${count} 项决策（覆盖 ${projCount} 个项目）· 未选卡片保持待决不提交`;
+  const selectedPids = new Set([...state.selections.values()].map(s => s.project_id));
+  const missingTransport = [...selectedPids].some(pid => {
+    const p = state.projects.find(x => x.id === pid);
+    return p && !p.transport_ready;
+  });
+  const submitBtn = $('btn-submit-sel');
+  const connectBarBtn = $('btn-connect-t3-bar');
+  if (missingTransport && state.oauthConfigured) {
+    $('submit-summary').textContent = `已选 ${count} 项决策（覆盖 ${selectedPids.size} 个项目）· 需先完成一次 T3 OAuth 授权才能投递给 Hub`;
+    submitBtn.classList.add('hidden');
+    connectBarBtn.classList.remove('hidden');
+  } else {
+    $('submit-summary').textContent = `已选 ${count} 项决策（覆盖 ${selectedPids.size} 个项目）· 未选卡片保持待决不提交`;
+    submitBtn.classList.remove('hidden');
+    connectBarBtn.classList.add('hidden');
+  }
   bar.classList.remove('hidden');
 }
 
@@ -684,7 +742,12 @@ async function submitSelections() {
     showToast(`提交结果：${parts.join('，') || '无变更'}`, conflicts || failed || unknown ? 5000 : 3200);
     await loadOverview();
   } catch (err) {
-    showToast(`提交失败: ${err.message}`, 4500);
+    const msg = humanizeSubmitError(err);
+    showToast(`提交失败：${msg}`, 6000);
+    const reasons = (err?.data?.details || []).map(d => d?.reason);
+    if (reasons.includes('presentation_digest_mismatch') || reasons.includes('card_not_in_open_queues')) {
+      await loadOverview().catch(() => {});
+    }
   } finally {
     btn.disabled = false;
     btn.textContent = '提交已选决策';
@@ -752,6 +815,8 @@ $('btn-clear-sel').addEventListener('click', () => {
 });
 
 $('btn-submit-sel').addEventListener('click', submitSelections);
+$('btn-connect-t3').addEventListener('click', startT3OAuth);
+$('btn-connect-t3-bar').addEventListener('click', startT3OAuth);
 $('drawer-close').addEventListener('click', closeDrawer);
 $('drawer-backdrop').addEventListener('click', closeDrawer);
 
@@ -762,8 +827,21 @@ if (localStorage.getItem('cc-theme') === 'light') document.body.classList.add('l
     const me = await api('/api/auth/me');
     if (me.authenticated) {
       state.csrfToken = me.csrf_token;
+      // Restore selections preserved across OAuth redirect (loadOverview will prune any stale digest).
+      try {
+        const saved = sessionStorage.getItem('cc-pending-selections');
+        if (saved) {
+          sessionStorage.removeItem('cc-pending-selections');
+          for (const [k, v] of JSON.parse(saved)) state.selections.set(k, v);
+        }
+      } catch {}
       showAppShell();
       await loadOverview();
+      const qs = new URLSearchParams(window.location.search);
+      if (qs.get('oauth') === 'connected') {
+        window.history.replaceState({}, '', '/');
+        showToast('T3 OAuth 授权成功，现在可以直接一键提交决策！', 4500);
+      }
       setInterval(() => { loadOverview().catch(() => {}); }, 25_000);
     } else {
       showAuthGate();

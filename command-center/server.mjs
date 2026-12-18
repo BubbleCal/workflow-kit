@@ -227,6 +227,7 @@ export function createCommandCenterServer({
   signingKey = null, // { key_id, private_key_pem }
   store,
   transport,
+  oauthManager = null,
   runSsh,
   now = () => Date.now()
 }) {
@@ -346,6 +347,24 @@ export function createCommandCenterServer({
       return;
     }
 
+    // --- OAuth 2.1 Callback Trampoline (zero inline JS, zero state change on GET) ---
+    if (req.method === 'GET' && pathname === '/api/oauth/t3/callback') {
+      setSecurityHeaders(res);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end([
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" />',
+        '<title>完成 T3 OAuth 授权</title><link rel="stylesheet" href="/styles.css" /></head>',
+        '<body><div class="auth-gate"><div class="auth-card">',
+        '<div class="auth-brand">Workflow Command Center</div>',
+        '<h1>正在完成 T3 授权...</h1>',
+        '<p id="oauth-status" class="auth-hint">正在验证并保存 T3 MCP OAuth 令牌...</p>',
+        '<p style="margin-top:16px"><a class="btn ghost small" href="/">返回决策总台</a></p>',
+        '</div></div><script type="module" src="/oauth-callback.js"></script></body></html>'
+      ].join(''));
+      return;
+    }
+
     // --- Auth routes ---
     if (req.method === 'GET' && pathname === '/api/auth/me') {
       const sess = getSession(req);
@@ -392,6 +411,50 @@ export function createCommandCenterServer({
       return;
     }
 
+    // --- T3 MCP OAuth 2.1 PKCE Connect Flow ---
+    if (req.method === 'POST' && pathname === '/api/oauth/t3/start') {
+      if (!oauthManager) {
+        sendJson(res, 503, {error: 'oauth_not_configured'});
+        return;
+      }
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { sendJson(res, e.statusCode ?? 400, {error: e.message}); return; }
+      const reqOrigin = `${isHttps ? 'https' : 'http'}://${req.headers.host}`;
+      const redirectUri = `${reqOrigin}/api/oauth/t3/callback`;
+      try {
+        const resStart = await oauthManager.start({
+          mcpUrl: body.mcp_url || undefined,
+          redirectUri,
+          sessionToken: sess.token
+        });
+        sendJson(res, 200, resStart);
+      } catch (err) {
+        sendJson(res, 502, {error: err.message || 'oauth_start_failed'});
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/oauth/t3/complete') {
+      if (!oauthManager) {
+        sendJson(res, 503, {error: 'oauth_not_configured'});
+        return;
+      }
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { sendJson(res, e.statusCode ?? 400, {error: e.message}); return; }
+      try {
+        const resDone = await oauthManager.complete({
+          code: body.code,
+          state: body.state,
+          iss: body.iss,
+          sessionToken: sess.token
+        });
+        sendJson(res, 200, resDone);
+      } catch (err) {
+        sendJson(res, 400, {error: err.message || 'oauth_complete_failed'});
+      }
+      return;
+    }
+
     // --- Overview & Decisions ---
     if (req.method === 'GET' && pathname === '/api/overview') {
       const items = [];
@@ -422,6 +485,7 @@ export function createCommandCenterServer({
       allDecisions.sort(comparePendingCards);
       sendJson(res, 200, {
         server_time: new Date(now()).toISOString(),
+        oauth_configured: Boolean(oauthManager && oauthManager.defaultMcpUrl),
         projects: items,
         all_decisions: allDecisions
       });
