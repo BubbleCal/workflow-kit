@@ -47,17 +47,30 @@ export function generateLanceDbDashboard({instanceRoot, projectId = 'lancedb', e
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('Invalid dashboard-config.json: expected JSON object');
     }
-    if (parsed.exclude_ids !== undefined && !Array.isArray(parsed.exclude_ids)) {
-      throw new Error('Invalid dashboard-config.json: exclude_ids must be an array');
+    if (parsed.exclude_ids !== undefined) {
+      if (!Array.isArray(parsed.exclude_ids) || parsed.exclude_ids.some(x => typeof x !== 'string' || !x.trim())) {
+        throw new Error('Invalid dashboard-config.json: exclude_ids must be an array of nonempty strings');
+      }
+    }
+    if (parsed.customer_keywords !== undefined) {
+      if (!Array.isArray(parsed.customer_keywords) || parsed.customer_keywords.some(x => typeof x !== 'string' || !x.trim())) {
+        throw new Error('Invalid dashboard-config.json: customer_keywords must be an array of nonempty strings');
+      }
+    }
+    if (parsed.owner_match !== undefined && parsed.owner_match !== null && (typeof parsed.owner_match !== 'string' || !parsed.owner_match.trim())) {
+      throw new Error('Invalid dashboard-config.json: owner_match must be a nonempty string');
     }
     dashCfg = parsed;
   }
   const linearRaw = readJsonSafe(join(instanceRoot, 'exports', 'linear', 'issues.json'));
   const rawIssues = Array.isArray(linearRaw) ? linearRaw : (Array.isArray(linearRaw?.issues) ? linearRaw.issues : []);
+  if (!Array.isArray(excludeIds) || excludeIds.some(x => typeof x !== 'string' || !x.trim())) {
+    throw new Error('Invalid excludeIds: must be an array of nonempty strings');
+  }
   const excludeSet = new Set([
-    ...(Array.isArray(excludeIds) ? excludeIds : []),
+    ...excludeIds,
     ...(Array.isArray(dashCfg.exclude_ids) ? dashCfg.exclude_ids : [])
-  ].map(x => String(x ?? '').trim().toUpperCase()).filter(Boolean));
+  ].map(x => x.trim().toUpperCase()));
   const ownerRegex = ownerMatch || dashCfg.owner_match
     ? new RegExp(String(ownerMatch ?? dashCfg.owner_match).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
     : null;

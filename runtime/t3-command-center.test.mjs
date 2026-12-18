@@ -536,6 +536,10 @@ test('dashboard schema & tracker generator strictly exclude configured confident
   assert.throws(() => generateLanceDbDashboard({instanceRoot: dir}));
   writeFileSync(join(dir, 'dashboard-config.json'), JSON.stringify({exclude_ids: 'CONF-999'}));
   assert.throws(() => generateLanceDbDashboard({instanceRoot: dir}), /exclude_ids must be an array/);
+  writeFileSync(join(dir, 'dashboard-config.json'), JSON.stringify({exclude_ids: [{identifier: 'CONF-999'}]}));
+  assert.throws(() => generateLanceDbDashboard({instanceRoot: dir}), /nonempty strings/);
+  writeFileSync(join(dir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['   ']}));
+  assert.throws(() => generateLanceDbDashboard({instanceRoot: dir}), /nonempty strings/);
 
   const val = validateAndSanitizeDashboard({
     schema_version: 1,
