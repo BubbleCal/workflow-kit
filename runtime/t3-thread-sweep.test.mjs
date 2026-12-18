@@ -147,4 +147,15 @@ test('t3 sweep-candidates CLI fails closed on missing/invalid sources, order-ind
   });
   assert.equal(milestoneRes.settle_candidate_count, 0);
   assert.equal(milestoneRes.excluded_counts.in_inbox_active_or_open, 1);
+
+  // Threads in configured features.side_chat_group ("<Project> Chats") are always excluded even when unpinned.
+  const sideChatRes = evaluateSweepCandidates(
+    [{...completeThread('t-chat', '自由对话'), pinned: false, group: {id: 'g-chats-1', name: 'Demo Chats'}}],
+    {
+      inbox: {},
+      workflowConfig: {features: {side_chat_group: {id: 'g-chats-1', name: 'Demo Chats', pinned: true}}}
+    }
+  );
+  assert.equal(sideChatRes.settle_candidate_count, 0);
+  assert.equal(sideChatRes.excluded_counts.side_chat_group, 1);
 });

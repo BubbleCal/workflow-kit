@@ -329,6 +329,20 @@
       ],
       "default_option": null,
       "options": []
+    },
+    {
+      "id": "2026-12-18-side-chat-group-standard",
+      "introduced_in": "0.9.10",
+      "title": "Standardize pinned `<Project> Chats` interactive Side Chat group (`features.side_chat_group`)",
+      "mode": "auto_apply",
+      "summary": "Adds `features.side_chat_group` (`{id, name: \"<Project> Chats\", pinned: true}`) validation in `t3/init.mjs` and automatic exclusion in `t3 sweep-candidates` and `t3 blocked-candidates`, keeping the Unified Hub standalone at top level (1-click access) while organizing pinned freeform chats under a project-qualified `<Project> Chats` group (seeded with an idle `自由对话` thread if empty).",
+      "when": {},
+      "apply_steps": [
+        "Pull the updated workflow-kit checkout and run `node workflow.mjs test`.",
+        "Record `features.side_chat_group: {id, name: \"<Project> Chats\", pinned: true}` in `t3-workflow.json`, rename/create the pinned `<Project> Chats` group (seeding an idle `自由对话` thread if empty), and keep the Unified Hub standalone at the top level."
+      ],
+      "default_option": null,
+      "options": []
     }
   ]
 }

@@ -119,7 +119,8 @@ test('upgrade-plan reads manifest from targetCommit via git show, deduplicates b
     '2026-12-14-hub-batch-cards-charts-tables',
     '2026-12-14-hub-zero-replay-html-cards',
     '2026-12-18-hub-batch-cards-auto-top-up',
-    '2026-12-18-hub-zero-replay-default'
+    '2026-12-18-hub-zero-replay-default',
+    '2026-12-18-side-chat-group-standard'
   ]);
   assert.deepEqual(plan1.decision_required.map(m => m.id), [
     '2026-12-08-standup-dual-number-lint',

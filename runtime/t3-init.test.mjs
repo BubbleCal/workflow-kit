@@ -131,6 +131,9 @@ test('t3 init validates enabled service role bindings, verification modes, revie
   const badTopUp = baseSpec();
   badTopUp.features.hub_inbox_batch_cards = {enabled: true, batch_size: 3, auto_top_up: 'yes'};
   await assert.rejects(run(badTopUp), /hub_inbox_batch_cards\.auto_top_up/);
+  const badSideChat = baseSpec();
+  badSideChat.features.side_chat_group = {id: '', name: 'Demo Chats'};
+  await assert.rejects(run(badSideChat), /side_chat_group/);
 
   // Ensure failed validations leave target directory clean.
   assert.deepEqual(readdirSync(dir).filter(f => f !== 'spec.json'), []);

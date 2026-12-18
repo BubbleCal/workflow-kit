@@ -55,6 +55,17 @@ function validateFeatures(features, roles) {
     }
   }
 
+  if (features.side_chat_group !== undefined) {
+    const g = features.side_chat_group;
+    if (!isPlainObject(g) || typeof g.id !== 'string' || !g.id.trim() ||
+        typeof g.name !== 'string' || !g.name.trim()) {
+      throw Error('features.side_chat_group requires non-empty string id and name (e.g. "<Project> Chats")');
+    }
+    if (g.pinned !== undefined && typeof g.pinned !== 'boolean') {
+      throw Error('features.side_chat_group.pinned must be a boolean');
+    }
+  }
+
   if (features.standing_services !== undefined) {
     if (!isPlainObject(features.standing_services)) {
       throw Error('features.standing_services must be an object');

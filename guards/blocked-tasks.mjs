@@ -835,6 +835,12 @@ export function evaluateBlockedCandidates(
   const holdRes = [...DEFAULT_BLOCKED_HOLD_PATTERNS, ...preservePatterns].map(p => new RegExp(p, 'i'));
   const inboxState = extractInboxState(inbox, holdRes, effPeriodKey);
   const standingIds = extractStandingServiceIds(workflowConfig);
+  const sideChatGroupId = (() => {
+    const g = workflowConfig.features?.side_chat_group ?? workflowConfig.side_chat_group;
+    return isPlainObject(g) && typeof g.id === 'string' && g.id.trim() ? g.id.trim() : null;
+  })();
+  const isSideChatGroup = row =>
+    Boolean(sideChatGroupId && isPlainObject(row.group) && typeof row.group.id === 'string' && row.group.id.trim() === sideChatGroupId);
 
   // Pass 0: retain PR keys across ALL threads (including settled/excluded owners & singular linkedPullRequest)
   // and resolve one canonical owner per PR so the same PR never routes to two threads.
@@ -873,6 +879,7 @@ export function evaluateBlockedCandidates(
       row.isStandingService === true ||
       row.pinned === true ||
       row.isPinned === true ||
+      isSideChatGroup(row) ||
       isSubagent(row) ||
       row.isReadOnlyWatch === true ||
       row.isExternalPrWatch === true;
@@ -1183,6 +1190,10 @@ export function evaluateBlockedCandidates(
     }
     if (row.pinned === true || row.isPinned === true) {
       exclude('pinned');
+      continue;
+    }
+    if (isSideChatGroup(row)) {
+      exclude('side_chat_group');
       continue;
     }
     if (isSubagent(row)) {

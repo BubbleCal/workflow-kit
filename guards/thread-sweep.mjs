@@ -58,6 +58,16 @@ function extractStandingServiceIds(workflowConfig) {
   return ids;
 }
 
+function extractSideChatGroupId(workflowConfig) {
+  if (!isPlainObject(workflowConfig)) return null;
+  const g = workflowConfig.features?.side_chat_group ?? workflowConfig.side_chat_group;
+  return isPlainObject(g) && typeof g.id === 'string' && g.id.trim() ? g.id.trim() : null;
+}
+
+function isInGroup(row, groupId) {
+  return Boolean(groupId && isPlainObject(row.group) && typeof row.group.id === 'string' && row.group.id.trim() === groupId);
+}
+
 function parseEventTimeMs(item) {
   for (const key of ['forwarded_at', 'settled_at', 'resolved_at', 'reported_at', 'updated_at']) {
     if (typeof item[key] === 'string' && item[key].trim()) {
@@ -275,6 +285,7 @@ export function evaluateSweepCandidates(threadsInput, {inbox, workflowConfig, tr
   const patterns = [...DEFAULT_PRESERVE_PATTERNS, ...preservePatterns];
   const preserveRes = patterns.map(pat => new RegExp(pat, 'i'));
   const standingIds = extractStandingServiceIds(workflowConfig);
+  const sideChatGroupId = extractSideChatGroupId(workflowConfig);
   const {activeHold, explicitHold, resolvedClosure} = extractInboxSets(inbox, preserveRes);
   const trainIndex = extractTrainIndex(train);
 
@@ -305,6 +316,10 @@ export function evaluateSweepCandidates(threadsInput, {inbox, workflowConfig, tr
     }
     if (row.pinned === true || row.isPinned === true) {
       exclude(tid, title, 'pinned');
+      continue;
+    }
+    if (isInGroup(row, sideChatGroupId)) {
+      exclude(tid, title, 'side_chat_group');
       continue;
     }
     if (activeHold.has(tid)) {
