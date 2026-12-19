@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import {execFileSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
 import {chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {generateSigningKeypair} from '../t3/web-decision-batch.mjs';
 import {createCommandCenterServer} from './server.mjs';
-import {CommandCenterStore} from './store.mjs';
+import {CommandCenterStore, isValidPassword} from './store.mjs';
 import {syncAllProjects} from './sync.mjs';
 import {T3OAuthManager} from './t3-oauth.mjs';
 import {CommandCenterTransport} from './transport.mjs';
@@ -100,11 +101,46 @@ if (cmd === 'init') {
   process.exit(0);
 }
 
-if (cmd === 'pair') {
+if (cmd === 'set-password') {
+  const useGenerate = args.includes('--generate');
+  const useStdin = args.includes('--stdin');
+  const outFile = opt('out-file');
+  const revokeFlag = args.includes('--revoke-sessions')
+    ? true
+    : (args.includes('--keep-sessions') ? false : null);
+  let password = '';
+  if (useGenerate && useStdin) {
+    throw Error('Pass either --generate or --stdin, not both');
+  } else if (useGenerate) {
+    password = randomBytes(24).toString('base64url');
+  } else if (useStdin) {
+    password = readFileSync(0, 'utf8').replace(/\r?\n$/, '');
+  } else {
+    throw Error('Usage: set-password [--data-dir <dir>] (--generate | --stdin) [--out-file <path>] [--revoke-sessions|--keep-sessions]');
+  }
+  if (!isValidPassword(password)) {
+    throw Error('Password must have at least 12 non-whitespace characters (max 1024)');
+  }
+  let resolvedOut = null;
+  if (outFile) {
+    // Write `--out-file` atomically BEFORE committing the password rotation to SQLite so a
+    // file-write failure can never lock the operator out of a newly generated password.
+    resolvedOut = resolve(outFile);
+    const tmpOut = `${resolvedOut}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmpOut, password + '\n', {mode: 0o600});
+    chmodSync(tmpOut, 0o600);
+    renameSync(tmpOut, resolvedOut);
+  }
   const store = new CommandCenterStore(dbPath);
-  const res = store.createPairingCode();
+  const res = store.setPassword(password, {revokeSessions: revokeFlag});
   store.close();
-  console.log(JSON.stringify(res, null, 2));
+  if (resolvedOut) {
+    console.log(JSON.stringify({...res, out_file: resolvedOut}, null, 2));
+  } else if (useGenerate) {
+    console.log(JSON.stringify({...res, password}, null, 2));
+  } else {
+    console.log(JSON.stringify(res, null, 2));
+  }
   process.exit(0);
 }
 
@@ -178,7 +214,7 @@ if (cmd === 'serve') {
   console.log(JSON.stringify({
     commands: [
       'init [--data-dir <dir>] [--hostname <host>] [--lan-ip <ip>] [--port 8760]',
-      'pair [--data-dir <dir>]',
+      'set-password [--data-dir <dir>] (--generate | --stdin) [--out-file <path>] [--revoke-sessions|--keep-sessions]',
       'revoke-sessions [--data-dir <dir>]',
       'serve [--data-dir <dir>] [--host 0.0.0.0] [--port 8760]'
     ]

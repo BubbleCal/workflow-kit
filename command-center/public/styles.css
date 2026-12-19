@@ -61,8 +61,8 @@ body {
 .auth-card h1 { margin: 8px 0 8px; font-size: 22px; }
 .auth-hint { color: var(--muted); font-size: 13px; margin: 0 0 20px; }
 .auth-hint code { font-family: var(--mono); background: var(--surface-2); padding: 2px 6px; border-radius: 5px; font-size: 12px; }
-#pair-form { display: flex; flex-direction: column; gap: 12px; }
-#pair-input {
+#login-form { display: flex; flex-direction: column; gap: 12px; }
+#login-username, #login-password {
   width: 100%;
   padding: 11px 13px;
   background: var(--bg);
@@ -72,6 +72,7 @@ body {
   font-family: var(--mono);
   font-size: 14px;
 }
+#login-username { color: var(--muted); opacity: 0.85; }
 .auth-error { margin-top: 12px; color: var(--danger); font-size: 13px; }
 
 /* App Shell */

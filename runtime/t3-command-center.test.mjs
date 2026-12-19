@@ -16,7 +16,7 @@ import {
 } from '../t3/web-decision-batch.mjs';
 import {validateAndSanitizeDashboard} from '../command-center/dashboard-schema.mjs';
 import {generateLanceDbDashboard, generateOssDashboard} from '../command-center/generators/index.mjs';
-import {CommandCenterStore} from '../command-center/store.mjs';
+import {CommandCenterStore, RATE_LIMIT_LOCKOUT_MS, verifyPasswordHash} from '../command-center/store.mjs';
 import {syncSshHostProjects} from '../command-center/sync.mjs';
 import {T3OAuthManager} from '../command-center/t3-oauth.mjs';
 import {CommandCenterTransport, formatWebDecisionBatchMessage} from '../command-center/transport.mjs';
@@ -764,7 +764,7 @@ test('Ed25519 verification, 15m max lifetime, post-expiry durable conflict recei
   assert.equal(ack.removed, 1);
 });
 
-test('Command Center server enforces fail-closed HTTPS on LAN, IP allowlist, pairing lockout, CSRF, atomic reservation, queue-only MCP, and startup recovery', async t => {
+test('Command Center server enforces fail-closed HTTPS on LAN, IP allowlist, fixed-password auth & lockout, CSRF, atomic reservation, queue-only MCP, and startup recovery', async t => {
   // 1) Fail-closed HTTPS on non-loopback bind
   assert.throws(() => createCommandCenterServer({host: '0.0.0.0', port: 0, tls: null}), /non-loopback bind requires HTTPS/);
   // 2) IP allowlist
@@ -835,31 +835,73 @@ test('Command Center server enforces fail-closed HTTPS on LAN, IP allowlist, pai
   t.after(() => srv.stop());
   const base = `http://127.0.0.1:${port}`;
 
-  // Pairing + lockout after 5 bad tries (use separate IP check via store directly, and test valid pairing over HTTP)
-  const {code} = store.createPairingCode();
-  const badPair = await fetch(`${base}/api/auth/pair`, {
+  // Unconfigured fixed password fails closed with 503; legacy /api/auth/pair is removed (401/404).
+  const uncfgLogin = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', Origin: base},
-    body: JSON.stringify({code: 'wrong'})
+    body: JSON.stringify({password: 'correct-horse-battery-staple'})
   });
-  assert.equal(badPair.status, 401);
+  assert.equal(uncfgLogin.status, 503);
+  const removedPair = await fetch(`${base}/api/auth/pair`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Origin: base},
+    body: JSON.stringify({code: 'legacy'})
+  });
+  assert.equal(removedPair.status, 401);
 
-  const goodPair = await fetch(`${base}/api/auth/pair`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', Origin: base},
-    body: JSON.stringify({code})
-  });
-  assert.equal(goodPair.status, 200);
-  const cookie = goodPair.headers.get('set-cookie').split(';')[0];
-  const {csrf_token} = await goodPair.json();
+  // Short or whitespace-only passwords (< 12 non-whitespace chars) rejected; strong fixed password uses salted scrypt + timingSafeEqual.
+  assert.throws(() => store.setPassword('too-short'), /at least 12 non-whitespace/);
+  assert.throws(() => store.setPassword('                '), /at least 12 non-whitespace/);
+  const fixedPw = 'command-center-test-password-2026!';
+  const setRes = store.setPassword(fixedPw);
+  assert.equal(setRes.ok, true);
+  assert.equal(setRes.rotated, false);
 
-  // Single-use pairing code cannot be reused!
-  const replayPair = await fetch(`${base}/api/auth/pair`, {
+  const badLogin = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', Origin: base},
-    body: JSON.stringify({code})
+    body: JSON.stringify({password: 'wrong-password-1234'})
   });
-  assert.equal(replayPair.status, 401);
+  assert.equal(badLogin.status, 401);
+
+  // 5 consecutive failures from an IP trigger 15m lockout (429 rate_limited); after expiry, counter resets cleanly!
+  let fakeClock = Date.now();
+  const rlStore = new CommandCenterStore(join(dir, 'rl-test.sqlite'), {now: () => fakeClock});
+  t.after(() => rlStore.close());
+  rlStore.setPassword(fixedPw);
+  for (let i = 0; i < 5; i++) {
+    const r = rlStore.authenticatePassword('wrong-password-1234', '192.168.1.99');
+    assert.equal(r.ok, false);
+  }
+  const lockedRes = rlStore.authenticatePassword(fixedPw, '192.168.1.99');
+  assert.equal(lockedRes.ok, false);
+  assert.equal(lockedRes.reason, 'rate_limited');
+  // Advance past lockout window: first subsequent failure MUST NOT immediately re-lock!
+  fakeClock += RATE_LIMIT_LOCKOUT_MS + 1000;
+  const afterExpFail = rlStore.authenticatePassword('wrong-password-1234', '192.168.1.99');
+  assert.equal(afterExpFail.ok, false);
+  assert.equal(afterExpFail.reason, 'invalid_password');
+  const afterExpGood = rlStore.authenticatePassword(fixedPw, '192.168.1.99');
+  assert.equal(afterExpGood.ok, true);
+  // Malformed non-power-of-2 scrypt N returns false cleanly instead of throwing ERR_CRYPTO_INVALID_SCRYPT_PARAMS!
+  assert.equal(verifyPasswordHash(fixedPw, `scrypt$16385$8$1$${'a'.repeat(32)}$${'b'.repeat(128)}`), false);
+
+  const goodLogin = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Origin: base},
+    body: JSON.stringify({password: fixedPw})
+  });
+  assert.equal(goodLogin.status, 200);
+  const cookie = goodLogin.headers.get('set-cookie').split(';')[0];
+  const {csrf_token} = await goodLogin.json();
+
+  // Fixed password works across multiple logins/devices (not single-use!).
+  const secondLogin = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Origin: base},
+    body: JSON.stringify({password: fixedPw})
+  });
+  assert.equal(secondLogin.status, 200);
 
   // Missing CSRF rejected with 403
   const noCsrf = await fetch(`${base}/api/sync`, {method: 'POST', headers: {Cookie: cookie, Origin: base}});
@@ -1127,10 +1169,11 @@ test('startup crash recovery, fail-closed 503 unconfigured transport, manual unk
   const {port} = await srv.start();
   t.after(() => srv.stop());
   const base = `http://127.0.0.1:${port}`;
-  const {code} = store.createPairingCode();
-  const pairResp = await fetch(`${base}/api/auth/pair`, {method: 'POST', headers: {'Content-Type': 'application/json', Origin: base}, body: JSON.stringify({code})});
-  const cookie = pairResp.headers.get('set-cookie').split(';')[0];
-  const {csrf_token} = await pairResp.json();
+  const testPw = 'command-center-crash-test-2026!';
+  store.setPassword(testPw);
+  const loginResp = await fetch(`${base}/api/auth/login`, {method: 'POST', headers: {'Content-Type': 'application/json', Origin: base}, body: JSON.stringify({password: testPw})});
+  const cookie = loginResp.headers.get('set-cookie').split(';')[0];
+  const {csrf_token} = await loginResp.json();
   const uncfgResp = await fetch(`${base}/api/submissions`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', Cookie: cookie, Origin: base, 'X-CC-CSRF': csrf_token},

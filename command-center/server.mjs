@@ -380,19 +380,21 @@ export function createCommandCenterServer({
     if (req.method === 'GET' && pathname === '/api/auth/me') {
       const sess = getSession(req);
       if (!sess) {
-        sendJson(res, 200, {authenticated: false});
+        sendJson(res, 200, {authenticated: false, auth_mode: 'password', password_configured: store.hasPassword()});
         return;
       }
-      sendJson(res, 200, {authenticated: true, csrf_token: sess.csrf_token, expires_at: sess.expires_at});
+      sendJson(res, 200, {authenticated: true, auth_mode: 'password', csrf_token: sess.csrf_token, expires_at: sess.expires_at});
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/api/auth/pair') {
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
       let body;
       try { body = await readJsonBody(req); } catch (e) { sendJson(res, e.statusCode ?? 400, {error: e.message}); return; }
-      const result = store.redeemPairingCode(body.code, normalizeClientIp(clientIp));
+      const result = store.authenticatePassword(body.password, normalizeClientIp(clientIp));
       if (!result.ok) {
-        const status = result.reason === 'rate_limited' ? 429 : 401;
+        const status = result.reason === 'rate_limited'
+          ? 429
+          : (result.reason === 'password_not_configured' ? 503 : 401);
         sendJson(res, status, {error: result.reason, locked_until: result.locked_until ?? null});
         return;
       }

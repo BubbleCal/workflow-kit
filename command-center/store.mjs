@@ -1,4 +1,4 @@
-import {createHash, randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
+import {createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -7,9 +7,52 @@ const sha256 = v => createHash('sha256').update(String(v)).digest('hex');
 
 export const SESSION_IDLE_TTL_MS = 8 * 60 * 60 * 1000; // 8h
 export const SESSION_HARD_TTL_MS = 24 * 60 * 60 * 1000; // 24h
-export const PAIRING_TTL_MS = 5 * 60 * 1000; // 5m
 export const RATE_LIMIT_MAX_FAILS = 5;
 export const RATE_LIMIT_LOCKOUT_MS = 15 * 60 * 1000; // 15m
+export const MIN_PASSWORD_LENGTH = 12;
+export const MAX_PASSWORD_LENGTH = 1024;
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEYLEN = 64;
+
+export function isValidPassword(password) {
+  return typeof password === 'string' &&
+    password.trim().length >= MIN_PASSWORD_LENGTH &&
+    password.length <= MAX_PASSWORD_LENGTH;
+}
+
+export function hashPassword(password) {
+  if (!isValidPassword(password)) {
+    throw Error(`Password must be a string with at least ${MIN_PASSWORD_LENGTH} non-whitespace characters (max ${MAX_PASSWORD_LENGTH})`);
+  }
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(password, salt, SCRYPT_KEYLEN, {N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P}).toString('hex');
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${derived}`;
+}
+
+export function verifyPasswordHash(password, storedHash) {
+  if (!isValidPassword(password)) return false;
+  if (typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  const N = Number(parts[1]);
+  const r = Number(parts[2]);
+  const p = Number(parts[3]);
+  const salt = parts[4];
+  const expectedHex = parts[5];
+  const isPow2 = Number.isInteger(N) && N > 0 && (N & (N - 1)) === 0;
+  if (!isPow2 || N < SCRYPT_N || N > 65536 || r !== SCRYPT_R || p !== SCRYPT_P || !/^[0-9a-f]{32}$/i.test(salt) || !/^[0-9a-f]{128}$/i.test(expectedHex)) {
+    return false;
+  }
+  try {
+    const expected = Buffer.from(expectedHex, 'hex');
+    const actual = scryptSync(password, salt, SCRYPT_KEYLEN, {N, r, p});
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
 
 export class CommandCenterStore {
   constructor(dbPath, {now = () => Date.now()} = {}) {
@@ -27,12 +70,10 @@ export class CommandCenterStore {
         revoked INTEGER NOT NULL DEFAULT 0
       );
 
-      CREATE TABLE IF NOT EXISTS pairing_tokens (
-        id TEXT PRIMARY KEY,
-        token_hash TEXT UNIQUE NOT NULL,
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL,
-        used_at INTEGER
+      CREATE TABLE IF NOT EXISTS auth_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS auth_rate_limits (
@@ -119,17 +160,35 @@ export class CommandCenterStore {
     }
   }
 
-  // --- Pairing, Rate Limiting & Sessions ---
+  // --- Fixed Password Auth, Rate Limiting & Sessions ---
 
-  createPairingCode({ttlMs = PAIRING_TTL_MS} = {}) {
+  hasPassword() {
+    const row = this.db.prepare("SELECT value FROM auth_settings WHERE key = 'password_hash'").get();
+    return Boolean(row && typeof row.value === 'string' && row.value.startsWith('scrypt$'));
+  }
+
+  setPassword(password, {revokeSessions = null} = {}) {
+    const hash = hashPassword(password);
     const t = this.now();
-    // 128-bit single-use random pairing secret formatted in readable groups.
-    const raw = randomBytes(16).toString('hex');
-    const code = `${raw.slice(0, 8)}-${raw.slice(8, 16)}-${raw.slice(16, 24)}-${raw.slice(24, 32)}`;
-    const id = randomUUID();
-    this.db.prepare('INSERT INTO pairing_tokens (id, token_hash, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, NULL)')
-      .run(id, sha256(code), t, t + ttlMs);
-    return {id, code, expires_at: new Date(t + ttlMs).toISOString()};
+    const hadPrevious = this.hasPassword();
+    const shouldRevoke = revokeSessions === null ? hadPrevious : Boolean(revokeSessions);
+    let revokedCount = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare(
+        "INSERT INTO auth_settings (key, value, updated_at) VALUES ('password_hash', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+      ).run(hash, t);
+      if (shouldRevoke) {
+        revokedCount = this.db.prepare('UPDATE sessions SET revoked = 1 WHERE revoked = 0').run().changes;
+      }
+      // Clear any stale failed-login lockouts after an intentional admin password reset.
+      this.db.prepare('DELETE FROM auth_rate_limits').run();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return {ok: true, password_configured: true, rotated: hadPrevious, revoked_sessions: revokedCount};
   }
 
   checkRateLimit(ip) {
@@ -145,7 +204,8 @@ export class CommandCenterStore {
   recordAuthFailure(ip) {
     const t = this.now();
     const row = this.db.prepare('SELECT failed_count, locked_until FROM auth_rate_limits WHERE ip = ?').get(ip);
-    const prev = row && (!row.locked_until || row.locked_until <= t) ? row.failed_count : 0;
+    // Reset counter once a prior lockout has expired so the next failure starts a fresh window.
+    const prev = row && !row.locked_until ? row.failed_count : 0;
     const next = prev + 1;
     const lockedUntil = next >= RATE_LIMIT_MAX_FAILS ? t + RATE_LIMIT_LOCKOUT_MS : null;
     this.db.prepare(
@@ -158,34 +218,16 @@ export class CommandCenterStore {
     this.db.prepare('DELETE FROM auth_rate_limits WHERE ip = ?').run(ip);
   }
 
-  redeemPairingCode(code, ip) {
+  authenticatePassword(password, ip) {
     const rl = this.checkRateLimit(ip);
     if (!rl.allowed) return {ok: false, reason: 'rate_limited', locked_until: rl.locked_until};
-    const t = this.now();
-    const normalized = String(code ?? '').trim().toLowerCase();
-    if (!normalized) {
-      this.recordAuthFailure(ip);
-      return {ok: false, reason: 'invalid_code'};
+    const row = this.db.prepare("SELECT value FROM auth_settings WHERE key = 'password_hash'").get();
+    if (!row || typeof row.value !== 'string') {
+      return {ok: false, reason: 'password_not_configured'};
     }
-    const candidateHash = Buffer.from(sha256(normalized), 'hex');
-    const active = this.db.prepare('SELECT id, token_hash, expires_at FROM pairing_tokens WHERE used_at IS NULL AND expires_at > ?').all(t);
-
-    let matchedId = null;
-    for (const row of active) {
-      const stored = Buffer.from(row.token_hash, 'hex');
-      if (stored.length === candidateHash.length && timingSafeEqual(stored, candidateHash)) {
-        matchedId = row.id;
-      }
-    }
-    if (!matchedId) {
+    if (!isValidPassword(password) || !verifyPasswordHash(password, row.value)) {
       this.recordAuthFailure(ip);
-      return {ok: false, reason: 'invalid_or_expired_code'};
-    }
-
-    const updated = this.db.prepare('UPDATE pairing_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL').run(t, matchedId);
-    if (updated.changes !== 1) {
-      this.recordAuthFailure(ip);
-      return {ok: false, reason: 'code_already_used'};
+      return {ok: false, reason: 'invalid_password'};
     }
     this.clearAuthFailures(ip);
     const session = this.createSession();

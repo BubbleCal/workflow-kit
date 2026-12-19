@@ -103,7 +103,7 @@ function readOnlyLabel(reason) {
 function showAuthGate() {
   $('app-shell').classList.add('hidden');
   $('auth-gate').classList.remove('hidden');
-  $('pair-input').focus();
+  $('login-password').focus();
 }
 
 function showAppShell() {
@@ -981,18 +981,22 @@ async function submitSelections() {
 }
 
 // --- Event Wiring ---
-$('pair-form').addEventListener('submit', async e => {
+$('login-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const errEl = $('pair-error');
+  const errEl = $('login-error');
   errEl.classList.add('hidden');
   try {
-    const res = await api('/api/auth/pair', {method: 'POST', body: {code: $('pair-input').value.trim()}});
+    const res = await api('/api/auth/login', {method: 'POST', body: {password: $('login-password').value}});
     state.csrfToken = res.csrf_token;
-    $('pair-input').value = '';
+    $('login-password').value = '';
     showAppShell();
     await loadOverview();
   } catch (err) {
-    errEl.textContent = err.message === 'rate_limited' ? '尝试过多，请 15 分钟后重试' : '配对码无效或已过期，请重新生成';
+    errEl.textContent = err.message === 'rate_limited'
+      ? '尝试过多，请 15 分钟后重试'
+      : (err.message === 'password_not_configured'
+          ? '尚未配置访问密码，请在主机运行 cli.mjs set-password'
+          : '密码错误，请重试');
     errEl.classList.remove('hidden');
   }
 });

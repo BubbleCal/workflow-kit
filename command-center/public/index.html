@@ -10,13 +10,14 @@
   <div id="auth-gate" class="auth-gate hidden">
     <div class="auth-card">
       <div class="auth-brand">Workflow Command Center</div>
-      <h1>输入配对码登录</h1>
-      <p class="auth-hint">在 Mac mini 终端运行 <code>node workflow-kit-t3code/command-center/cli.mjs pair</code> 获取 5 分钟一次性配对码。</p>
-      <form id="pair-form">
-        <input id="pair-input" type="password" autocomplete="off" placeholder="xxxxxxxx-xxxxxxxx-xxxxxxxx-xxxxxxxx" required />
-        <button id="pair-submit" type="submit" class="btn primary">验证并进入总台</button>
+      <h1>输入密码登录</h1>
+      <p class="auth-hint">使用固定访问密码登录决策总台（支持 Bitwarden 自动填充）。</p>
+      <form id="login-form" method="post" action="/api/auth/login" autocomplete="on">
+        <input id="login-username" name="username" type="text" autocomplete="username" value="command-center" readonly class="auth-username" aria-label="账号" />
+        <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="输入访问密码" required />
+        <button id="login-submit" type="submit" class="btn primary">登录并进入总台</button>
       </form>
-      <div id="pair-error" class="auth-error hidden"></div>
+      <div id="login-error" class="auth-error hidden"></div>
     </div>
   </div>
 
