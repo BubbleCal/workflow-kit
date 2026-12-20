@@ -1464,12 +1464,16 @@ test('Gate 2 dashboard regressions: full exclusion sweep, 1MiB round-trip budget
   pins.run('T3-506', 'poly:imp-input-blocked', 'settled', JSON.stringify({title: 'Synthetic frontier study B', objective: 'Stage-1 study'}), 1796000005000);
   pins.run('T3-507B', 'poly:imp-closed-stoploss', 'settled', JSON.stringify({title: 'Suffixed task closed', objective: 'Stage-1 study'}), 1796000006000);
   pins.run('T3-508', 'poly:paper-service-restart', 'settled', JSON.stringify({title: 'Restart paper.service in release-controller', objective: 'Ops maintenance'}), 1796000007000);
+  pins.run('T3-508B', 'poly:paper-service-restart-plain', 'settled', JSON.stringify({title: 'Restart paper service', objective: 'Ops maintenance'}), 1796000007100);
+  pins.run('T3-508C', 'poly:paper-service-restart-assigned', 'assigned', JSON.stringify({title: 'Restart paper service', objective: 'Ops maintenance'}), 1796000007200);
   pins.run('T3-509', 'poly:stage2-obs', 'assigned', JSON.stringify({title: 'Stage-2 forward paper study with observability metrics', objective: 'Stage-2 evaluation'}), 1796000008000);
   pdb.close();
   mkdirSync(join(pDir, 'tasks', 'T3-507B'), {recursive: true});
   mkdirSync(join(pDir, 'tasks', 'T3-508'), {recursive: true});
+  mkdirSync(join(pDir, 'tasks', 'T3-508B'), {recursive: true});
   writeFileSync(join(pDir, 'tasks', 'T3-507B', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
   writeFileSync(join(pDir, 'tasks', 'T3-508', 'result.json'), JSON.stringify({status: 'PRODUCTION_DEPLOYED_VERIFIED'}));
+  writeFileSync(join(pDir, 'tasks', 'T3-508B', 'result.json'), JSON.stringify({status: 'PRODUCTION_DEPLOYED_VERIFIED'}));
   writeFileSync(join(pDir, 'tasks', 'T3-501', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
   writeFileSync(join(pDir, 'tasks', 'T3-501', 'result.json'), JSON.stringify({verdict: 'NO_PROMOTION', live_impact: 'NONE'}));
   writeFileSync(join(pDir, 'tasks', 'T3-501B', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
@@ -1494,6 +1498,8 @@ test('Gate 2 dashboard regressions: full exclusion sweep, 1MiB round-trip budget
   assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-503' && r.group === '工程与运维'));
   assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-504' && r.group === '工程与运维'));
   assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-508' && r.group === '工程与运维'));
+  assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-508B' && r.group === '工程与运维'));
+  assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-508C' && r.group === '工程与运维'));
 
   // 4) Adversarial byte-budget stress for Polymarket (300 huge candidates) and OSS (200 huge PRs) -> NEVER returns null & passes re-validation!
   const pStressDir = mkdtempSync(join(tmpdir(), 'wf-g2-poly-stress-'));
