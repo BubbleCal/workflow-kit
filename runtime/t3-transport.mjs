@@ -48,8 +48,9 @@ export class T3McpClient {
     try{await this.connection;}catch(error){this.connection=null;throw error;}
   }
   async call(name,args={}){
-    const readOnly=['orchestrator_capabilities','t3_thread_list','t3_thread_read','t3_thread_wait'];
-    if(!readOnly.includes(name)&&!(this.allowWrites&&name==='t3_thread_send'))throw new Error('T3 adapter is read-only; cutover is not enabled');
+    const readOnly=['orchestrator_capabilities','t3_thread_list','t3_thread_read','t3_thread_wait','list_scheduled_tasks'];
+    const writable=['t3_thread_send','t3_thread_organize'];
+    if(!readOnly.includes(name)&&!(this.allowWrites&&writable.includes(name)))throw new Error('T3 adapter is read-only; cutover is not enabled');
     await this.connect();const r=await this.rpc('tools/call',{name,arguments:args});
     if(r?.isError)throw new Error(`T3 tool ${name} rejected the operation; retain its receipt`);
     if(r?.structuredContent)return r.structuredContent;

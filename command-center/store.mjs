@@ -59,6 +59,9 @@ export class CommandCenterStore {
     mkdirSync(dirname(dbPath), {recursive: true, mode: 0o700});
     this.db = new DatabaseSync(dbPath, {timeout: 5000});
     this.now = now;
+    // Tracks projects whose policy has been freshly refreshed & verified in THIS process
+    // so cached waiting data from a prior run is NEVER exposed before startup policy refresh completes!
+    this.policyVerifiedProjects = new Set();
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
@@ -125,7 +128,67 @@ export class CommandCenterStore {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_active_web_item
         ON web_submission_items(project_id, event_key)
         WHERE status IN ('reserved', 'sending', 'dispatched', 'unknown');
+
+      CREATE TABLE IF NOT EXISTS waiting_snapshots (
+        project_id TEXT PRIMARY KEY,
+        policy_hash TEXT,
+        policy_error TEXT,
+        generation INTEGER NOT NULL DEFAULT 0,
+        continuation_cursor TEXT,
+        payload_json TEXT,
+        summary_json TEXT,
+        synced_at INTEGER,
+        sync_error TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS thread_read_cache (
+        project_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        thread_updated_at TEXT NOT NULL,
+        policy_hash TEXT NOT NULL,
+        excerpt_json TEXT NOT NULL,
+        cached_at INTEGER NOT NULL,
+        last_attempt_at INTEGER NOT NULL,
+        fail_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (project_id, thread_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS waiting_actions (
+        action_id TEXT PRIMARY KEY,
+        client_action_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        client_request_id TEXT UNIQUE NOT NULL,
+        note TEXT,
+        snoozed_until TEXT,
+        snooze_hours REAL,
+        status TEXT NOT NULL,
+        receipt_json TEXT,
+        error_code TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(project_id, thread_id, client_action_id)
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_active_waiting_action
+        ON waiting_actions(project_id, thread_id)
+        WHERE status IN ('reserved', 'sending', 'unknown');
     `);
+    const snapCols = new Set(this.db.prepare('PRAGMA table_info(project_snapshots)').all().map(c => c.name));
+    if (!snapCols.has('policy_json')) {
+      this.db.exec('ALTER TABLE project_snapshots ADD COLUMN policy_json TEXT');
+    }
+    if (!snapCols.has('issued_sync_seq')) {
+      this.db.exec('ALTER TABLE project_snapshots ADD COLUMN issued_sync_seq INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!snapCols.has('applied_sync_seq')) {
+      this.db.exec('ALTER TABLE project_snapshots ADD COLUMN applied_sync_seq INTEGER NOT NULL DEFAULT 0');
+    }
+    const waitActCols = new Set(this.db.prepare('PRAGMA table_info(waiting_actions)').all().map(c => c.name));
+    if (!waitActCols.has('snooze_hours')) {
+      this.db.exec('ALTER TABLE waiting_actions ADD COLUMN snooze_hours REAL');
+    }
   }
 
   close() {
@@ -152,8 +215,20 @@ export class CommandCenterStore {
         "UPDATE web_submissions SET status = 'unknown', error_code = 'server_restarted_during_send', updated_at = ? WHERE status = 'sending'"
       ).run(t);
 
+      const waitingRolledBack = this.db.prepare(
+        "UPDATE waiting_actions SET status = 'failed_before_send', error_code = 'server_restarted_before_send', updated_at = ? WHERE status = 'reserved'"
+      ).run(t).changes;
+      const waitingUnknown = this.db.prepare(
+        "UPDATE waiting_actions SET status = 'unknown', error_code = 'server_restarted_during_send', updated_at = ? WHERE status = 'sending'"
+      ).run(t).changes;
+
       this.db.exec('COMMIT');
-      return {rolled_back_reserved: rolledBack, recovered_unknown: unknownCount};
+      return {
+        rolled_back_reserved: rolledBack,
+        recovered_unknown: unknownCount,
+        waiting_rolled_back: waitingRolledBack,
+        waiting_recovered_unknown: waitingUnknown
+      };
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
@@ -271,31 +346,86 @@ export class CommandCenterStore {
 
   // --- Project Snapshots ---
 
-  saveProjectSnapshot(projectId, {inbox, webState, dashboard, syncError = null, webStateSynced = false}) {
+  beginProjectSync(projectId) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT issued_sync_seq, applied_sync_seq FROM project_snapshots WHERE project_id = ?').get(projectId);
+      const nextSeq = Math.max(row?.issued_sync_seq ?? 0, row?.applied_sync_seq ?? 0) + 1;
+      if (!row) {
+        this.db.prepare(`
+          INSERT INTO project_snapshots (project_id, inbox_json, web_state_json, dashboard_json, policy_json, synced_at, sync_error, web_state_synced, issued_sync_seq, applied_sync_seq)
+          VALUES (?, NULL, NULL, NULL, NULL, NULL, NULL, 0, ?, 0)
+        `).run(projectId, nextSeq);
+      } else {
+        this.db.prepare('UPDATE project_snapshots SET issued_sync_seq = ? WHERE project_id = ?').run(nextSeq, projectId);
+      }
+      this.db.exec('COMMIT');
+      return nextSeq;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  saveProjectSnapshot(projectId, {inbox, webState, dashboard, policy, syncError = null, webStateSynced = false, syncSeq = null}) {
     const t = this.now();
-    const prev = this.getProjectSnapshot(projectId);
-    // Preserve last-known-good JSON when a transient sync error occurs.
-    const nextInbox = inbox !== undefined ? (inbox ? JSON.stringify(inbox) : null) : (prev?.inbox_json ?? null);
-    const nextWebState = webState !== undefined ? (webState ? JSON.stringify(webState) : null) : (prev?.web_state_json ?? null);
-    const nextDashboard = dashboard !== undefined ? (dashboard ? JSON.stringify(dashboard) : null) : (prev?.dashboard_json ?? null);
-    const nextSyncedAt = syncError ? (prev?.synced_at ?? null) : t;
-    const nextWebStateSynced = syncError ? (prev?.web_state_synced ?? 0) : (webStateSynced ? 1 : 0);
+    let shouldReconcile = false;
+    let appliedSeq = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prev = this.db.prepare('SELECT * FROM project_snapshots WHERE project_id = ?').get(projectId);
+      const curIssued = prev?.issued_sync_seq ?? 0;
+      const curApplied = prev?.applied_sync_seq ?? 0;
+      if (syncSeq !== null && syncSeq !== undefined && syncSeq < curApplied) {
+        this.db.exec('ROLLBACK');
+        return {saved: false, superseded: true, applied_sync_seq: curApplied};
+      }
+      appliedSeq = (syncSeq !== null && syncSeq !== undefined)
+        ? Math.max(curApplied, syncSeq)
+        : Math.max(curIssued, curApplied) + 1;
+      const nextIssued = Math.max(curIssued, appliedSeq);
 
-    this.db.prepare(`
-      INSERT INTO project_snapshots (project_id, inbox_json, web_state_json, dashboard_json, synced_at, sync_error, web_state_synced)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(project_id) DO UPDATE SET
-        inbox_json = excluded.inbox_json,
-        web_state_json = excluded.web_state_json,
-        dashboard_json = excluded.dashboard_json,
-        synced_at = excluded.synced_at,
-        sync_error = excluded.sync_error,
-        web_state_synced = excluded.web_state_synced
-    `).run(projectId, nextInbox, nextWebState, nextDashboard, nextSyncedAt, syncError, nextWebStateSynced);
+      // Preserve last-known-good JSON when a transient sync error occurs.
+      const nextInbox = inbox !== undefined ? (inbox ? JSON.stringify(inbox) : null) : (prev?.inbox_json ?? null);
+      const nextWebState = webState !== undefined ? (webState ? JSON.stringify(webState) : null) : (prev?.web_state_json ?? null);
+      const nextDashboard = dashboard !== undefined ? (dashboard ? JSON.stringify(dashboard) : null) : (prev?.dashboard_json ?? null);
+      const nextPolicy = policy !== undefined ? (policy ? JSON.stringify(policy) : null) : (prev?.policy_json ?? null);
+      const nextSyncedAt = syncError ? (prev?.synced_at ?? null) : t;
+      const nextWebStateSynced = syncError ? (prev?.web_state_synced ?? 0) : (webStateSynced ? 1 : 0);
 
-    if (!syncError && inbox) {
+      this.db.prepare(`
+        INSERT INTO project_snapshots (project_id, inbox_json, web_state_json, dashboard_json, policy_json, synced_at, sync_error, web_state_synced, issued_sync_seq, applied_sync_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(project_id) DO UPDATE SET
+          inbox_json = excluded.inbox_json,
+          web_state_json = excluded.web_state_json,
+          dashboard_json = excluded.dashboard_json,
+          policy_json = excluded.policy_json,
+          synced_at = excluded.synced_at,
+          sync_error = excluded.sync_error,
+          web_state_synced = excluded.web_state_synced,
+          issued_sync_seq = excluded.issued_sync_seq,
+          applied_sync_seq = excluded.applied_sync_seq
+      `).run(projectId, nextInbox, nextWebState, nextDashboard, nextPolicy, nextSyncedAt, syncError, nextWebStateSynced, nextIssued, appliedSeq);
+      this.db.exec('COMMIT');
+      if (policy !== undefined) {
+        if (policy && !policy.policy_error) this.policyVerifiedProjects.add(projectId);
+        else this.policyVerifiedProjects.delete(projectId);
+      }
+      shouldReconcile = Boolean(!syncError && inbox);
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    if (shouldReconcile) {
       this.reconcileProject(projectId, inbox, webState, {webStateSynced});
     }
+    return {saved: true, superseded: false, applied_sync_seq: appliedSeq};
+  }
+
+  isPolicyVerifiedInProcess(projectId) {
+    return this.policyVerifiedProjects.has(projectId);
   }
 
   getProjectSnapshot(projectId) {
@@ -305,8 +435,15 @@ export class CommandCenterStore {
       ...row,
       inbox: row.inbox_json ? JSON.parse(row.inbox_json) : null,
       web_state: row.web_state_json ? JSON.parse(row.web_state_json) : null,
-      dashboard: row.dashboard_json ? JSON.parse(row.dashboard_json) : null
+      dashboard: row.dashboard_json ? JSON.parse(row.dashboard_json) : null,
+      policy: row.policy_json ? JSON.parse(row.policy_json) : null
     };
+  }
+
+  getProjectPolicy(projectId) {
+    const row = this.db.prepare('SELECT policy_json FROM project_snapshots WHERE project_id = ?').get(projectId);
+    if (!row || !row.policy_json) return null;
+    try { return JSON.parse(row.policy_json); } catch { return null; }
   }
 
   getProjectOverviewRow(projectId) {
@@ -550,5 +687,439 @@ export class CommandCenterStore {
       updated_at: s.updated_at,
       items: getItems.all(s.submission_id)
     }));
+  }
+
+  // --- Waiting / Blocked Monitor Snapshots, Read Cache & Durable Actions ---
+
+  reconcileWaitingPolicy(projectId, policy) {
+    const nextHash = policy?.policy_hash ?? null;
+    const nextErr = policy?.policy_error ?? null;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT policy_hash, policy_error, generation FROM waiting_snapshots WHERE project_id = ?').get(projectId);
+      if (!row) {
+        this.db.prepare(`
+          INSERT INTO waiting_snapshots (project_id, policy_hash, policy_error, generation, continuation_cursor, payload_json, summary_json, synced_at, sync_error)
+          VALUES (?, ?, ?, 1, NULL, NULL, NULL, NULL, ?)
+        `).run(projectId, nextHash, nextErr, nextErr);
+        this.db.exec('COMMIT');
+        return {changed: true, generation: 1, policy_hash: nextHash, policy_error: nextErr};
+      }
+      const changed = row.policy_hash !== nextHash || row.policy_error !== nextErr;
+      if (changed || nextErr) {
+        const nextGen = (row.generation ?? 0) + 1;
+        this.db.prepare('DELETE FROM thread_read_cache WHERE project_id = ?').run(projectId);
+        this.db.prepare(`
+          UPDATE waiting_snapshots
+          SET policy_hash = ?, policy_error = ?, generation = ?, continuation_cursor = NULL,
+              payload_json = NULL, summary_json = NULL, sync_error = ?
+          WHERE project_id = ?
+        `).run(nextHash, nextErr, nextGen, nextErr || 'policy_changed_resync_required', projectId);
+        this.db.exec('COMMIT');
+        return {changed: true, generation: nextGen, policy_hash: nextHash, policy_error: nextErr};
+      }
+      this.db.exec('COMMIT');
+      return {changed: false, generation: row.generation ?? 0, policy_hash: row.policy_hash, policy_error: row.policy_error};
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  getWaitingStateHeader(projectId) {
+    return this.db.prepare(
+      'SELECT project_id, policy_hash, policy_error, generation, continuation_cursor, synced_at, sync_error FROM waiting_snapshots WHERE project_id = ?'
+    ).get(projectId) ?? null;
+  }
+
+  getWaitingSnapshot(projectId) {
+    const row = this.db.prepare('SELECT * FROM waiting_snapshots WHERE project_id = ?').get(projectId);
+    if (!row) return null;
+    return {
+      ...row,
+      payload: row.payload_json ? JSON.parse(row.payload_json) : null,
+      summary: row.summary_json ? JSON.parse(row.summary_json) : null
+    };
+  }
+
+  getWaitingSummaryRow(projectId) {
+    const row = this.db.prepare(
+      'SELECT project_id, policy_hash, policy_error, generation, summary_json, synced_at, sync_error FROM waiting_snapshots WHERE project_id = ?'
+    ).get(projectId);
+    if (!row) return null;
+    return {
+      project_id: row.project_id,
+      policy_hash: row.policy_hash,
+      policy_error: row.policy_error,
+      generation: row.generation,
+      summary: row.summary_json ? JSON.parse(row.summary_json) : null,
+      synced_at: row.synced_at,
+      sync_error: row.sync_error
+    };
+  }
+
+  saveWaitingSnapshot(projectId, {expectedGeneration, expectedPolicyHash, continuationCursor = null, payload, summary, syncError = null}) {
+    const t = this.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const cur = this.db.prepare('SELECT generation, policy_hash, policy_error, payload_json, summary_json, synced_at FROM waiting_snapshots WHERE project_id = ?').get(projectId);
+      if (!cur) {
+        this.db.exec('ROLLBACK');
+        return {saved: false, reason: 'missing_waiting_state'};
+      }
+      if (cur.policy_error) {
+        this.db.exec('ROLLBACK');
+        return {saved: false, reason: 'policy_error_active'};
+      }
+      if (cur.generation !== expectedGeneration || cur.policy_hash !== expectedPolicyHash) {
+        this.db.exec('ROLLBACK');
+        return {saved: false, reason: 'stale_generation_or_policy'};
+      }
+      const nextPayload = syncError ? cur.payload_json : (payload ? JSON.stringify(payload) : null);
+      const nextSummary = syncError ? cur.summary_json : (summary ? JSON.stringify(summary) : null);
+      const nextSyncedAt = syncError ? cur.synced_at : t;
+      this.db.prepare(`
+        UPDATE waiting_snapshots
+        SET continuation_cursor = ?, payload_json = ?, summary_json = ?, synced_at = ?, sync_error = ?
+        WHERE project_id = ?
+      `).run(
+        continuationCursor === null || continuationCursor === undefined ? null : String(continuationCursor),
+        nextPayload,
+        nextSummary,
+        nextSyncedAt,
+        syncError,
+        projectId
+      );
+      this.db.exec('COMMIT');
+      return {saved: true, synced_at: nextSyncedAt};
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  applyWaitingActionMutation(projectId, threadId, mutator) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT * FROM waiting_snapshots WHERE project_id = ?').get(projectId);
+      const nextGen = (row?.generation ?? 0) + 1;
+      this.db.prepare('DELETE FROM thread_read_cache WHERE project_id = ? AND thread_id = ?').run(projectId, threadId);
+      if (!row) {
+        this.db.prepare(`
+          INSERT INTO waiting_snapshots (project_id, policy_hash, policy_error, generation, continuation_cursor, payload_json, summary_json, synced_at, sync_error)
+          VALUES (?, NULL, NULL, ?, NULL, NULL, NULL, NULL, NULL)
+        `).run(projectId, nextGen);
+        this.db.exec('COMMIT');
+        return {ok: true, generation: nextGen};
+      }
+      let nextPayloadJson = row.payload_json;
+      let nextSummaryJson = row.summary_json;
+      let nextCursor = row.continuation_cursor;
+      if (row.payload_json && typeof mutator === 'function') {
+        const parsed = JSON.parse(row.payload_json);
+        const updated = mutator(parsed);
+        if (updated && updated.payload) {
+          nextPayloadJson = JSON.stringify(updated.payload);
+          nextSummaryJson = updated.summary ? JSON.stringify(updated.summary) : row.summary_json;
+          if (Object.prototype.hasOwnProperty.call(updated, 'continuationCursor')) {
+            nextCursor = updated.continuationCursor === null || updated.continuationCursor === undefined
+              ? null
+              : String(updated.continuationCursor);
+          }
+        }
+      }
+      this.db.prepare(`
+        UPDATE waiting_snapshots
+        SET generation = ?, continuation_cursor = ?, payload_json = ?, summary_json = ?
+        WHERE project_id = ?
+      `).run(nextGen, nextCursor, nextPayloadJson, nextSummaryJson, projectId);
+      this.db.exec('COMMIT');
+      return {ok: true, generation: nextGen};
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  getThreadReadCacheMap(projectId, expectedPolicyHash) {
+    const rows = this.db.prepare(
+      'SELECT * FROM thread_read_cache WHERE project_id = ? AND policy_hash = ?'
+    ).all(projectId, expectedPolicyHash ?? '');
+    const map = new Map();
+    for (const r of rows) {
+      try {
+        map.set(r.thread_id, {
+          thread_id: r.thread_id,
+          thread_updated_at: r.thread_updated_at,
+          policy_hash: r.policy_hash,
+          excerpt: JSON.parse(r.excerpt_json),
+          cached_at: r.cached_at,
+          last_attempt_at: r.last_attempt_at,
+          fail_count: r.fail_count
+        });
+      } catch {}
+    }
+    return map;
+  }
+
+  upsertThreadReadCache(projectId, {threadId, threadUpdatedAt, excerpt, failCount = 0}, {expectedGeneration, expectedPolicyHash}) {
+    const t = this.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const cur = this.db.prepare('SELECT generation, policy_hash, policy_error FROM waiting_snapshots WHERE project_id = ?').get(projectId);
+      if (!cur || cur.policy_error || cur.generation !== expectedGeneration || cur.policy_hash !== expectedPolicyHash) {
+        this.db.exec('ROLLBACK');
+        return {saved: false, reason: 'stale_generation_or_policy'};
+      }
+      this.db.prepare(`
+        INSERT INTO thread_read_cache (project_id, thread_id, thread_updated_at, policy_hash, excerpt_json, cached_at, last_attempt_at, fail_count)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(project_id, thread_id) DO UPDATE SET
+          thread_updated_at = excluded.thread_updated_at,
+          policy_hash = excluded.policy_hash,
+          excerpt_json = excluded.excerpt_json,
+          cached_at = excluded.cached_at,
+          last_attempt_at = excluded.last_attempt_at,
+          fail_count = excluded.fail_count
+      `).run(projectId, threadId, threadUpdatedAt ?? '', expectedPolicyHash, JSON.stringify(excerpt ?? {}), t, t, failCount);
+      this.db.exec('COMMIT');
+      return {saved: true};
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  recordThreadReadFailure(projectId, threadId, {expectedGeneration, expectedPolicyHash}) {
+    const t = this.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const cur = this.db.prepare('SELECT generation, policy_hash, policy_error FROM waiting_snapshots WHERE project_id = ?').get(projectId);
+      if (!cur || cur.policy_error || cur.generation !== expectedGeneration || cur.policy_hash !== expectedPolicyHash) {
+        this.db.exec('ROLLBACK');
+        return {saved: false};
+      }
+      const prev = this.db.prepare('SELECT thread_updated_at, excerpt_json, cached_at, fail_count FROM thread_read_cache WHERE project_id = ? AND thread_id = ?').get(projectId, threadId);
+      const nextFails = (prev?.fail_count ?? 0) + 1;
+      this.db.prepare(`
+        INSERT INTO thread_read_cache (project_id, thread_id, thread_updated_at, policy_hash, excerpt_json, cached_at, last_attempt_at, fail_count)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(project_id, thread_id) DO UPDATE SET
+          last_attempt_at = excluded.last_attempt_at,
+          fail_count = excluded.fail_count
+      `).run(projectId, threadId, prev?.thread_updated_at ?? '', expectedPolicyHash, prev?.excerpt_json ?? '{}', prev?.cached_at ?? 0, t, nextFails);
+      this.db.exec('COMMIT');
+      return {saved: true, fail_count: nextFails};
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  pruneThreadReadCache(projectId, activeThreadIds, {expectedGeneration, expectedPolicyHash}) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const cur = this.db.prepare('SELECT generation, policy_hash, policy_error FROM waiting_snapshots WHERE project_id = ?').get(projectId);
+      if (!cur || cur.policy_error || cur.generation !== expectedGeneration || cur.policy_hash !== expectedPolicyHash) {
+        this.db.exec('ROLLBACK');
+        return {pruned: 0};
+      }
+      const rows = this.db.prepare('SELECT thread_id FROM thread_read_cache WHERE project_id = ?').all(projectId);
+      const del = this.db.prepare('DELETE FROM thread_read_cache WHERE project_id = ? AND thread_id = ?');
+      let pruned = 0;
+      for (const r of rows) {
+        if (!activeThreadIds.has(r.thread_id)) {
+          del.run(projectId, r.thread_id);
+          pruned++;
+        }
+      }
+      this.db.exec('COMMIT');
+      return {pruned};
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // --- Durable Waiting Action State Machine ---
+
+  getWaitingActionByClientId(projectId, threadId, clientActionId) {
+    if (!clientActionId) return null;
+    const row = this.db.prepare(
+      'SELECT * FROM waiting_actions WHERE project_id = ? AND thread_id = ? AND client_action_id = ?'
+    ).get(projectId, threadId, clientActionId);
+    if (!row) return null;
+    return {
+      ...row,
+      receipt: row.receipt_json ? JSON.parse(row.receipt_json) : null
+    };
+  }
+
+  reserveWaitingAction({
+    actionId,
+    clientActionId,
+    projectId,
+    threadId,
+    action,
+    note = null,
+    snoozedUntil = null,
+    snoozeHours = null,
+    expectedPolicyHash = null,
+    expectedSyncSeq = null
+  }) {
+    const t = this.now();
+    const clientRequestId = `cc-wait:${actionId}`;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // Idempotent client retry lookup by (project_id, thread_id, client_action_id) with immutable payload verification!
+      const existing = this.db.prepare(
+        'SELECT * FROM waiting_actions WHERE project_id = ? AND thread_id = ? AND client_action_id = ?'
+      ).get(projectId, threadId, clientActionId);
+      if (existing) {
+        this.db.exec('COMMIT');
+        const samePayload = existing.action === action &&
+          (existing.note ?? null) === (note ?? null) &&
+          (existing.snooze_hours ?? null) === (snoozeHours ?? null);
+        if (!samePayload) {
+          return {
+            ok: false,
+            conflict: true,
+            reason: 'client_action_id_payload_mismatch',
+            active_action: null
+          };
+        }
+        return {
+          ok: true,
+          replayed: true,
+          record: {
+            ...existing,
+            receipt: existing.receipt_json ? JSON.parse(existing.receipt_json) : null
+          }
+        };
+      }
+
+      if (expectedSyncSeq !== null && expectedSyncSeq !== undefined) {
+        const ps = this.db.prepare('SELECT applied_sync_seq FROM project_snapshots WHERE project_id = ?').get(projectId);
+        if (!ps || ps.applied_sync_seq !== expectedSyncSeq) {
+          this.db.exec('ROLLBACK');
+          return {
+            ok: false,
+            conflict: true,
+            reason: 'sync_superseded_retry',
+            active_action: null
+          };
+        }
+      }
+
+      if (expectedPolicyHash !== null && expectedPolicyHash !== undefined) {
+        const ws = this.db.prepare('SELECT policy_hash, policy_error FROM waiting_snapshots WHERE project_id = ?').get(projectId);
+        if (!ws || ws.policy_error || ws.policy_hash !== expectedPolicyHash) {
+          this.db.exec('ROLLBACK');
+          return {
+            ok: false,
+            conflict: true,
+            reason: 'policy_changed_retry',
+            active_action: null
+          };
+        }
+      }
+
+      this.db.prepare(`
+        INSERT INTO waiting_actions
+          (action_id, client_action_id, project_id, thread_id, action, client_request_id, note, snoozed_until, snooze_hours, status, receipt_json, error_code, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', NULL, NULL, ?, ?)
+      `).run(actionId, clientActionId, projectId, threadId, action, clientRequestId, note, snoozedUntil, snoozeHours, t, t);
+      this.db.exec('COMMIT');
+      return {
+        ok: true,
+        replayed: false,
+        record: {
+          action_id: actionId,
+          client_action_id: clientActionId,
+          project_id: projectId,
+          thread_id: threadId,
+          action,
+          client_request_id: clientRequestId,
+          note,
+          snoozed_until: snoozedUntil,
+          snooze_hours: snoozeHours,
+          status: 'reserved',
+          receipt: null,
+          error_code: null,
+          created_at: t,
+          updated_at: t
+        }
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      if (String(err?.message ?? '').includes('UNIQUE constraint failed')) {
+        const active = this.db.prepare(
+          "SELECT * FROM waiting_actions WHERE project_id = ? AND thread_id = ? AND status IN ('reserved', 'sending', 'unknown')"
+        ).get(projectId, threadId);
+        return {
+          ok: false,
+          conflict: true,
+          reason: active?.status === 'unknown' ? 'action_outcome_unknown_ack_required' : 'action_already_in_flight',
+          active_action: active ? {
+            action_id: active.action_id,
+            action: active.action,
+            status: active.status,
+            error_code: active.error_code,
+            updated_at: active.updated_at
+          } : null
+        };
+      }
+      throw err;
+    }
+  }
+
+  markWaitingActionSending(actionId) {
+    const t = this.now();
+    this.db.prepare("UPDATE waiting_actions SET status = 'sending', updated_at = ? WHERE action_id = ? AND status = 'reserved'").run(t, actionId);
+  }
+
+  markWaitingActionCompleted(actionId, receipt) {
+    const t = this.now();
+    this.db.prepare("UPDATE waiting_actions SET status = 'completed', receipt_json = ?, error_code = NULL, updated_at = ? WHERE action_id = ?")
+      .run(JSON.stringify(receipt ?? null), t, actionId);
+  }
+
+  markWaitingActionFailedBeforeSend(actionId, errorCode) {
+    const t = this.now();
+    this.db.prepare("UPDATE waiting_actions SET status = 'failed_before_send', error_code = ?, updated_at = ? WHERE action_id = ? AND status IN ('reserved', 'sending')")
+      .run(errorCode, t, actionId);
+  }
+
+  markWaitingActionUnknown(actionId, errorCode) {
+    const t = this.now();
+    this.db.prepare("UPDATE waiting_actions SET status = 'unknown', error_code = ?, updated_at = ? WHERE action_id = ? AND status = 'sending'")
+      .run(errorCode, t, actionId);
+  }
+
+  acknowledgeUnknownWaitingAction(actionId, resolutionNote = 'manually_reconciled_by_user') {
+    const t = this.now();
+    const res = this.db.prepare(
+      "UPDATE waiting_actions SET status = 'reconciled_manual', error_code = ?, updated_at = ? WHERE action_id = ? AND status = 'unknown'"
+    ).run(resolutionNote, t, actionId);
+    return {ok: res.changes > 0};
+  }
+
+  getLatestWaitingActionsMap(projectId) {
+    const rows = this.db.prepare(
+      'SELECT * FROM waiting_actions WHERE project_id = ? ORDER BY updated_at DESC LIMIT 300'
+    ).all(projectId);
+    const map = new Map();
+    for (const r of rows) {
+      if (!map.has(r.thread_id)) {
+        map.set(r.thread_id, {
+          action_id: r.action_id,
+          action: r.action,
+          status: r.status,
+          error_code: r.error_code,
+          updated_at: r.updated_at
+        });
+      }
+    }
+    return map;
   }
 }

@@ -42,7 +42,7 @@ export class CommandCenterTransport {
     return false;
   }
 
-  _resolveClient(project) {
+  _resolveClient(project, {allowWrites = true} = {}) {
     const cfg = project?.t3_mcp ?? this.t3McpConfig;
     if (!cfg || typeof cfg.url !== 'string' || !cfg.url.trim()) {
       const err = new Error('T3 MCP queue-only transport is not configured');
@@ -59,23 +59,110 @@ export class CommandCenterTransport {
       throw err;
     }
     if (this.clientFactory) {
-      return this.clientFactory({url: cfg.url, token, allow_writes: true, timeout_ms: cfg.timeout_ms ?? 15000});
+      return this.clientFactory({url: cfg.url, token, allow_writes: allowWrites, timeout_ms: cfg.timeout_ms ?? 15000});
     }
-    return new T3McpClient({url: cfg.url, token, allow_writes: true, timeout_ms: cfg.timeout_ms ?? 15000});
+    return new T3McpClient({url: cfg.url, token, allow_writes: allowWrites, timeout_ms: cfg.timeout_ms ?? 15000});
+  }
+
+  createClient(project, {allowWrites = false} = {}) {
+    return this._resolveClient(project, {allowWrites});
+  }
+
+  _bindEnv(project, args) {
+    if (project?.remote_environment_id) {
+      args.environmentId = project.remote_environment_id;
+    }
+    return args;
   }
 
   async sendWebBatch(project, envelope) {
-    const client = this._resolveClient(project);
+    const client = this._resolveClient(project, {allowWrites: true});
     const submissionId = envelope.payload.submission_id;
-    const args = {
+    const args = this._bindEnv(project, {
       threadId: project.hub_thread_id,
       mode: 'queue',
       clientRequestId: `web-batch:${submissionId}`,
       message: formatWebDecisionBatchMessage(envelope)
-    };
-    if (project.remote_environment_id) {
-      args.environmentId = project.remote_environment_id;
-    }
+    });
     return await client.call('t3_thread_send', args);
+  }
+
+  async listThreads(project, {cursor = undefined, limit = 100, settled = false, client = null} = {}) {
+    const c = client ?? this._resolveClient(project, {allowWrites: false});
+    const args = this._bindEnv(project, {
+      projectId: project.project_id,
+      allProjects: false,
+      settled,
+      limit
+    });
+    if (cursor !== undefined && cursor !== null && cursor !== '') {
+      if (typeof cursor === 'number' && Number.isFinite(cursor)) {
+        args.cursor = cursor;
+      } else if (typeof cursor === 'string' && /^\d+$/.test(cursor.trim())) {
+        args.cursor = Number(cursor.trim());
+      } else {
+        args.cursor = cursor;
+      }
+    }
+    return await c.call('t3_thread_list', args);
+  }
+
+  async readThread(project, threadId, {limit = 3, maxCharsPerItem = 1200, client = null} = {}) {
+    const tid = typeof threadId === 'string' ? threadId.trim() : '';
+    if (!tid) throw new Error('readThread requires a nonempty threadId');
+    const c = client ?? this._resolveClient(project, {allowWrites: false});
+    const args = this._bindEnv(project, {
+      threadId: tid,
+      limit,
+      maxCharsPerItem
+    });
+    return await c.call('t3_thread_read', args);
+  }
+
+  async listScheduledTasks(project, {client = null} = {}) {
+    const c = client ?? this._resolveClient(project, {allowWrites: false});
+    const args = this._bindEnv(project, {
+      projectId: project.project_id
+    });
+    return await c.call('list_scheduled_tasks', args);
+  }
+
+  async sendThreadMessage(project, {threadId, message, clientRequestId, client = null}) {
+    const tid = typeof threadId === 'string' ? threadId.trim() : '';
+    if (!tid) throw new Error('sendThreadMessage requires a nonempty threadId');
+    const msg = typeof message === 'string' ? message.trim() : '';
+    if (!msg) throw new Error('sendThreadMessage requires a nonempty message');
+    const reqId = typeof clientRequestId === 'string' ? clientRequestId.trim() : '';
+    if (!reqId) throw new Error('sendThreadMessage requires a nonempty clientRequestId');
+    const c = client ?? this._resolveClient(project, {allowWrites: true});
+    const args = this._bindEnv(project, {
+      threadId: tid,
+      mode: 'queue',
+      clientRequestId: reqId,
+      message: msg
+    });
+    return await c.call('t3_thread_send', args);
+  }
+
+  async organizeThread(project, {threadId, action, snoozedUntil = null, client = null}) {
+    const tid = typeof threadId === 'string' ? threadId.trim() : '';
+    if (!tid) throw new Error('organizeThread requires a nonempty threadId');
+    const allowedActions = new Set(['settle', 'snooze', 'unsnooze']);
+    if (!allowedActions.has(action)) {
+      throw new Error(`organizeThread rejected unsupported action: ${action}`);
+    }
+    const args = this._bindEnv(project, {
+      threadId: tid,
+      action
+    });
+    if (action === 'snooze') {
+      const ts = typeof snoozedUntil === 'string' ? Date.parse(snoozedUntil) : NaN;
+      if (!Number.isFinite(ts) || ts <= Date.now()) {
+        throw new Error('organizeThread snooze requires a valid future ISO snoozedUntil timestamp');
+      }
+      args.snoozedUntil = new Date(ts).toISOString();
+    }
+    const c = client ?? this._resolveClient(project, {allowWrites: true});
+    return await c.call('t3_thread_organize', args);
   }
 }

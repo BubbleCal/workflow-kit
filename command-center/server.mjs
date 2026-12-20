@@ -13,6 +13,13 @@ import {
 } from '../t3/web-decision-batch.mjs';
 import {sanitizeUrl} from './dashboard-schema.mjs';
 import {syncAllProjects} from './sync.mjs';
+import {
+  buildCompactWaitingSummary,
+  buildWaitingOverviewPayload,
+  executeWaitingAction,
+  syncAllWaitingThreads,
+  syncProjectWaitingThreads
+} from './waiting-monitor.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(__dirname, 'public');
@@ -500,8 +507,82 @@ export function createCommandCenterServer({
         server_time: new Date(now()).toISOString(),
         oauth_configured: Boolean(oauthManager && oauthManager.defaultMcpUrl),
         projects: items,
-        all_decisions: allDecisions
+        all_decisions: allDecisions,
+        waiting_summary: buildCompactWaitingSummary(projects, store)
       }, req);
+      return;
+    }
+
+    // --- Cross-Project Blocking & Waiting Monitor ---
+    if (req.method === 'GET' && pathname === '/api/waiting') {
+      const requestedProjectId = urlObj.searchParams.get('project_id');
+      if (requestedProjectId && requestedProjectId !== 'all' && !projectById.has(requestedProjectId)) {
+        sendJson(res, 404, {error: 'unknown_project'});
+        return;
+      }
+      const waitingPayload = buildWaitingOverviewPayload(projects, store, {
+        projectId: requestedProjectId || null
+      });
+      sendJson(res, 200, {
+        server_time: new Date(now()).toISOString(),
+        ...waitingPayload
+      }, req);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/waiting/refresh') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { sendJson(res, e.statusCode ?? 400, {error: e.message}); return; }
+      const pid = typeof body?.project_id === 'string' && body.project_id.trim() && body.project_id !== 'all'
+        ? body.project_id.trim()
+        : null;
+      if (pid && !projectById.has(pid)) {
+        sendJson(res, 404, {error: 'unknown_project'});
+        return;
+      }
+      // Refresh local/SSH inbox + policy first so confidential exclusions & Hub decision links are current
+      const targetProjects = pid ? [projectById.get(pid)] : projects;
+      await syncAllProjects(targetProjects, store, {runSsh});
+      const results = pid
+        ? [await syncProjectWaitingThreads(projectById.get(pid), store, transport, {now})]
+        : await syncAllWaitingThreads(projects, store, transport, {now});
+      const waitingPayload = buildWaitingOverviewPayload(projects, store, {projectId: pid});
+      sendJson(res, 200, {
+        ok: true,
+        server_time: new Date(now()).toISOString(),
+        results,
+        ...waitingPayload
+      }, req);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/waiting/action') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { sendJson(res, e.statusCode ?? 400, {error: e.message}); return; }
+      const pid = typeof body?.project_id === 'string' ? body.project_id.trim() : '';
+      const p = projectById.get(pid);
+      if (!p) {
+        sendJson(res, 404, {error: 'unknown_project'});
+        return;
+      }
+      const actionRes = await executeWaitingAction(p, store, transport, {
+        threadId: body?.thread_id,
+        action: body?.action,
+        note: body?.note ?? null,
+        snoozeHours: body?.snooze_hours ?? 24,
+        clientActionId: body?.client_action_id ?? null,
+        runSsh,
+        now
+      });
+      sendJson(res, actionRes.status, actionRes.body, req);
+      return;
+    }
+
+    const waitAckMatch = pathname.match(/^\/api\/waiting\/actions\/([^/]+)\/ack-unknown$/);
+    if (req.method === 'POST' && waitAckMatch) {
+      const actionId = decodeURIComponent(waitAckMatch[1]);
+      const ackRes = store.acknowledgeUnknownWaitingAction(actionId);
+      sendJson(res, ackRes.ok ? 200 : 404, ackRes);
       return;
     }
 

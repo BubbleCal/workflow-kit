@@ -7,9 +7,10 @@ import {join, resolve} from 'node:path';
 import {generateSigningKeypair} from '../t3/web-decision-batch.mjs';
 import {createCommandCenterServer} from './server.mjs';
 import {CommandCenterStore, isValidPassword} from './store.mjs';
-import {syncAllProjects} from './sync.mjs';
+import {reconcileInvalidProjectConfigs, syncAllProjects} from './sync.mjs';
 import {T3OAuthManager} from './t3-oauth.mjs';
 import {CommandCenterTransport} from './transport.mjs';
+import {getInFlightWaitingSyncPromises, syncAllWaitingThreads} from './waiting-monitor.mjs';
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -82,6 +83,7 @@ if (cmd === 'init') {
         `https://127.0.0.1:${port}`
       ],
       sync_interval_ms: 20_000,
+      waiting_sync_interval_ms: 60_000,
       t3_mcp: {
         url: 'http://127.0.0.1:3773/mcp',
         token_file: join(dataDir, 't3-mcp-token')
@@ -193,18 +195,40 @@ if (cmd === 'serve') {
     oauthManager
   });
 
+  // Immediately fail-closed any misconfigured projects (e.g. omitted instance_dir / project_id)
+  // AND complete the initial policy/inbox sync BEFORE accepting HTTP traffic!
+  reconcileInvalidProjectConfigs(cfg.projects ?? [], store);
+
+  const doSync = () => syncAllProjects(cfg.projects ?? [], store).catch(() => {});
+  const doWaitingSync = () => syncAllWaitingThreads(cfg.projects ?? [], store, transport).catch(() => {});
+  await doSync();
+
   const info = await srv.start();
   console.log(JSON.stringify({started: true, ...info, recovery, projects: (cfg.projects ?? []).length}));
 
-  const doSync = () => syncAllProjects(cfg.projects ?? [], store).catch(() => {});
-  await doSync();
+  // Fire initial waiting-thread scan asynchronously so startup stays instant
+  doWaitingSync();
   const intervalMs = Math.max(5_000, Number(cfg.sync_interval_ms ?? 20_000));
   const timer = setInterval(doSync, intervalMs);
   timer.unref();
+  const waitingIntervalMs = Math.max(15_000, Number(cfg.waiting_sync_interval_ms ?? 60_000));
+  const waitingTimer = setInterval(doWaitingSync, waitingIntervalMs);
+  waitingTimer.unref();
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     clearInterval(timer);
+    clearInterval(waitingTimer);
     await srv.stop();
+    const pending = getInFlightWaitingSyncPromises();
+    if (pending.length > 0) {
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise(r => setTimeout(r, 5_000))
+      ]);
+    }
     store.close();
     process.exit(0);
   };

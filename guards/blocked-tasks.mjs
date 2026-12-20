@@ -607,7 +607,7 @@ function roleThreadId(workflowConfig, ...roleNames) {
   return null;
 }
 
-function extractStandingServiceIds(workflowConfig) {
+export function extractStandingServiceIds(workflowConfig) {
   const ids = new Set();
   if (!isPlainObject(workflowConfig)) return ids;
   for (const section of ['roles', 'services', 'service_authorizations', 'standing_services']) {

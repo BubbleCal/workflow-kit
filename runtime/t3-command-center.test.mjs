@@ -15,7 +15,21 @@ import {
   verifyWebBatchEnvelope
 } from '../t3/web-decision-batch.mjs';
 import {validateAndSanitizeDashboard} from '../command-center/dashboard-schema.mjs';
-import {generateLanceDbDashboard, generateOssDashboard, generatePolymarketDashboard} from '../command-center/generators/index.mjs';
+import {
+  generateLanceDbDashboard,
+  generateOssDashboard,
+  generatePersonalAppsDashboard,
+  generatePolymarketDashboard
+} from '../command-center/generators/index.mjs';
+import {
+  buildWaitingOverviewPayload,
+  classifyWaitingThread,
+  collectOpenInboxProtectedThreads,
+  executeWaitingAction,
+  indexActiveSchedulesByThread,
+  isBusinessThreadEligible,
+  syncProjectWaitingThreads
+} from '../command-center/waiting-monitor.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {CommandCenterStore, RATE_LIMIT_LOCKOUT_MS, verifyPasswordHash} from '../command-center/store.mjs';
 import {syncSshHostProjects} from '../command-center/sync.mjs';
@@ -1837,4 +1851,1441 @@ test('T3 OAuth 2.1 PKCE manager enforces session binding, issuer check, single-u
   assert.equal(issued.length, 1);
   assert.equal(issued[0].url, 'https://t3.example.test/mcp');
   assert.equal(issued[0].token, 'oauth-tok-ok');
+});
+
+test('Personal Apps dashboard parses Markdown tables, categorized bullets, inline formatting, and skips fenced code blocks cleanly', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf-papps-dash-test-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const appsMd = join(dir, 'APPS.md');
+  writeFileSync(appsMd, [
+    '# Managed Personal Apps',
+    '',
+    '## 1. Custom & Private Fork Software',
+    '| App | Purpose | Installed path | Source / remote | Maintenance and backup |',
+    '| --- | --- | --- | --- | --- |',
+    '| `DemoTool` | Local sync helper | `/Applications/DemoTool.app` | [repo](https://example.com/demo-tool) | Monthly rebuild |',
+    '| **NoteBox** | Scratchpad notes | `/Applications/NoteBox.app` | `github.com/example/notebox` | Git tracked |',
+    '',
+    '## 2. Productivity Utilities',
+    '| App | Purpose | Installation / source | Notes |',
+    '| --- | --- | --- | --- |',
+    '| `WindowSnap` | Window tiling | Homebrew Cask | Auto-start on login |',
+    '',
+    '## 3. Dev, AI & Media',
+    '- **Dev & Collab**: `EditorX`, `TerminalY`, `BrowserZ`',
+    '- **Media**: `PlayerA`, `RecorderB`',
+    '',
+    '## 4. One-Click Reinstall Reference (Homebrew Cask)',
+    '```bash',
+    'brew install --cask editorx terminaly',
+    '```',
+    ''
+  ].join('\n'));
+
+  const dash = generatePersonalAppsDashboard({projectRoot: dir, instanceRoot: dir, projectId: 'personal-apps'});
+  const val = validateAndSanitizeDashboard(dash);
+  assert.equal(val.ok, true, JSON.stringify(val.errors));
+
+  const tbl = val.dashboard.views[0].blocks.find(b => b.type === 'grouped_table');
+  assert.ok(tbl);
+  // 2 rows in section 1 + 1 row in section 2 + 2 bullet categories in section 3 = 5 clean rows; section 4 code block skipped!
+  assert.equal(tbl.rows.length, 5);
+  const serialized = JSON.stringify(tbl);
+  assert.doesNotMatch(serialized, /\|\s*App\s*\|\s*Purpose\s*\|/);
+  assert.doesNotMatch(serialized, /```bash/);
+  assert.doesNotMatch(serialized, /`DemoTool`/);
+
+  const demoRow = tbl.rows.find(r => r.cells.app === 'DemoTool');
+  assert.ok(demoRow);
+  assert.equal(demoRow.cells.purpose, 'Local sync helper');
+  assert.equal(demoRow.cells.source, '/Applications/DemoTool.app · repo');
+  assert.equal(demoRow.links[0].url, 'https://example.com/demo-tool');
+
+  const devRow = tbl.rows.find(r => r.cells.app === 'Dev & Collab');
+  assert.ok(devRow);
+  assert.match(devRow.cells.purpose, /EditorX/);
+  assert.doesNotMatch(devRow.cells.purpose, /`/);
+  assert.ok(Array.isArray(tbl.filters[0]?.values) && tbl.filters[0].values.length >= 2, 'category filter pills must expose values');
+});
+
+test('Waiting Monitor classification: 6 categories, simultaneous wake sources, complete-evidence gate, snooze vs pause, business fork & standing services', () => {
+  const nowMs = Date.parse('2026-12-21T12:00:00Z');
+  const project = {id: 'proj-a', name: 'Project A', project_id: 'p-uuid-a', environment_id: 'env-1', hub_thread_id: 'hub-a', side_chat_thread_id: 'chat-a'};
+
+  // Standing services from all 6 config surfaces + subagents excluded; business forks preserved!
+  const policy = {
+    exclude_ids: ['CONF-99'],
+    standing_thread_ids: ['stand-auth-1', 'stand-svc-2', 'stand-model-3']
+  };
+  assert.equal(isBusinessThreadEligible({threadId: 'stand-auth-1', relationshipToParent: null}, policy, project).eligible, false);
+  assert.equal(isBusinessThreadEligible({threadId: 'sub-1', relationshipToParent: 'subagent'}, policy, project).eligible, false);
+  assert.equal(isBusinessThreadEligible({threadId: 'del-1', relationshipToParent: 'delegate'}, policy, project).eligible, false);
+  assert.equal(isBusinessThreadEligible({threadId: 'fork-1', relationshipToParent: 'fork', group: 'Engineering'}, policy, project).eligible, true);
+  assert.equal(isBusinessThreadEligible({threadId: 'chat-1', relationshipToParent: null, group: 'Project A Chats'}, policy, project).eligible, false);
+
+  // Schedule filtering: disabled, expired, paused, blockedByPolicy boolean/string MUST be excluded!
+  const schedIdx = indexActiveSchedulesByThread({
+    tasks: [
+      {id: 'ok-1', boundThreadId: 't-sched', enabled: true, status: 'active', nextRunAt: '2026-12-21T13:00:00Z', title: 'Check VM'},
+      {id: 'dis-1', boundThreadId: 't-dead', enabled: false, status: 'active', nextRunAt: '2026-12-21T13:00:00Z'},
+      {id: 'exp-1', boundThreadId: 't-dead', enabled: true, status: 'active', nextRunAt: '2026-12-20T00:00:00Z'},
+      {id: 'pol-bool', boundThreadId: 't-dead', enabled: true, status: 'active', nextRunAt: '2026-12-21T13:00:00Z', blockedByPolicy: true},
+      {id: 'pol-str', boundThreadId: 't-dead', enabled: true, status: 'active', nextRunAt: '2026-12-21T13:00:00Z', blockedByPolicy: 'quota_paused'}
+    ]
+  }, nowMs);
+  assert.equal(schedIdx.available, true);
+  assert.equal(schedIdx.byThread.get('t-sched')?.length, 1);
+  assert.equal(schedIdx.byThread.get('t-dead'), undefined);
+
+  // 1) Closed PR watch + live non-monitor background subagent => healthy_async (NOT false stuck_dead_wait!)
+  const cLiveBg = classifyWaitingThread({
+    threadId: 't-bg',
+    title: 'Benchmark run',
+    status: 'waiting',
+    updatedAt: '2026-12-21T10:00:00Z',
+    pullRequests: [{repository: 'example/repo', number: 10, state: 'closed', url: 'https://github.com/example/repo/pull/10'}],
+    pendingBackgroundTasks: [
+      {id: 'pull-request-watch:example/repo#10', kind: 'monitor', state: 'active'},
+      {id: 'bg-sub-1', kind: 'subagent', state: 'running', summary: 'Running benchmark worker'}
+    ]
+  }, {project, excerpt: {last_message_full: 'Waiting for subagent'}, readVerified: true, schedulesAvailable: true, activeTimers: [], inboxDecisions: [], nowMs});
+  assert.equal(cLiveBg.category, 'healthy_async');
+
+  // 2) Closed PR watch + NO live bg/timer + complete evidence => stuck_dead_wait!
+  const cDeadPr = classifyWaitingThread({
+    threadId: 't-dead-pr',
+    title: 'Merged PR still waiting',
+    status: 'waiting',
+    updatedAt: '2026-12-20T00:00:00Z',
+    pullRequests: [{repository: 'example/repo', number: 11, state: 'merged', url: 'https://github.com/example/repo/pull/11'}],
+    pendingBackgroundTasks: [{id: 'pull-request-watch:example/repo#11', kind: 'monitor', state: 'active'}]
+  }, {project, excerpt: {last_message_full: 'Watching PR #11'}, readVerified: true, schedulesAvailable: true, activeTimers: [], inboxDecisions: [], nowMs});
+  assert.equal(cDeadPr.category, 'stuck_dead_wait');
+
+  // 3) Missing schedules OR unread thread => evidence_incomplete: true (NEVER false stuck_dead_wait!)
+  const cIncomplete = classifyWaitingThread({
+    threadId: 't-incomp',
+    title: 'Waiting task without schedule read',
+    status: 'waiting',
+    updatedAt: '2026-12-20T00:00:00Z',
+    pullRequests: [],
+    pendingBackgroundTasks: []
+  }, {project, excerpt: null, readVerified: false, schedulesAvailable: false, activeTimers: [], inboxDecisions: [], nowMs});
+  assert.notEqual(cIncomplete.category, 'stuck_dead_wait');
+  assert.equal(cIncomplete.evidence_incomplete, true);
+
+  // 4) Waiting on user via Hub decision card => waiting_user + direct_send_blocked: true
+  const cUser = classifyWaitingThread({
+    threadId: 't-user',
+    title: 'Need approval',
+    status: 'waiting',
+    updatedAt: '2026-12-21T11:00:00Z',
+    pullRequests: [],
+    pendingBackgroundTasks: []
+  }, {project, excerpt: {last_message_full: 'Sent handoff'}, readVerified: true, schedulesAvailable: true, activeTimers: [], inboxDecisions: [{event_key: 'ek-1', title: 'Approve API'}], nowMs});
+  assert.equal(cUser.category, 'waiting_user');
+  assert.equal(cUser.direct_send_blocked, true);
+
+  // 5) Explicit prerequisite wait
+  const cPrereq = classifyWaitingThread({
+    threadId: 't-prereq',
+    title: 'Follow-up after #100',
+    status: 'idle',
+    updatedAt: '2026-12-21T06:00:00Z',
+    pullRequests: [],
+    pendingBackgroundTasks: []
+  }, {project, excerpt: {last_message_full: 'Blocked on upstream PR #100 merge before continuing.'}, readVerified: true, schedulesAvailable: true, activeTimers: [], inboxDecisions: [], nowMs});
+  assert.equal(cPrereq.category, 'waiting_prerequisite');
+
+  // 6) Explicit execution pause vs native snoozed (snoozed alone NEVER becomes paused_hold!)
+  const cPaused = classifyWaitingThread({
+    threadId: 't-paused',
+    title: 'Paused refactor',
+    status: 'idle',
+    updatedAt: '2026-12-20T06:00:00Z',
+    pullRequests: [],
+    pendingBackgroundTasks: []
+  }, {project, excerpt: {last_message_full: '已按决定暂停推进，等待后续通知。'}, readVerified: true, schedulesAvailable: true, activeTimers: [], inboxDecisions: [], nowMs});
+  assert.equal(cPaused.category, 'paused_hold');
+
+  const cSnoozedOpenPr = classifyWaitingThread({
+    threadId: 't-snoozed',
+    title: 'PR under review',
+    status: 'waiting',
+    snoozed: true,
+    snoozedUntil: '2026-12-22T12:00:00Z',
+    updatedAt: '2026-12-20T06:00:00Z',
+    pullRequests: [{repository: 'example/repo', number: 55, state: 'open', source: 'created', url: 'https://github.com/example/repo/pull/55'}],
+    pendingBackgroundTasks: [{id: 'pull-request-watch:example/repo#55', kind: 'monitor', state: 'active'}]
+  }, {project, excerpt: {last_message_full: 'Waiting for reviewer'}, readVerified: true, schedulesAvailable: true, activeTimers: [], inboxDecisions: [], nowMs});
+  assert.equal(cSnoozedOpenPr.category, 'waiting_external');
+  assert.equal(cSnoozedOpenPr.snoozed, true);
+  assert.equal(cSnoozedOpenPr.stalled_warning, true); // authored open PR > 18h!
+
+  // Read-only review PR watch tagged is_readonly_review and no false authored stall warning
+  const cReadonlyReview = classifyWaitingThread({
+    threadId: 't-rev',
+    title: 'Review upstream PR #77',
+    group: 'PR Reviews',
+    status: 'waiting',
+    updatedAt: '2026-12-19T00:00:00Z',
+    pullRequests: [{repository: 'example/repo', number: 77, state: 'open', source: 'mentioned', url: 'https://github.com/example/repo/pull/77'}],
+    pendingBackgroundTasks: [{id: 'pull-request-watch:example/repo#77', kind: 'monitor', state: 'active'}]
+  }, {project, excerpt: {last_message_full: 'Monitoring review comments'}, readVerified: true, schedulesAvailable: true, activeTimers: [], inboxDecisions: [], nowMs});
+  assert.equal(cReadonlyReview.category, 'waiting_external');
+  assert.equal(cReadonlyReview.is_readonly_review, true);
+  assert.equal(cReadonlyReview.stalled_warning, false);
+});
+
+test('Waiting Monitor conservative Hub guard blocks blocked_members, routing+impacted union, invalid_presentation, duplicate event_key, stale active_batch, and malformed inbox with ZERO sends', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf-wait-guard-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const instanceDir = join(dir, 'instance');
+  mkdirSync(instanceDir, {recursive: true});
+  const dbPath = join(dir, 'state.sqlite');
+  const store = new CommandCenterStore(dbPath);
+  t.after(() => store.close());
+
+  const project = {id: 'proj-g', name: 'GuardProj', host: 'local', project_id: 'p-g', hub_thread_id: 'hub-g', instance_dir: instanceDir};
+  let sendCalls = 0;
+  const mockTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) {
+      return {thread: {threadId: tid, projectId: 'p-g', status: 'waiting', settled: false, archived: false, relationship: 'root'}, items: []};
+    },
+    async sendThreadMessage() { sendCalls++; return {ok: true}; }
+  };
+
+  // Case A: blocked_members-only card + bundled routing_targets with extra impacted_threads
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({
+    schema_version: 2,
+    open_decisions: [
+      {
+        event_key: 'ek-blocked-only',
+        owner_thread_id: 'maint-1',
+        title: 'Blocked tasks bundle',
+        options: [{num: '1', label: 'Resume'}, {num: '2', label: 'Cancel'}],
+        blocked_members: [{business_owner_thread_id: 'owner-blocked-1'}]
+      },
+      {
+        event_key: 'ek-bundled-plus-impacted',
+        owner_thread_id: 'maint-1',
+        title: 'Bundled routing with impacted',
+        options: [{num: '1', label: 'Proceed'}],
+        routing_targets: [{slot: 'A', business_owner_thread_id: 'owner-route-1'}],
+        impacted_threads: [{thread_id: 'owner-impacted-2'}]
+      }
+    ],
+    pending_completions: []
+  }));
+
+  for (const tid of ['owner-blocked-1', 'owner-route-1', 'owner-impacted-2']) {
+    const res = await executeWaitingAction(project, store, mockTransport, {threadId: tid, action: 'nudge'});
+    assert.equal(res.status, 409, `expected 409 for ${tid}, got ${res.status}`);
+    assert.equal(res.body.error, 'pending_hub_decision_use_inbox');
+  }
+  assert.equal(sendCalls, 0);
+
+  // Case B: updated-after-presentation (invalid_presentation:*) -> unresolved 409 for unrelated thread too (fail closed!)
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({
+    schema_version: 2,
+    open_decisions: [{
+      event_key: 'ek-updated-after',
+      owner_thread_id: 'owner-x',
+      title: 'Card updated after presentation',
+      updated_at: '2026-12-21T12:00:00Z',
+      presented_at: '2026-12-21T11:00:00Z',
+      presented_options: [{num: '1', label: 'Go'}],
+      options: [{num: '1', label: 'Go'}]
+    }],
+    pending_completions: []
+  }));
+  const resInvPres = await executeWaitingAction(project, store, mockTransport, {threadId: 'owner-other', action: 'message', note: 'hello'});
+  assert.equal(resInvPres.status, 409);
+  assert.equal(resInvPres.body.error, 'pending_hub_decision_unresolved');
+  assert.equal(sendCalls, 0);
+
+  // Case C: duplicate event_key in queues -> unresolved 409
+  const dupGuard = collectOpenInboxProtectedThreads({
+    open_decisions: [
+      {event_key: 'ek-dup', owner_thread_id: 'owner-a', options: [{num: '1', label: 'Yes'}]},
+      {event_key: 'ek-dup', owner_thread_id: 'owner-b', options: [{num: '1', label: 'No'}]}
+    ],
+    pending_completions: []
+  });
+  assert.equal(dupGuard.hasUnscopedUnresolved, true);
+  assert.equal(dupGuard.protectedByThread.has('owner-a'), true);
+  assert.equal(dupGuard.protectedByThread.has('owner-b'), true);
+
+  // Case D: stale active_batch snapshot referencing a thread absent from queued item -> unresolved 409
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({
+    schema_version: 2,
+    active_batch: [{slot: 'A', event_key: 'ek-drift', owner_thread_id: 'owner-stale-batch'}],
+    open_decisions: [{event_key: 'ek-drift', owner_thread_id: 'owner-live', title: 'Drift card', options: [{num: '1', label: 'Go'}]}],
+    pending_completions: []
+  }));
+  const resDrift = await executeWaitingAction(project, store, mockTransport, {threadId: 'owner-stale-batch', action: 'nudge'});
+  assert.equal(resDrift.status, 409);
+  const resDriftOther = await executeWaitingAction(project, store, mockTransport, {threadId: 'owner-unrelated', action: 'nudge'});
+  assert.equal(resDriftOther.status, 409);
+  assert.equal(sendCalls, 0);
+
+  // Case E: malformed raw inbox (non-array open_decisions) -> 503 invalid_inbox_structure + 0 sends!
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: {bad: true}}));
+  const resMalformed = await executeWaitingAction(project, store, mockTransport, {threadId: 'owner-live', action: 'nudge'});
+  assert.equal(resMalformed.status, 503);
+  assert.equal(resMalformed.body.error, 'invalid_inbox_structure');
+  assert.equal(sendCalls, 0);
+});
+
+test('Waiting Monitor live pre-mutation auth, client_action_id idempotency, snooze readback, startup recovery, and action-vs-refresh generation race', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf-wait-act-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const instanceDir = join(dir, 'instance');
+  mkdirSync(instanceDir, {recursive: true});
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
+  writeFileSync(join(instanceDir, 't3-workflow.json'), JSON.stringify({
+    roles: {main: {thread_id: 'hub-1'}},
+    service_authorizations: {digest: {thread_id: 'standing-digest-1'}}
+  }));
+
+  const dbPath = join(dir, 'state.sqlite');
+  const store = new CommandCenterStore(dbPath);
+  t.after(() => store.close());
+
+  const project = {id: 'proj-act', name: 'ActionProj', host: 'local', project_id: 'p-act', hub_thread_id: 'hub-1', instance_dir: instanceDir};
+  const nowMs = Date.parse('2026-12-21T12:00:00Z');
+  const threads = new Map([
+    ['t-running', {threadId: 't-running', projectId: 'p-act', status: 'running', settled: false, archived: false, relationship: 'root'}],
+    ['t-wrong-proj', {threadId: 't-wrong-proj', projectId: 'other-proj', status: 'waiting', settled: false, archived: false, relationship: 'root'}],
+    ['standing-digest-1', {threadId: 'standing-digest-1', projectId: 'p-act', status: 'waiting', settled: false, archived: false, relationship: 'root'}],
+    ['t-ok', {threadId: 't-ok', projectId: 'p-act', status: 'waiting', settled: false, archived: false, relationship: 'root', updatedAt: '2026-12-21T08:00:00Z', title: 'Task OK'}],
+    ['t-snooze-bad', {threadId: 't-snooze-bad', projectId: 'p-act', status: 'waiting', settled: false, archived: false, relationship: 'root', updatedAt: '2026-12-21T08:00:00Z', title: 'Task Snooze Bad'}],
+    ['t-fail-send', {threadId: 't-fail-send', projectId: 'p-act', status: 'waiting', settled: false, archived: false, relationship: 'root', updatedAt: '2026-12-21T08:00:00Z', title: 'Task Fail'}]
+  ]);
+
+  let sendCount = 0;
+  let organizeCount = 0;
+  const mockTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads() {
+      return {threads: [...threads.values()].filter(x => x.projectId === 'p-act' && !x.settled), nextCursor: null};
+    },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) {
+      const th = threads.get(tid);
+      return {thread: th ? {...th} : null, items: [{role: 'assistant', text: 'Waiting on check'}]};
+    },
+    async sendThreadMessage(_p, {threadId}) {
+      sendCount++;
+      if (threadId === 't-fail-send') throw new Error('network_timeout');
+      return {ok: true};
+    },
+    async organizeThread(_p, {threadId, action, snoozedUntil}) {
+      organizeCount++;
+      const th = threads.get(threadId);
+      if (action === 'settle') th.settled = true;
+      if (action === 'snooze') {
+        th.snoozed = true;
+        // Return wrong snoozedUntil on t-snooze-bad to test readback verification!
+        th.snoozedUntil = threadId === 't-snooze-bad' ? '2026-12-25T00:00:00Z' : snoozedUntil;
+      }
+      return {ok: true};
+    }
+  };
+
+  // 1) Stale targets (running, wrong project, standing owner outside roles) rejected with 409 + 0 writes!
+  assert.equal((await executeWaitingAction(project, store, mockTransport, {threadId: 't-running', action: 'nudge', now: () => nowMs})).status, 409);
+  assert.equal((await executeWaitingAction(project, store, mockTransport, {threadId: 't-wrong-proj', action: 'nudge', now: () => nowMs})).status, 409);
+  assert.equal((await executeWaitingAction(project, store, mockTransport, {threadId: 'standing-digest-1', action: 'settle', now: () => nowMs})).status, 409);
+  assert.equal(sendCount, 0);
+  assert.equal(organizeCount, 0);
+
+  // 2) client_action_id retry replay sends ONCE and replays cached result
+  const r1 = await executeWaitingAction(project, store, mockTransport, {threadId: 't-ok', action: 'nudge', clientActionId: 'cid-1', now: () => nowMs});
+  const r2 = await executeWaitingAction(project, store, mockTransport, {threadId: 't-ok', action: 'nudge', clientActionId: 'cid-1', now: () => nowMs});
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.equal(r2.body.replayed, true);
+  assert.equal(sendCount, 1);
+
+  // 3) snooze readback mismatch -> 502 unknown!
+  const rSnoozeBad = await executeWaitingAction(project, store, mockTransport, {threadId: 't-snooze-bad', action: 'snooze', snoozeHours: 24, now: () => nowMs});
+  assert.equal(rSnoozeBad.status, 502);
+  assert.equal(rSnoozeBad.body.status, 'unknown');
+  assert.equal(rSnoozeBad.body.error, 'organize_readback_unverified');
+
+  // 4) Uncertain send -> 502 unknown -> blocks next action with 409 until ack-unknown!
+  const rFail = await executeWaitingAction(project, store, mockTransport, {threadId: 't-fail-send', action: 'nudge', now: () => nowMs});
+  assert.equal(rFail.status, 502);
+  assert.equal(rFail.body.status, 'unknown');
+  const rBlocked = await executeWaitingAction(project, store, mockTransport, {threadId: 't-fail-send', action: 'nudge', now: () => nowMs});
+  assert.equal(rBlocked.status, 409);
+  assert.equal(rBlocked.body.error, 'action_outcome_unknown_ack_required');
+  assert.equal(store.acknowledgeUnknownWaitingAction(rFail.body.action_id).ok, true);
+
+  // 5) Startup crash recovery on reserved & sending waiting_actions
+  store.reserveWaitingAction({actionId: 'wa-res', clientActionId: 'c-res', projectId: 'proj-act', threadId: 't-r1', action: 'nudge'});
+  store.reserveWaitingAction({actionId: 'wa-snd', clientActionId: 'c-snd', projectId: 'proj-act', threadId: 't-r2', action: 'nudge'});
+  store.markWaitingActionSending('wa-snd');
+  const recov = store.recoverOnStartup();
+  assert.equal(recov.waiting_rolled_back, 1);
+  assert.equal(recov.waiting_recovered_unknown, 1);
+
+  // 6) Action-vs-refresh generation race: an older in-flight scan started BEFORE settle CANNOT resurrect settled thread!
+  await syncProjectWaitingThreads(project, store, mockTransport, {now: () => nowMs});
+  let releaseSlowScan;
+  const slowTransport = {
+    ...mockTransport,
+    async listThreads() {
+      const snap = {threads: [{...threads.get('t-ok')}], nextCursor: null};
+      await new Promise(r => { releaseSlowScan = r; });
+      return snap;
+    }
+  };
+  const scanPromise = syncProjectWaitingThreads(project, store, slowTransport, {now: () => nowMs});
+  // Wait one tick so slow scan captured pre-settle generation
+  await new Promise(r => setTimeout(r, 20));
+  const settleRes = await executeWaitingAction(project, store, mockTransport, {threadId: 't-ok', action: 'settle', now: () => nowMs});
+  assert.equal(settleRes.status, 200);
+  releaseSlowScan();
+  const slowResult = await scanPromise;
+  assert.equal(slowResult.stale_skipped, true);
+  const afterPayload = buildWaitingOverviewPayload([project], store);
+  assert.equal(afterPayload.items.some(it => it.thread_id === 't-ok'), false);
+});
+
+test('Waiting Monitor confidential exclude_ids (local + SSH fail-closed), cold-cache withholding, atomic policy invalidation, pagination continuation & fairness quota', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf-wait-conf-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const instanceDir = join(dir, 'instance');
+  mkdirSync(instanceDir, {recursive: true});
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
+  writeFileSync(join(instanceDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['SECRET-777']}));
+
+  const store = new CommandCenterStore(join(dir, 'state.sqlite'));
+  t.after(() => store.close());
+
+  const project = {id: 'proj-c', name: 'ConfProj', host: 'local', project_id: 'p-c', hub_thread_id: 'hub-c', instance_dir: instanceDir};
+  // Initial sync stores policy with SECRET-777
+  const {syncAllProjects} = await import('../command-center/sync.mjs');
+  await syncAllProjects([project], store);
+
+  const nowMs = Date.parse('2026-12-21T12:00:00Z');
+  // 4 threads across 2 pages (maxPagesPerScan=1, pageLimit=2 -> tests continuation pagination!)
+  // t-secret has a clean title in listThreads, confidential token ONLY in branch returned by readThread!
+  const allThreads = [
+    {threadId: 't-1', projectId: 'p-c', title: 'Normal task 1', status: 'waiting', updatedAt: '2026-12-21T11:00:00Z', relationship: 'root'},
+    {threadId: 't-secret', projectId: 'p-c', title: 'Generic refactor', status: 'waiting', updatedAt: '2026-12-21T10:00:00Z', relationship: 'root'},
+    {threadId: 't-3', projectId: 'p-c', title: 'Normal task 3', status: 'waiting', updatedAt: '2026-12-21T09:00:00Z', relationship: 'root'},
+    {threadId: 't-old-fair', projectId: 'p-c', title: 'Older task needing fairness', status: 'idle', updatedAt: '2026-12-20T01:00:00Z', relationship: 'root'}
+  ];
+  const readLog = [];
+  const mockTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads(_p, {cursor}) {
+      if (!cursor) return {threads: allThreads.slice(0, 2), nextCursor: 'page-2'};
+      return {threads: allThreads.slice(2), nextCursor: null};
+    },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) {
+      readLog.push(tid);
+      if (tid === 't-secret') {
+        return {thread: {...allThreads[1], branch: 'feat/SECRET-777-work'}, items: [{role: 'assistant', text: 'Working on it'}]};
+      }
+      const th = allThreads.find(x => x.threadId === tid);
+      return {thread: th, items: [{role: 'assistant', text: 'Waiting on review'}]};
+    }
+  };
+
+  // Scan 1: maxPagesPerScan=1, readBudgetPerProject=1 => only 1 thread read, the unread one MUST be withheld cold-cache (NEVER leaked!)
+  const s1 = await syncProjectWaitingThreads(project, store, mockTransport, {maxPagesPerScan: 1, pageLimit: 2, readBudgetPerProject: 1, now: () => nowMs});
+  assert.equal(s1.ok, true);
+  assert.equal(s1.partial_coverage, true);
+  assert.equal(s1.unverified_withheld_count, 1);
+  assert.doesNotMatch(JSON.stringify(buildWaitingOverviewPayload([project], store)), /t-secret|SECRET-777/);
+
+  // Scan 2: continues from 'page-2' -> covers page 2 AND merges page 1!
+  const s2 = await syncProjectWaitingThreads(project, store, mockTransport, {maxPagesPerScan: 1, pageLimit: 2, readBudgetPerProject: 4, now: () => nowMs + 60_000});
+  assert.equal(s2.ok, true);
+  const p2 = buildWaitingOverviewPayload([project], store);
+  assert.equal(p2.items.some(it => it.thread_id === 't-3'), true);
+  assert.equal(p2.items.some(it => it.thread_id === 't-old-fair'), true);
+  assert.equal(p2.items.some(it => it.thread_id === 't-secret'), false);
+  assert.doesNotMatch(JSON.stringify(p2), /SECRET-777/);
+
+  // Policy change atomically purges BOTH thread_read_cache AND waiting_snapshots!
+  writeFileSync(join(instanceDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['SECRET-777', 'Normal task 3']}));
+  await syncAllProjects([project], store);
+  const afterPolicyChange = buildWaitingOverviewPayload([project], store);
+  assert.equal(afterPolicyChange.items.length, 0);
+  const oldCache = store.getThreadReadCacheMap('proj-c', store.getProjectPolicy('proj-c').policy_hash);
+  assert.equal(oldCache.size, 0);
+
+  // SSH remote policy oversized/parse_error fails closed (never degrades to empty exclude_ids!)
+  const sshProject = {id: 'ssh-p', name: 'SshProj', host: 'ssh', ssh_host: 'devbox', project_id: 'p-ssh', instance_dir: '/remote/inst'};
+  const sshMap = await syncSshHostProjects('devbox', [sshProject], {
+    runSsh: async () => ({
+      stdout: JSON.stringify({
+        'ssh-p': {
+          ok: true,
+          inbox: {schema_version: 2, open_decisions: [], pending_completions: []},
+          inbox_present: true,
+          dashboard_config: null,
+          dashboard_config_present: true,
+          dashboard_config_err: 'oversized',
+          workflow_config: null,
+          workflow_config_present: false
+        }
+      })
+    })
+  });
+  assert.equal(sshMap.get('ssh-p').policy.policy_error, 'invalid_dashboard_config');
+});
+
+test('Command Center HTTP API serves /api/overview waiting_summary, /api/waiting, /api/waiting/refresh, /api/waiting/action, and ack-unknown behind auth + CSRF', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf-wait-http-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const instanceDir = join(dir, 'instance');
+  mkdirSync(instanceDir, {recursive: true});
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
+
+  const store = new CommandCenterStore(join(dir, 'state.sqlite'));
+  t.after(() => store.close());
+  store.setPassword('TestWaitPassword#2026!');
+
+  const kp = generateSigningKeypair();
+  const project = {id: 'p-http', name: 'HttpProj', host: 'local', project_id: 'uuid-http', hub_thread_id: 'hub-http', environment_id: 'env-http', instance_dir: instanceDir};
+  const mockTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads() {
+      return {
+        threads: [{
+          threadId: 'th-http-1',
+          projectId: 'uuid-http',
+          title: 'Stuck thread over HTTP',
+          status: 'waiting',
+          updatedAt: '2026-12-20T00:00:00Z',
+          relationship: 'root',
+          pullRequests: [{repository: 'example/repo', number: 88, state: 'merged', url: 'https://github.com/example/repo/pull/88'}],
+          pendingBackgroundTasks: [{id: 'pull-request-watch:example/repo#88', kind: 'monitor', state: 'active'}]
+        }],
+        nextCursor: null
+      };
+    },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) {
+      return {
+        thread: {threadId: tid, projectId: 'uuid-http', title: 'Stuck thread over HTTP', status: 'waiting', settled: false, archived: false, relationship: 'root'},
+        items: [{role: 'assistant', text: 'Watching PR #88'}]
+      };
+    },
+    async sendThreadMessage() { return {ok: true}; }
+  };
+
+  const srv = createCommandCenterServer({
+    host: '127.0.0.1',
+    port: 0,
+    projects: [project],
+    signingKey: kp,
+    store,
+    transport: mockTransport,
+    now: () => Date.parse('2026-12-21T12:00:00Z')
+  });
+  const addr = await srv.start();
+  t.after(() => srv.stop());
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  // Unauthenticated /api/waiting MUST return 401
+  assert.equal((await fetch(`${base}/api/waiting`)).status, 401);
+
+  // Login
+  const loginResp = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Origin: base},
+    body: JSON.stringify({password: 'TestWaitPassword#2026!'})
+  });
+  assert.equal(loginResp.status, 200);
+  const cookie = loginResp.headers.get('set-cookie').split(';')[0];
+  const {csrf_token: csrf} = await loginResp.json();
+
+  // POST /api/waiting/refresh without CSRF MUST return 403
+  const noCsrf = await fetch(`${base}/api/waiting/refresh`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Origin: base, Cookie: cookie},
+    body: JSON.stringify({})
+  });
+  assert.equal(noCsrf.status, 403);
+
+  // Refresh & read waiting view
+  const refResp = await fetch(`${base}/api/waiting/refresh`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CC-CSRF': csrf},
+    body: JSON.stringify({project_id: 'p-http'})
+  });
+  assert.equal(refResp.status, 200);
+  const refData = await refResp.json();
+  assert.equal(refData.items.length, 1);
+  assert.equal(refData.items[0].category, 'stuck_dead_wait');
+
+  // Overview exposes lightweight waiting_summary with stuck_count === 1
+  const ovResp = await fetch(`${base}/api/overview`, {headers: {Cookie: cookie}});
+  const ovData = await ovResp.json();
+  assert.equal(ovData.waiting_summary.stuck_count, 1);
+  assert.equal(ovData.waiting_summary.by_project['p-http'].stuck_count, 1);
+
+  // Nudge action over HTTP succeeds with 200
+  const actResp = await fetch(`${base}/api/waiting/action`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CC-CSRF': csrf},
+    body: JSON.stringify({project_id: 'p-http', thread_id: 'th-http-1', action: 'nudge', client_action_id: 'http-cid-1'})
+  });
+  assert.equal(actResp.status, 200);
+  assert.equal((await actResp.json()).ok, true);
+});
+
+test('Gate 2 Step 2A regressions: fail-closed unavailable policy, full-read confidential tombstones, mid-flight TOCTOU, active_item/null-queue guards, numeric cursor, continuation settle & live-read reconciliation, reconciled_manual 409, non-PR monitor, and APPS.md edge cases', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf-wait-g2r1-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const instanceDir = join(dir, 'instance');
+  mkdirSync(instanceDir, {recursive: true});
+  const store = new CommandCenterStore(join(dir, 'state.sqlite'));
+  t.after(() => store.close());
+  const nowMs = Date.parse('2026-12-21T12:00:00Z');
+
+  // --- P1 #1: Unavailable SSH policy + empty DB MUST fail closed on BOTH scan and settle (0 writes!) ---
+  let sshMutations = 0;
+  const sshProj = {id: 'ssh-fail', name: 'SshFail', host: 'ssh', ssh_host: 'dead-host', project_id: 'p-ssh-fail', hub_thread_id: 'hub-sf', instance_dir: '/remote/inst'};
+  const sshTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads() { return {threads: [{threadId: 'conf-1', projectId: 'p-ssh-fail', title: 'CONF-999 secret', status: 'waiting', updatedAt: '2026-12-21T08:00:00Z'}], nextCursor: null}; },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) { return {thread: {threadId: tid, projectId: 'p-ssh-fail', status: 'waiting', settled: false, archived: false}, items: []}; },
+    async organizeThread() { sshMutations++; return {ok: true}; }
+  };
+  const scanFail = await syncProjectWaitingThreads(sshProj, store, sshTransport, {now: () => nowMs});
+  assert.equal(scanFail.ok, false);
+  assert.equal(buildWaitingOverviewPayload([sshProj], store).items.length, 0);
+  const settleFail = await executeWaitingAction(sshProj, store, sshTransport, {
+    threadId: 'conf-1',
+    action: 'settle',
+    runSsh: async () => { throw new Error('ssh_exit_255'); },
+    now: () => nowMs
+  });
+  assert.equal(settleFail.status, 503);
+  assert.equal(sshMutations, 0);
+
+  // --- P1 #2 & #5: Full-read confidential check (older message), zero raw_threads leak, numeric cursor preserved, 40 confidential threads do NOT starve 41st eligible thread ---
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
+  writeFileSync(join(instanceDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['TOPSECRET-88']}));
+  const localProj = {id: 'p-starve', name: 'StarveProj', host: 'local', project_id: 'uuid-starve', hub_thread_id: 'hub-st', instance_dir: instanceDir};
+  const {syncAllProjects} = await import('../command-center/sync.mjs');
+  await syncAllProjects([localProj], store);
+
+  const seenCursors = [];
+  const fortyOneThreads = [
+    ...Array.from({length: 40}, (_, i) => ({
+      threadId: `conf-t-${i}`,
+      projectId: 'uuid-starve',
+      title: `Benign title ${i}`,
+      status: 'waiting',
+      updatedAt: '2026-12-21T10:00:00Z'
+    })),
+    {threadId: 'eligible-41', projectId: 'uuid-starve', title: 'Eligible task 41', status: 'waiting', updatedAt: '2026-12-21T09:00:00Z'}
+  ];
+  const starveTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads(_p, {cursor}) {
+      seenCursors.push(cursor);
+      if (cursor === undefined) return {threads: fortyOneThreads.slice(0, 21), nextCursor: 21};
+      assert.equal(typeof cursor, 'number', 'numeric cursor must stay number');
+      return {threads: fortyOneThreads.slice(21), nextCursor: null};
+    },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) {
+      const th = fortyOneThreads.find(x => x.threadId === tid);
+      if (tid.startsWith('conf-t-')) {
+        // Confidential keyword appears in an EARLIER message (not the latest assistant message!)
+        return {
+          thread: th,
+          items: [
+            {type: 'user_message', text: 'Earlier context mentions TOPSECRET-88 details'},
+            {type: 'assistant_message', text: 'Latest summary looks totally clean'}
+          ]
+        };
+      }
+      return {thread: th, items: [{type: 'assistant_message', text: 'Clean waiting task'}]};
+    }
+  };
+
+  // Scan 1: page 1 (21 confidential threads) -> continuation cursor = 21 (numeric), ZERO confidential metadata in snapshot!
+  const st1 = await syncProjectWaitingThreads(localProj, store, starveTransport, {maxPagesPerScan: 1, pageLimit: 21, readBudgetPerProject: 40, now: () => nowMs});
+  assert.equal(st1.ok, true);
+  const rawSnap1 = store.getWaitingSnapshot('p-starve');
+  assert.doesNotMatch(JSON.stringify(rawSnap1), /TOPSECRET-88|Benign title/);
+
+  // Scan 2: passes numeric cursor 21, reads remaining 19 confidential + eligible-41 (not starved!)
+  const st2 = await syncProjectWaitingThreads(localProj, store, starveTransport, {maxPagesPerScan: 1, pageLimit: 21, readBudgetPerProject: 40, now: () => nowMs + 60_000});
+  assert.equal(st2.ok, true);
+  assert.equal(seenCursors[1], 21);
+  const payloadAfter2 = buildWaitingOverviewPayload([localProj], store);
+  assert.deepEqual(payloadAfter2.items.map(it => it.thread_id), ['eligible-41']);
+
+  // --- P1 #3: Mid-flight TOCTOU (Hub decision introduced DURING awaited readThread) MUST block with 409 + 0 sends! ---
+  let toctouSends = 0;
+  const toctouTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) {
+      // Simulate Hub writing a pending decision while readThread is in-flight!
+      writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({
+        schema_version: 2,
+        open_decisions: [{event_key: 'ek-race', owner_thread_id: tid, title: 'Race decision', options: [{num: '1', label: 'Approve'}]}],
+        pending_completions: []
+      }));
+      return {thread: {threadId: tid, projectId: 'uuid-starve', status: 'waiting', settled: false, archived: false}, items: []};
+    },
+    async sendThreadMessage() { toctouSends++; return {ok: true}; }
+  };
+  const rToctou = await executeWaitingAction(localProj, store, toctouTransport, {threadId: 'eligible-41', action: 'nudge', now: () => nowMs});
+  assert.equal(rToctou.status, 409);
+  assert.equal(rToctou.body.error, 'pending_hub_decision_use_inbox');
+  assert.equal(toctouSends, 0);
+
+  // --- P1 #4: Missing string active_item, presented_blocked_members in active_batch, null queue MUST block ---
+  for (const [label, inboxObj, expectedStatus] of [
+    ['missing string active_item', {schema_version: 2, active_item: 'ek-vanished', open_decisions: [], pending_completions: []}, 409],
+    ['active presented_blocked_members', {schema_version: 2, active_batch: [{event_key: 'ek-1', presented_blocked_members: [{business_owner_thread_id: 'target-x'}]}], open_decisions: [{event_key: 'ek-1', owner_thread_id: 'maint-1', options: [{num: '1', label: 'Go'}]}], pending_completions: []}, 409],
+    ['null open_decisions queue', {schema_version: 2, open_decisions: null, pending_completions: []}, 503]
+  ]) {
+    writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify(inboxObj));
+    const r = await executeWaitingAction(localProj, store, {
+      ...toctouTransport,
+      async readThread(_p, tid) { return {thread: {threadId: tid, projectId: 'uuid-starve', status: 'waiting', settled: false, archived: false}, items: []}; }
+    }, {threadId: 'target-x', action: 'nudge', now: () => nowMs});
+    assert.equal(r.status, expectedStatus, `failed case: ${label}`);
+  }
+  assert.equal(toctouSends, 0);
+
+  // --- P1 #6: Continuation settle NOT resurrected + live read now-running dropped (not false stuck_dead_wait) ---
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
+  writeFileSync(join(instanceDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: []}));
+  await syncAllProjects([localProj], store);
+  const contState = {settledSet: new Set()};
+  const contTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads(_p, {cursor}) {
+      if (cursor === undefined) {
+        return {
+          threads: [
+            {threadId: 'cont-1', projectId: 'uuid-starve', title: 'Settle me mid-cont', status: 'waiting', updatedAt: '2026-12-21T08:00:00Z'},
+            {threadId: 'now-running', projectId: 'uuid-starve', title: 'Stale waiting list, live running', status: 'waiting', updatedAt: '2026-12-21T08:00:00Z'}
+          ],
+          nextCursor: 2
+        };
+      }
+      return {threads: [{threadId: 'cont-2', projectId: 'uuid-starve', title: 'Page 2 thread', status: 'waiting', updatedAt: '2026-12-21T08:00:00Z'}], nextCursor: null};
+    },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) {
+      if (tid === 'now-running') {
+        return {
+          thread: {threadId: tid, projectId: 'uuid-starve', status: 'running', settled: false, archived: false, pendingBackgroundTasks: [{taskId: 'cmd-1', kind: 'command', status: 'running', description: 'cargo test'}]},
+          items: []
+        };
+      }
+      return {thread: {threadId: tid, projectId: 'uuid-starve', status: 'waiting', settled: contState.settledSet.has(tid), archived: false}, items: []};
+    },
+    async organizeThread(_p, {threadId, action}) {
+      if (action === 'settle') contState.settledSet.add(threadId);
+      return {ok: true};
+    }
+  };
+  await syncProjectWaitingThreads(localProj, store, contTransport, {maxPagesPerScan: 1, pageLimit: 2, readBudgetPerProject: 10, now: () => nowMs});
+  // Live-read now-running thread MUST NOT appear as stuck_dead_wait!
+  assert.equal(buildWaitingOverviewPayload([localProj], store).items.some(it => it.thread_id === 'now-running'), false);
+  // Settle cont-1 mid-continuation, then finish continuation page 2 -> cont-1 MUST stay gone!
+  const setRes = await executeWaitingAction(localProj, store, contTransport, {threadId: 'cont-1', action: 'settle', now: () => nowMs});
+  assert.equal(setRes.status, 200);
+  await syncProjectWaitingThreads(localProj, store, contTransport, {maxPagesPerScan: 1, pageLimit: 2, readBudgetPerProject: 10, now: () => nowMs + 60_000});
+  assert.equal(buildWaitingOverviewPayload([localProj], store).items.some(it => it.thread_id === 'cont-1'), false);
+
+  // --- P1 #7: Replaying client_action_id after ack-unknown (`reconciled_manual`) MUST return 409 (NOT 202!) ---
+  const failOnceTransport = {
+    ...contTransport,
+    async sendThreadMessage() { throw new Error('boom'); }
+  };
+  const unkRes = await executeWaitingAction(localProj, store, failOnceTransport, {threadId: 'cont-2', action: 'nudge', clientActionId: 'cid-reconcile', now: () => nowMs});
+  assert.equal(unkRes.status, 502);
+  store.acknowledgeUnknownWaitingAction(unkRes.body.action_id);
+  const replayAfterAck = await executeWaitingAction(localProj, store, failOnceTransport, {threadId: 'cont-2', action: 'nudge', clientActionId: 'cid-reconcile', now: () => nowMs});
+  assert.equal(replayAfterAck.status, 409);
+  assert.equal(replayAfterAck.body.ok, false);
+  assert.equal(replayAfterAck.body.error, 'action_already_reconciled_new_id_required');
+
+  // --- P2 #2: Live non-PR monitor counts as healthy_async (NOT false stuck_dead_wait) ---
+  const nonPrMon = classifyWaitingThread({
+    threadId: 't-mon',
+    title: 'Watching build log',
+    status: 'waiting',
+    updatedAt: '2026-12-21T08:00:00Z',
+    pullRequests: [],
+    pendingBackgroundTasks: [{taskId: 'file-watch:build.log', kind: 'monitor', status: 'running', description: 'Watch remote build log'}]
+  }, {project: localProj, excerpt: {last_message_full: 'Monitoring build'}, readVerified: true, schedulesAvailable: true, activeTimers: [], inboxDecisions: [], nowMs});
+  assert.equal(nonPrMon.category, 'healthy_async');
+
+  // --- P2 #1: APPS.md escaped pipes, mixed table+bullets, and fenced ## heading ---
+  const appsDir = join(dir, 'apps');
+  mkdirSync(appsDir, {recursive: true});
+  writeFileSync(join(appsDir, 'APPS.md'), [
+    '## 1. Mixed Section',
+    '| App | Purpose | Notes |',
+    '| --- | --- | --- |',
+    '| `Pipe\\|App` | Handles A \\| B | Clean |',
+    '',
+    '- **Extras**: `ExtraOne`, `ExtraTwo`',
+    '',
+    '## 2. Script',
+    '```bash',
+    '## Fake Heading Inside Fence',
+    '- Fake bullet inside fence',
+    '```'
+  ].join('\n'));
+  const appsDash = generatePersonalAppsDashboard({projectRoot: appsDir, instanceRoot: appsDir});
+  const appsRows = appsDash.views[0].blocks.find(b => b.type === 'grouped_table').rows;
+  assert.equal(appsRows.length, 2);
+  assert.equal(appsRows[0].cells.app, 'Pipe|App');
+  assert.equal(appsRows[0].cells.purpose, 'Handles A | B');
+  assert.equal(appsRows[1].cells.app, 'Extras');
+  assert.doesNotMatch(JSON.stringify(appsRows), /Fake bullet|Fake Heading/);
+});
+
+test('Gate 2 Step 2A R2 regressions: missing instance_dir fails closed, failed action persists restrictive policy, out-of-order SSH sync rejected, 3-message exclusion parity, payload-bound replay, and pre-status receipt replay', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf-wait-g2r2-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const instanceDir = join(dir, 'instance');
+  mkdirSync(instanceDir, {recursive: true});
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
+  writeFileSync(join(instanceDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['CONF-1']}));
+
+  const store = new CommandCenterStore(join(dir, 'state.sqlite'));
+  t.after(() => store.close());
+  const nowMs = Date.parse('2026-12-21T12:00:00Z');
+  const {syncAllProjects} = await import('../command-center/sync.mjs');
+
+  const proj = {id: 'p-r2', name: 'R2Proj', host: 'local', project_id: 'uuid-r2', hub_thread_id: 'hub-r2', instance_dir: instanceDir};
+  await syncAllProjects([proj], store);
+
+  // --- P1 #1: Missing instance_dir fails closed on BOTH scan and settle ---
+  let muts = 0;
+  const missingProj = {...proj, id: 'p-missing', instance_dir: join(dir, 'deleted-instance')};
+  await syncAllProjects([missingProj], store);
+  const missTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads() { return {threads: [{threadId: 't-1', projectId: 'uuid-r2', title: 'CONF-1 leak', status: 'waiting', updatedAt: '2026-12-21T08:00:00Z'}], nextCursor: null}; },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) { return {thread: {threadId: tid, projectId: 'uuid-r2', status: 'waiting', settled: false, archived: false}, items: []}; },
+    async organizeThread() { muts++; return {ok: true}; }
+  };
+  assert.equal((await syncProjectWaitingThreads(missingProj, store, missTransport, {now: () => nowMs})).ok, false);
+  assert.equal((await executeWaitingAction(missingProj, store, missTransport, {threadId: 't-1', action: 'settle', now: () => nowMs})).status, 503);
+  assert.equal(muts, 0);
+
+  // --- P1 #2: Restrictive policy + unreadable inbox during action persists new policy so next scan CANNOT restore old policy ---
+  writeFileSync(join(instanceDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['CONF-1', 'NEW-SECRET']}));
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), '{broken json');
+  const rUnreadable = await executeWaitingAction(proj, store, missTransport, {threadId: 't-new', action: 'nudge', now: () => nowMs});
+  assert.equal(rUnreadable.status, 503);
+  // Next scan MUST see NEW-SECRET in stored policy and exclude it!
+  const scanAfter = await syncProjectWaitingThreads(proj, store, {
+    ...missTransport,
+    async listThreads() { return {threads: [{threadId: 't-new', projectId: 'uuid-r2', title: 'NEW-SECRET task', status: 'waiting', updatedAt: '2026-12-21T08:00:00Z'}], nextCursor: null}; }
+  }, {now: () => nowMs});
+  assert.equal(scanAfter.ok, true);
+  assert.equal(buildWaitingOverviewPayload([proj], store).items.length, 0);
+
+  // --- P1 #3: Out-of-order delayed SSH response during auth2 MUST NOT overwrite newer pending decision or send ---
+  const sshProj = {id: 'p-ssh-ooo', name: 'SshOoo', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-ooo', hub_thread_id: 'hub-ooo', instance_dir: '/remote/inst'};
+  let oooSends = 0;
+  let sshCall = 0;
+  const oooRes = await executeWaitingAction(sshProj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) { return {thread: {threadId: tid, projectId: 'uuid-ooo', status: 'waiting', settled: false, archived: false}, items: []}; },
+    async sendThreadMessage() { oooSends++; return {ok: true}; }
+  }, {
+    threadId: 't-ooo',
+    action: 'nudge',
+    runSsh: async () => {
+      sshCall++;
+      if (sshCall === 2) {
+        // While auth2's SSH call is in flight, a newer sync commits a pending Hub decision!
+        store.saveProjectSnapshot('p-ssh-ooo', {
+          inbox: {schema_version: 2, open_decisions: [{event_key: 'ek-new', owner_thread_id: 't-ooo', options: [{num: '1', label: 'Yes'}]}], pending_completions: []},
+          policy: {exclude_ids: [], standing_thread_ids: [], policy_hash: 'newer-hash', policy_error: null}
+        });
+      }
+      return {
+        stdout: JSON.stringify({
+          'p-ssh-ooo': {
+            ok: true,
+            inbox: {schema_version: 2, open_decisions: [], pending_completions: []},
+            inbox_present: true,
+            dashboard_config: null,
+            dashboard_config_present: false,
+            workflow_config: null,
+            workflow_config_present: false
+          }
+        })
+      };
+    },
+    now: () => nowMs
+  });
+  assert.equal(oooRes.status, 409);
+  assert.equal(oooRes.body.error, 'sync_superseded_retry');
+  assert.equal(oooSends, 0);
+  // Newer snapshot MUST remain intact (not overwritten by delayed SSH response!)
+  assert.equal(store.getProjectSnapshot('p-ssh-ooo').inbox.open_decisions.length, 1);
+
+  // --- P1 #4: Action authorization reads same 3-message window as scan (catches excluded ID in 3rd-most-recent message!) ---
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
+  writeFileSync(join(instanceDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['THIRD-MSG-SECRET']}));
+  await syncAllProjects([proj], store);
+  let thirdMsgSends = 0;
+  const thirdMsgRes = await executeWaitingAction(proj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid, {limit}) {
+      const allMsgs = [
+        {type: 'user_message', text: 'Contains THIRD-MSG-SECRET in 3rd-most-recent message'},
+        {type: 'assistant_message', text: 'Clean message 2'},
+        {type: 'assistant_message', text: 'Clean message 1'}
+      ];
+      return {
+        thread: {threadId: tid, projectId: 'uuid-r2', status: 'waiting', settled: false, archived: false},
+        items: allMsgs.slice(-limit)
+      };
+    },
+    async sendThreadMessage() { thirdMsgSends++; return {ok: true}; }
+  }, {threadId: 't-3rd', action: 'nudge', now: () => nowMs});
+  assert.equal(thirdMsgRes.status, 409);
+  assert.equal(thirdMsgRes.body.error, 'thread_confidential_excluded');
+  assert.equal(thirdMsgSends, 0);
+
+  // --- P1 #5 & #6: Payload-bound replay AND pre-status receipt resolution while thread is running ---
+  writeFileSync(join(instanceDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: []}));
+  await syncAllProjects([proj], store);
+  let liveRunning = false;
+  let msgSends = 0;
+  const retryTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) {
+      return {
+        thread: {threadId: tid, projectId: 'uuid-r2', status: liveRunning ? 'running' : 'waiting', settled: false, archived: false},
+        items: []
+      };
+    },
+    async sendThreadMessage() {
+      msgSends++;
+      liveRunning = true; // Sending starts the thread running!
+      return {ok: true};
+    }
+  };
+  const firstSend = await executeWaitingAction(proj, store, retryTransport, {threadId: 't-retry', action: 'message', note: 'Original instruction', clientActionId: 'cid-stable', now: () => nowMs});
+  assert.equal(firstSend.status, 200);
+  assert.equal(msgSends, 1);
+
+  // Retry SAME payload while thread is now running -> MUST replay 200 (NOT 409 thread_currently_running!)
+  const retrySame = await executeWaitingAction(proj, store, retryTransport, {threadId: 't-retry', action: 'message', note: 'Original instruction', clientActionId: 'cid-stable', now: () => nowMs});
+  assert.equal(retrySame.status, 200);
+  assert.equal(retrySame.body.replayed, true);
+  assert.equal(msgSends, 1);
+
+  // Reusing SAME client_action_id with EDITED instruction -> MUST reject 409 client_action_id_payload_mismatch!
+  const retryEdited = await executeWaitingAction(proj, store, retryTransport, {threadId: 't-retry', action: 'message', note: 'Edited instruction!', clientActionId: 'cid-stable', now: () => nowMs});
+  assert.equal(retryEdited.status, 409);
+  assert.equal(retryEdited.body.error, 'client_action_id_payload_mismatch');
+  assert.equal(msgSends, 1);
+});
+
+test('Gate 2 Step 2A R3 regressions: omitted SSH instance_dir fails closed, serialized project sync prevents decision overwrite, post-SSH native revalidation + syncSeq fence, and snoozeHours payload binding', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cc-g2-r3-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const instanceDir = join(dir, 'inst');
+  mkdirSync(instanceDir, {recursive: true});
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
+  writeFileSync(join(instanceDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: []}));
+
+  const nowMs = Date.parse('2026-12-21T16:00:00Z');
+  const store = new CommandCenterStore(join(dir, 'state.sqlite'), {now: () => nowMs});
+  t.after(() => store.close());
+  const {syncAllProjects} = await import('../command-center/sync.mjs');
+
+  // --- P1 #1: Omitted SSH instance_dir MUST NOT throw, MUST persist unavailable policy, and MUST fail closed on scan + settle ---
+  const omittedSshProj = {id: 'ssh-no-dir', name: 'NoDirSsh', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-nodir', hub_thread_id: 'hub-nd'};
+  const syncSummary = await syncAllProjects([omittedSshProj], store, {
+    runSsh: async () => { throw new Error('SSH must not be invoked when instance_dir is omitted'); }
+  });
+  assert.equal(syncSummary[0].ok, false);
+  assert.equal(syncSummary[0].error, 'instance_dir_missing');
+  assert.equal(store.getProjectPolicy('ssh-no-dir')?.policy_error, 'invalid_dashboard_config');
+
+  let omittedMuts = 0;
+  const omittedTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads() { return {threads: [{threadId: 't-leak', projectId: 'uuid-nodir', title: 'Should never be visible', status: 'waiting', updatedAt: '2026-12-21T12:00:00Z'}], nextCursor: null}; },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) { return {thread: {threadId: tid, projectId: 'uuid-nodir', status: 'waiting', settled: false, archived: false}, items: []}; },
+    async organizeThread() { omittedMuts++; return {ok: true}; }
+  };
+  const omittedScan = await syncProjectWaitingThreads(omittedSshProj, store, omittedTransport, {now: () => nowMs});
+  assert.equal(omittedScan.ok, false);
+  assert.equal(buildWaitingOverviewPayload([omittedSshProj], store).items.length, 0);
+  const omittedSettle = await executeWaitingAction(omittedSshProj, store, omittedTransport, {threadId: 't-leak', action: 'settle', now: () => nowMs});
+  assert.equal(omittedSettle.status, 503);
+  assert.equal(omittedSettle.body.error, 'invalid_dashboard_config');
+  assert.equal(omittedMuts, 0);
+
+  // Also test when syncAllProjects has NEVER run for an omitted-instance_dir SSH project (cold DB)
+  const coldOmitted = {id: 'ssh-cold-nodir', name: 'ColdNoDir', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-cold', hub_thread_id: 'hub-c'};
+  const coldScan = await syncProjectWaitingThreads(coldOmitted, store, omittedTransport, {now: () => nowMs});
+  assert.equal(coldScan.ok, false);
+  const coldSettle = await executeWaitingAction(coldOmitted, store, omittedTransport, {threadId: 't-leak', action: 'settle', now: () => nowMs});
+  assert.equal(coldSettle.status, 503);
+  assert.equal(omittedMuts, 0);
+
+  // --- P1 #2: Overlapping background SSH sync & action refresh MUST serialize so newer Hub decision is NEVER overwritten ---
+  const raceProj = {id: 'ssh-race', name: 'RaceSsh', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-race', hub_thread_id: 'hub-r', instance_dir: '/remote/inst'};
+  let remoteDecisions = [];
+  let releaseBgRead;
+  const bgReadStarted = new Promise(r => { releaseBgRead = r; });
+  let allowBgFinish;
+  const bgFinishGate = new Promise(r => { allowBgFinish = r; });
+  let activeSshCalls = 0;
+  let maxConcurrentSshCalls = 0;
+
+  const serializedRunSsh = async () => {
+    activeSshCalls++;
+    maxConcurrentSshCalls = Math.max(maxConcurrentSshCalls, activeSshCalls);
+    try {
+      if (remoteDecisions.length === 0) {
+        releaseBgRead();
+        await bgFinishGate;
+        // Remote decision appears before background sync completes!
+        remoteDecisions = [{event_key: 'ek-created', owner_thread_id: 't-race', title: 'New Hub Decision', options: [{num: '1', label: 'Go'}]}];
+      }
+      return {
+        stdout: JSON.stringify({
+          'ssh-race': {
+            ok: true,
+            inbox: {schema_version: 2, open_decisions: remoteDecisions, pending_completions: []},
+            inbox_present: true,
+            dashboard_config: null,
+            dashboard_config_present: false,
+            workflow_config: null,
+            workflow_config_present: false
+          }
+        })
+      };
+    } finally {
+      activeSshCalls--;
+    }
+  };
+
+  let raceSends = 0;
+  const raceTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) { return {thread: {threadId: tid, projectId: 'uuid-race', status: 'waiting', settled: false, archived: false}, items: []}; },
+    async sendThreadMessage() { raceSends++; return {ok: true}; }
+  };
+
+  const bgPromise = syncAllProjects([raceProj], store, {runSsh: serializedRunSsh});
+  await bgReadStarted;
+  // Launch action refresh WHILE background SSH sync is mid-flight!
+  const actPromise = executeWaitingAction(raceProj, store, raceTransport, {
+    threadId: 't-race',
+    action: 'nudge',
+    runSsh: serializedRunSsh,
+    now: () => nowMs
+  });
+  // Give action refresh a tick to queue on the project lock, then release background SSH sync
+  await new Promise(r => setTimeout(r, 15));
+  allowBgFinish();
+  const [, actRes] = await Promise.all([bgPromise, actPromise]);
+  assert.equal(maxConcurrentSshCalls, 1, 'overlapping SSH syncs for the same project must serialize');
+  assert.equal(actRes.status, 409);
+  assert.equal(actRes.body.error, 'pending_hub_decision_use_inbox');
+  assert.equal(raceSends, 0);
+  assert.equal(store.getProjectSnapshot('ssh-race').inbox.open_decisions.length, 1, 'observed Hub decision must not be overwritten');
+
+  // --- P1 #3: Native thread resuming during auth2 SSH refresh MUST be caught by post-SSH revalidation on organize actions (409 + 0 settles) ---
+  const wakeProj = {id: 'ssh-wake', name: 'WakeSsh', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-wake', hub_thread_id: 'hub-w', instance_dir: '/remote/inst'};
+  let wakeSshCalls = 0;
+  let threadWokeUp = false;
+  let wakeOrganizes = 0;
+  const wakeRes = await executeWaitingAction(wakeProj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) {
+      return {
+        thread: {threadId: tid, projectId: 'uuid-wake', status: threadWokeUp ? 'running' : 'waiting', settled: false, archived: false},
+        items: []
+      };
+    },
+    async organizeThread() { wakeOrganizes++; return {ok: true}; }
+  }, {
+    threadId: 't-wake',
+    action: 'settle',
+    runSsh: async () => {
+      wakeSshCalls++;
+      if (wakeSshCalls === 2) {
+        // Thread resumes running while auth2 awaits SSH!
+        threadWokeUp = true;
+      }
+      return {
+        stdout: JSON.stringify({
+          'ssh-wake': {
+            ok: true,
+            inbox: {schema_version: 2, open_decisions: [], pending_completions: []},
+            inbox_present: true,
+            dashboard_config: null,
+            dashboard_config_present: false,
+            workflow_config: null,
+            workflow_config_present: false
+          }
+        })
+      };
+    },
+    now: () => nowMs
+  });
+  assert.equal(wakeRes.status, 409);
+  assert.equal(wakeRes.body.error, 'thread_currently_running');
+  assert.equal(wakeOrganizes, 0);
+
+  // --- R6 P1 #1: SSH send actions MUST finish with live remote Hub Decision Guard (auth2) so no Hub decision written during readThread can be bypassed! ---
+  let sshSendReads = 0;
+  let sshSendCalls = 0;
+  let remoteHasDecision = false;
+  const sshSendRes = await executeWaitingAction(wakeProj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) {
+      sshSendReads++;
+      remoteHasDecision = true;
+      return {thread: {threadId: tid, projectId: 'uuid-wake', status: 'waiting', settled: false, archived: false}, items: []};
+    },
+    async sendThreadMessage() { sshSendCalls++; return {ok: true}; }
+  }, {
+    threadId: 't-ssh-guard',
+    action: 'nudge',
+    runSsh: async () => ({
+      stdout: JSON.stringify({
+        'ssh-wake': {
+          ok: true,
+          inbox: {
+            schema_version: 2,
+            open_decisions: remoteHasDecision
+              ? [{event_key: 'ek-remote-late', owner_thread_id: 't-ssh-guard', title: 'Remote Decision', options: [{num: '1', label: 'Ok'}]}]
+              : [],
+            pending_completions: []
+          },
+          inbox_present: true,
+          dashboard_config: null,
+          dashboard_config_present: false,
+          workflow_config: null,
+          workflow_config_present: false
+        }
+      })
+    }),
+    now: () => nowMs
+  });
+  assert.equal(sshSendReads, 1, 'SSH send must not execute an unguarded second native read after final remote Hub check');
+  assert.equal(sshSendRes.status, 409);
+  assert.equal(sshSendRes.body.error, 'pending_hub_decision_use_inbox');
+  assert.equal(sshSendCalls, 0);
+
+  // --- P1 #3b (R4 P1 #1): Local project has ZERO liveRead2 window (Hub decision written during readThread is ALWAYS caught synchronously!) ---
+  let localReadCount = 0;
+  let localSends = 0;
+  const localProj = {id: 'local-fence', name: 'LocalFence', host: 'local', project_id: 'uuid-fence', hub_thread_id: 'hub-f', instance_dir: instanceDir};
+  const localToctouRes = await executeWaitingAction(localProj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) {
+      localReadCount++;
+      // Write pending decision directly to disk (without committing SQLite snapshot!) during native read
+      writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({
+        schema_version: 2,
+        open_decisions: [{event_key: 'ek-disk-race', owner_thread_id: tid, title: 'Late Disk Decision', options: [{num: '1', label: 'Ok'}]}],
+        pending_completions: []
+      }));
+      return {thread: {threadId: tid, projectId: 'uuid-fence', status: 'waiting', settled: false, archived: false}, items: []};
+    },
+    async sendThreadMessage() { localSends++; return {ok: true}; }
+  }, {threadId: 't-local-race', action: 'nudge', now: () => nowMs});
+  assert.equal(localReadCount, 1, 'local project must not perform a second unguarded native read');
+  assert.equal(localToctouRes.status, 409);
+  assert.equal(localToctouRes.body.error, 'pending_hub_decision_use_inbox');
+  assert.equal(localSends, 0);
+  // Restore empty local inbox for remaining assertions
+  writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
+
+  // --- P1 #3c: SSH snapshot commit landing during organize liveRead2 MUST be rejected by reservation expectedSyncSeq fence ---
+  let sshFenceReads = 0;
+  let sshFenceOrgs = 0;
+  const sshFenceProj = {id: 'ssh-fence', name: 'SshFence', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-sf', hub_thread_id: 'hub-sf', instance_dir: '/remote/inst'};
+  const sshFenceRes = await executeWaitingAction(sshFenceProj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) {
+      sshFenceReads++;
+      if (sshFenceReads === 2) {
+        // Simulate a newer snapshot committing while liveRead2 is in flight!
+        store.saveProjectSnapshot('ssh-fence', {
+          inbox: {schema_version: 2, open_decisions: [{event_key: 'ek-late', owner_thread_id: tid, options: [{num: '1', label: 'Ok'}]}], pending_completions: []},
+          policy: store.getProjectPolicy('ssh-fence')
+        });
+      }
+      return {thread: {threadId: tid, projectId: 'uuid-sf', status: 'waiting', settled: false, archived: false}, items: []};
+    },
+    async organizeThread() { sshFenceOrgs++; return {ok: true}; }
+  }, {
+    threadId: 't-ssh-fence',
+    action: 'settle',
+    runSsh: async () => ({
+      stdout: JSON.stringify({
+        'ssh-fence': {
+          ok: true,
+          inbox: {schema_version: 2, open_decisions: [], pending_completions: []},
+          inbox_present: true,
+          dashboard_config: null,
+          dashboard_config_present: false,
+          workflow_config: null,
+          workflow_config_present: false
+        }
+      })
+    }),
+    now: () => nowMs
+  });
+  assert.equal(sshFenceRes.status, 409);
+  assert.equal(sshFenceRes.body.error, 'sync_superseded_retry');
+  assert.equal(sshFenceOrgs, 0);
+
+  // --- R4 P1 #2: Removing instance_dir from a previously cached SSH project MUST hide cached private data IMMEDIATELY (even before slow sibling SSH finishes!) ---
+  const cachedSshProj = {id: 'ssh-cached', name: 'CachedSsh', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-cached', hub_thread_id: 'hub-cached', instance_dir: '/remote/cached'};
+  await syncAllProjects([cachedSshProj], store, {
+    runSsh: async () => ({
+      stdout: JSON.stringify({
+        'ssh-cached': {
+          ok: true,
+          inbox: {schema_version: 2, open_decisions: [], pending_completions: []},
+          inbox_present: true,
+          dashboard_config: null,
+          dashboard_config_present: false,
+          workflow_config: null,
+          workflow_config_present: false
+        }
+      })
+    })
+  });
+  await syncProjectWaitingThreads(cachedSshProj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads() {
+      return {threads: [{threadId: 't-priv', projectId: 'uuid-cached', title: 'Previously cached task', status: 'waiting', updatedAt: '2026-12-21T12:00:00Z', relationship: 'root'}], nextCursor: null};
+    },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) {
+      return {thread: {threadId: tid, projectId: 'uuid-cached', status: 'waiting', settled: false, archived: false}, items: [{role: 'assistant', text: 'Private previously cached excerpt'}]};
+    }
+  }, {now: () => nowMs});
+  assert.equal(buildWaitingOverviewPayload([cachedSshProj], store).items.length, 1);
+
+  // Now simulate restart with instance_dir omitted from ssh-cached AND a slow sibling SSH project on the same host!
+  const editedNoDirProj = {id: 'ssh-cached', name: 'CachedSsh', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-cached', hub_thread_id: 'hub-cached'};
+  const slowSiblingProj = {id: 'ssh-slow', name: 'SlowSsh', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-slow', hub_thread_id: 'hub-slow', instance_dir: '/remote/slow'};
+  let releaseSlowSsh;
+  const slowSshGate = new Promise(r => { releaseSlowSsh = r; });
+  const {buildCompactWaitingSummary} = await import('../command-center/waiting-monitor.mjs');
+
+  // Even BEFORE syncAllProjects starts, overview & summary MUST immediately refuse to serve cached data for editedNoDirProj!
+  const immediateOverview = buildWaitingOverviewPayload([editedNoDirProj], store);
+  assert.equal(immediateOverview.items.length, 0);
+  assert.equal(immediateOverview.summary.business_total, 0);
+  assert.equal(buildCompactWaitingSummary([editedNoDirProj], store).total_count, 0);
+
+  // And DURING a slow sibling SSH batch, cached snapshot MUST also be invalidated & zero-count!
+  const slowBatchPromise = syncAllProjects([editedNoDirProj, slowSiblingProj], store, {
+    runSsh: async () => {
+      await slowSshGate;
+      return {
+        stdout: JSON.stringify({
+          'ssh-slow': {
+            ok: true,
+            inbox: {schema_version: 2, open_decisions: [], pending_completions: []},
+            inbox_present: true,
+            dashboard_config: null,
+            dashboard_config_present: false,
+            workflow_config: null,
+            workflow_config_present: false
+          }
+        })
+      };
+    }
+  });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(buildWaitingOverviewPayload([editedNoDirProj, slowSiblingProj], store).items.length, 0);
+  assert.equal(buildCompactWaitingSummary([editedNoDirProj, slowSiblingProj], store).total_count, 0);
+  releaseSlowSsh();
+  await slowBatchPromise;
+
+  // --- P2 Advisory: Snooze retry identity MUST include snoozeHours ---
+  let snoozeCount = 0;
+  let snoozedUntilState = null;
+  const snoozeTransport = {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) {
+      return {
+        thread: {threadId: tid, projectId: 'uuid-fence', status: 'waiting', settled: false, archived: false, snoozed: Boolean(snoozedUntilState), snoozedUntil: snoozedUntilState},
+        items: []
+      };
+    },
+    async organizeThread(_p, {snoozedUntil}) {
+      snoozeCount++;
+      snoozedUntilState = snoozedUntil;
+      return {ok: true};
+    }
+  };
+  const sn1 = await executeWaitingAction(localProj, store, snoozeTransport, {threadId: 't-sn', action: 'snooze', snoozeHours: 1, clientActionId: 'cid-snooze', now: () => nowMs});
+  assert.equal(sn1.status, 200);
+  assert.equal(snoozeCount, 1);
+
+  // Replaying with same snoozeHours=1 -> 200 replayed
+  const sn1Replay = await executeWaitingAction(localProj, store, snoozeTransport, {threadId: 't-sn', action: 'snooze', snoozeHours: 1, clientActionId: 'cid-snooze', now: () => nowMs});
+  assert.equal(sn1Replay.status, 200);
+  assert.equal(sn1Replay.body.replayed, true);
+  assert.equal(snoozeCount, 1);
+
+  // Reusing same clientActionId with DIFFERENT snoozeHours=72 -> 409 client_action_id_payload_mismatch!
+  const sn72 = await executeWaitingAction(localProj, store, snoozeTransport, {threadId: 't-sn', action: 'snooze', snoozeHours: 72, clientActionId: 'cid-snooze', now: () => nowMs});
+  assert.equal(sn72.status, 409);
+  assert.equal(sn72.body.error, 'client_action_id_payload_mismatch');
+  assert.equal(snoozeCount, 1);
+
+  // --- R5 P1 #1: Restarting with a new Store MUST withhold prior-run cached waiting data until first policy refresh succeeds ---
+  const restartDbPath = join(dir, 'restart-state.sqlite');
+  const storeBefore = new CommandCenterStore(restartDbPath, {now: () => nowMs});
+  const restartSshProj = {id: 'ssh-restart', name: 'RestartSsh', host: 'ssh', ssh_host: 'devbox', project_id: 'uuid-rs', hub_thread_id: 'hub-rs', instance_dir: '/remote/rs'};
+  await syncAllProjects([restartSshProj], storeBefore, {
+    runSsh: async () => ({
+      stdout: JSON.stringify({
+        'ssh-restart': {
+          ok: true,
+          inbox: {schema_version: 2, open_decisions: [], pending_completions: []},
+          inbox_present: true,
+          dashboard_config: {exclude_ids: []},
+          dashboard_config_present: true,
+          workflow_config: null,
+          workflow_config_present: false
+        }
+      })
+    })
+  });
+  await syncProjectWaitingThreads(restartSshProj, storeBefore, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads() {
+      return {threads: [{threadId: 't-rs', projectId: 'uuid-rs', title: 'SECRET-NEW task', status: 'waiting', updatedAt: '2026-12-21T12:00:00Z', relationship: 'root'}], nextCursor: null};
+    },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) {
+      return {thread: {threadId: tid, projectId: 'uuid-rs', status: 'waiting', settled: false, archived: false}, items: [{role: 'assistant', text: 'Contains SECRET-NEW excerpt'}]};
+    }
+  }, {now: () => nowMs});
+  assert.equal(buildWaitingOverviewPayload([restartSshProj], storeBefore).items.length, 1);
+  storeBefore.close();
+
+  // Simulate process restart while remote dashboard-config.json added SECRET-NEW and SSH has not yet completed!
+  const storeAfter = new CommandCenterStore(restartDbPath, {now: () => nowMs});
+  t.after(() => storeAfter.close());
+  assert.equal(buildWaitingOverviewPayload([restartSshProj], storeAfter).items.length, 0, 'must withhold cached excerpts before first policy refresh');
+  assert.equal(buildCompactWaitingSummary([restartSshProj], storeAfter).total_count, 0, 'must withhold cached summary count before first policy refresh');
+
+  // --- R5 P1 #2: Removing native project_id from a cached project MUST hide cached items AND reject mutations; missing liveThread.projectId MUST reject 409 ---
+  const noProjIdProj = {id: 'local-fence', name: 'LocalFence', host: 'local', hub_thread_id: 'hub-f', instance_dir: instanceDir};
+  await syncAllProjects([localProj], store);
+  await syncProjectWaitingThreads(localProj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads() {
+      return {threads: [{threadId: 't-pid', projectId: 'uuid-fence', title: 'Cached task', status: 'waiting', updatedAt: '2026-12-21T12:00:00Z', relationship: 'root'}], nextCursor: null};
+    },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) {
+      return {thread: {threadId: tid, projectId: 'uuid-fence', status: 'waiting', settled: false, archived: false}, items: [{role: 'assistant', text: 'Cached excerpt'}]};
+    }
+  }, {now: () => nowMs});
+  assert.equal(buildWaitingOverviewPayload([localProj], store).items.length, 1);
+  // Now omit project_id: overview & summary MUST immediately return 0 items AND nudge MUST fail closed with 0 sends!
+  assert.equal(buildWaitingOverviewPayload([noProjIdProj], store).items.length, 0);
+  assert.equal(buildCompactWaitingSummary([noProjIdProj], store).total_count, 0);
+  let noPidSends = 0;
+  const noPidRes = await executeWaitingAction(noProjIdProj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) { return {thread: {threadId: tid, projectId: 'uuid-fence', status: 'waiting', settled: false, archived: false}, items: []}; },
+    async sendThreadMessage() { noPidSends++; return {ok: true}; }
+  }, {threadId: 't-pid', action: 'nudge', now: () => nowMs});
+  assert.equal(noPidRes.status, 503);
+  assert.equal(noPidSends, 0);
+
+  // Missing liveThread.projectId on native read MUST reject 409 thread_project_mismatch with 0 sends!
+  const missingLivePidRes = await executeWaitingAction(localProj, store, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async readThread(_p, tid) { return {thread: {threadId: tid, status: 'waiting', settled: false, archived: false}, items: []}; },
+    async sendThreadMessage() { noPidSends++; return {ok: true}; }
+  }, {threadId: 't-pid', action: 'nudge', now: () => nowMs});
+  assert.equal(missingLivePidRes.status, 409);
+  assert.equal(missingLivePidRes.body.error, 'thread_project_mismatch');
+  assert.equal(noPidSends, 0);
+
+  // --- R6 P1 #2: Rebinding native project_id (A -> B) under the same Command Center alias MUST invalidate A's cached waiting snapshot even with identical exclude_ids! ---
+  const rebindDbPath = join(dir, 'rebind-state.sqlite');
+  const storeA = new CommandCenterStore(rebindDbPath, {now: () => nowMs});
+  const projA = {id: 'alias-1', name: 'Alias', host: 'local', project_id: 'uuid-A', hub_thread_id: 'hub-a', instance_dir: instanceDir};
+  await syncAllProjects([projA], storeA);
+  await syncProjectWaitingThreads(projA, storeA, {
+    isConfigured: () => true,
+    createClient: () => ({}),
+    async listThreads() {
+      return {threads: [{threadId: 't-from-a', projectId: 'uuid-A', title: 'Project A private task', status: 'waiting', updatedAt: '2026-12-21T12:00:00Z', relationship: 'root'}], nextCursor: null};
+    },
+    async listScheduledTasks() { return {tasks: []}; },
+    async readThread(_p, tid) {
+      return {thread: {threadId: tid, projectId: 'uuid-A', status: 'waiting', settled: false, archived: false}, items: [{role: 'assistant', text: 'Project A confidential excerpt'}]};
+    }
+  }, {now: () => nowMs});
+  assert.equal(buildWaitingOverviewPayload([projA], storeA).items.length, 1);
+  storeA.close();
+
+  // Restart with same alias 'alias-1' rebound to project_id 'uuid-B', sync policy for B (T3 transport offline!)
+  const storeB = new CommandCenterStore(rebindDbPath, {now: () => nowMs});
+  t.after(() => storeB.close());
+  const projB = {id: 'alias-1', name: 'Alias', host: 'local', project_id: 'uuid-B', hub_thread_id: 'hub-a', instance_dir: instanceDir};
+  await syncAllProjects([projB], storeB);
+  assert.equal(buildWaitingOverviewPayload([projB], storeB).items.length, 0, 'must NOT expose Project A cached excerpt after rebinding alias to Project B');
+  assert.equal(buildCompactWaitingSummary([projB], storeB).total_count, 0, 'must NOT expose Project A summary count after rebinding alias to Project B');
 });

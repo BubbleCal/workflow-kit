@@ -20,8 +20,58 @@ const state = {
   pendingRenderMain: false,
   expandedCards: new Set(),
   oauthConfigured: false,
-  serverTime: null
+  serverTime: null,
+  // Cross-Project Blocking & Waiting Monitor state
+  waitingSummary: null,
+  waitingData: null,
+  waitingDataScope: null,
+  waitingError: null,
+  waitingFilter: 'attention', // 'attention' | category | 'all'
+  waitingHideReadonly: true,
+  waitingSort: 'urgency', // 'urgency' | 'oldest' | 'recent'
+  waitingExpanded: new Set(),
+  waitingComposerOpen: new Set(),
+  waitingDrafts: new Map(),
+  waitingActionIds: new Map(),
+  waitingConfirmSettle: new Set(),
+  waitingBusy: new Set(),
+  waitingRequestSeq: 0,
+  waitingLoading: false,
+  waitingRefreshing: false,
+  refreshTimer: null
 };
+
+function safeHref(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  if (s.startsWith('t3-thread://v2/')) return s;
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+  } catch {}
+  return null;
+}
+
+function waitingKey(item) {
+  return `${item.project_id}::${item.thread_id}`;
+}
+
+function genClientActionId() {
+  if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `act-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function fmtAgeHours(hours) {
+  if (hours === null || hours === undefined || !Number.isFinite(Number(hours))) return '未知';
+  const h = Number(hours);
+  if (h < 1) return `${Math.max(1, Math.round(h * 60))} 分钟`;
+  if (h < 48) return `${h.toFixed(1).replace(/\.0$/, '')} 小时`;
+  const days = h / 24;
+  return `${days.toFixed(1).replace(/\.0$/, '')} 天`;
+}
 
 const $ = id => document.getElementById(id);
 
@@ -66,6 +116,7 @@ async function api(path, {method = 'GET', body = null} = {}) {
   }
   if (!resp.ok) {
     const err = new Error(data.error || `HTTP ${resp.status}`);
+    err.status = resp.status;
     err.data = data;
     throw err;
   }
@@ -117,8 +168,10 @@ async function loadOverview() {
   const data = await api('/api/overview');
   state.projects = data.projects || [];
   state.allDecisions = data.all_decisions || [];
+  state.waitingSummary = data.waiting_summary ?? null;
   state.oauthConfigured = Boolean(data.oauth_configured);
   state.serverTime = data.server_time;
+  updateWaitingBadge();
   const anyTransportMissing = state.projects.some(p => !p.transport_ready);
   const connectBtn = $('btn-connect-t3');
   if (connectBtn) {
@@ -194,6 +247,195 @@ function preloadDashboards() {
   }
 }
 
+function updateWaitingBadge() {
+  const badge = $('waiting-tab-badge');
+  if (!badge) return;
+  const ws = state.waitingSummary;
+  if (!ws) {
+    badge.classList.add('hidden');
+    return;
+  }
+  const scoped = state.selectedProject !== 'all' && ws.by_project?.[state.selectedProject]
+    ? ws.by_project[state.selectedProject]
+    : ws;
+  const stuck = Number(scoped?.stuck_count ?? 0);
+  const attn = Number(scoped?.attention_count ?? 0);
+  if (stuck > 0) {
+    badge.textContent = String(stuck);
+    badge.className = 'tab-badge hot';
+    badge.title = `${stuck} 个任务疑似死等 / 异常停滞`;
+  } else if (attn > 0) {
+    badge.textContent = String(attn);
+    badge.className = 'tab-badge';
+    badge.title = `${attn} 个任务处于等待/阻塞状态`;
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+async function loadWaiting({refresh = false} = {}) {
+  const reqId = ++state.waitingRequestSeq;
+  const pid = state.selectedProject;
+  if (refresh) state.waitingRefreshing = true;
+  else state.waitingLoading = true;
+  if (state.activeTab === 'waiting' && (state.waitingDataScope !== pid || !state.waitingData || refresh)) {
+    const activeEl = document.activeElement;
+    const typing = activeEl && $('content')?.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+    if (!typing) renderMain();
+  }
+  try {
+    const data = refresh
+      ? await api('/api/waiting/refresh', {method: 'POST', body: pid === 'all' ? {} : {project_id: pid}})
+      : await api(pid === 'all' ? '/api/waiting' : `/api/waiting?project_id=${encodeURIComponent(pid)}`);
+    if (reqId !== state.waitingRequestSeq) return null; // Drop stale response after project switch
+    state.waitingData = data;
+    state.waitingDataScope = pid;
+    state.waitingError = null;
+    if (data?.summary && state.selectedProject === 'all' && state.waitingSummary) {
+      state.waitingSummary = {
+        ...state.waitingSummary,
+        stuck_count: data.summary.stuck_count,
+        attention_count: data.summary.attention_count,
+        total_count: data.summary.business_total
+      };
+      updateWaitingBadge();
+    }
+    const activeEl = document.activeElement;
+    const isTypingInContent = activeEl && $('content')?.contains(activeEl) &&
+      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+    if (state.activeTab === 'waiting') {
+      if (isTypingInContent) state.pendingRenderMain = true;
+      else {
+        state.pendingRenderMain = false;
+        renderMain();
+      }
+    }
+    return data;
+  } catch (err) {
+    if (reqId !== state.waitingRequestSeq) return null;
+    // Never keep cards belonging to another project if the current scope fails to load!
+    if (state.waitingDataScope !== pid) {
+      state.waitingData = null;
+    }
+    state.waitingDataScope = pid;
+    state.waitingError = err.message || 'waiting_load_failed';
+    if (refresh) showToast(`扫描等待任务失败: ${err.message}`, 4500);
+    return null;
+  } finally {
+    if (reqId === state.waitingRequestSeq) {
+      state.waitingLoading = false;
+      state.waitingRefreshing = false;
+      if (state.activeTab === 'waiting') {
+        const activeEl = document.activeElement;
+        const typing = activeEl && $('content')?.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+        if (!typing) renderMain();
+      }
+    }
+  }
+}
+
+function humanizeWaitingActionError(err) {
+  const code = String(err?.message || '');
+  if (code === 'pending_hub_decision_use_inbox') return '该线程有待你拍板的 Hub 决策卡，请点击「去待决中心」走签名决策通道';
+  if (code === 'pending_hub_decision_unresolved') return '该项目存在未解析的 Hub 待决卡，为避免越过 Hub 授权已拒绝直发，请先在待决中心或 Hub 核对';
+  if (code === 'invalid_inbox_structure' || code === 'fresh_inbox_unavailable') return '实时同步项目待决队列失败，已安全中止直发，请稍后重试';
+  if (code === 'thread_currently_running') return '该线程刚刚已重新开始运行，无需重复唤醒';
+  if (code === 'action_already_in_flight') return '该线程已有正在执行中的操作，请稍候';
+  if (code === 'action_outcome_unknown_ack_required') return '该线程上次操作结果不确定，请先核对线程后点击「确认已人工核对」再继续';
+  if (code === 'action_already_reconciled_new_id_required') return '上次人工核对的请求已归档，请重新点击发送以使用新请求编号';
+  if (code === 'client_action_id_payload_mismatch') return '指令内容已修改，已切换新请求编号，请重新点击发送';
+  if (code === 'sync_superseded_retry') return '检测到项目状态刚被更新，已安全中止本次发送，请核对后再重试';
+  if (code === 'policy_changed_retry') return '项目策略刚发生变更，已安全拦截并刷新，请核对后再重试';
+  if (code === 'transport_not_configured') return '尚未连接 T3 OAuth 授权，请先点击左下角「连接 T3」';
+  if (code === 'message_requires_note') return '请输入要发送给 Owner 的指令内容';
+  if (code === 'live_thread_read_failed') return '实时读取线程状态失败，请稍后重试';
+  if (code.startsWith('thread_not_eligible:')) return `该线程当前不可操作 (${code.slice('thread_not_eligible:'.length)})`;
+  if (code === 'action_dispatch_outcome_unknown' || code === 'organize_readback_unverified') {
+    return '操作投递或回读结果不确定，已锁定防止重复发送；请打开线程核对后点击「确认已人工核对」';
+  }
+  return code || '操作失败';
+}
+
+async function runWaitingAction(item, action, {note = null, snoozeHours = 24} = {}) {
+  const key = waitingKey(item);
+  // Bind retry identity to immutable request payload `(item, action, note, snoozeHours)` so editing note or snooze duration NEVER reuses an old receipt!
+  const actKey = `${key}::${action}::${note ?? ''}::${action === 'snooze' ? String(snoozeHours) : ''}`;
+  if (state.waitingBusy.has(key)) return;
+  let clientActionId = state.waitingActionIds.get(actKey);
+  if (!clientActionId) {
+    clientActionId = genClientActionId();
+    state.waitingActionIds.set(actKey, clientActionId);
+  }
+  state.waitingBusy.add(key);
+  renderMain();
+  try {
+    const res = await api('/api/waiting/action', {
+      method: 'POST',
+      body: {
+        project_id: item.project_id,
+        thread_id: item.thread_id,
+        action,
+        note,
+        snooze_hours: snoozeHours,
+        client_action_id: clientActionId
+      }
+    });
+    // Require confirmed `ok === true && status === 'completed'` BEFORE showing success or clearing draft!
+    if (res && res.ok === true && res.status === 'completed') {
+      state.waitingActionIds.delete(actKey);
+      state.waitingConfirmSettle.delete(key);
+      if (action === 'message') {
+        state.waitingDrafts.delete(key);
+        state.waitingComposerOpen.delete(key);
+      }
+      const labels = {
+        nudge: '已发送唤醒核查指令，Owner 将立即核查最新状态',
+        message: '已将你的指令发给该线程 Owner',
+        settle: '已将该线程标记为结案 (Settled)',
+        snooze: `已静音 ${snoozeHours} 小时`,
+        unsnooze: '已取消静音'
+      };
+      showToast(res.replayed ? `${labels[action] || '操作完成'}（已复用上次请求防重）` : (labels[action] || '操作完成'), 3600);
+    } else {
+      // e.g. 202 in_flight: preserve clientActionId AND draft!
+      showToast('上次同名操作仍在执行中，请稍候刷新查看结果（已保留草稿）', 4200);
+    }
+    await Promise.all([loadWaiting({refresh: false}), loadOverview()]);
+  } catch (err) {
+    const status = Number(err?.status ?? 0);
+    const code = String(err?.message || '');
+    // Preserve clientActionId across uncertain network errors (!status), 5xx errors, and transient 409s
+    // (`action_outcome_unknown_ack_required`, `thread_currently_running`, `sync_superseded_retry`) so retries stay idempotent!
+    const preserveOn409 = code === 'action_outcome_unknown_ack_required' ||
+      code === 'thread_currently_running' ||
+      code === 'sync_superseded_retry';
+    if (status >= 400 && status < 500 && !preserveOn409) {
+      state.waitingActionIds.delete(actKey);
+    }
+    showToast(humanizeWaitingActionError(err), 5200);
+    await loadWaiting({refresh: false}).catch(() => {});
+  } finally {
+    state.waitingBusy.delete(key);
+    renderMain();
+  }
+}
+
+async function ackUnknownWaitingAction(actionId, itemKey = null) {
+  try {
+    await api(`/api/waiting/actions/${encodeURIComponent(actionId)}/ack-unknown`, {method: 'POST'});
+    // Rotate any cached retry IDs for this thread after explicit manual reconciliation so a fresh attempt gets a new ID
+    if (itemKey) {
+      for (const k of [...state.waitingActionIds.keys()]) {
+        if (k.startsWith(`${itemKey}::`)) state.waitingActionIds.delete(k);
+      }
+    }
+    showToast('已确认人工核对，解锁该线程操作');
+    await loadWaiting({refresh: false});
+  } catch (err) {
+    showToast(`确认失败: ${err.message}`, 4000);
+  }
+}
+
 async function loadSubmissions() {
   const data = await api('/api/submissions');
   state.submissions = data.submissions || [];
@@ -209,9 +451,14 @@ function renderNav() {
     onclick: () => {
       state.selectedProject = 'all';
       state.search = '';
+      state.waitingData = null;
+      state.waitingDataScope = null;
+      state.waitingError = null;
       if (state.activeTab === 'dashboard') state.activeTab = 'decisions';
+      updateWaitingBadge();
       renderNav();
       renderMain();
+      if (state.activeTab === 'waiting') loadWaiting({refresh: false}).catch(() => {});
     }
   }, [
     el('span', {class: 'nav-left'}, [el('span', {class: 'dot'}), el('span', {class: 'nav-name', text: '全部待决'})]),
@@ -231,10 +478,16 @@ function renderNav() {
         state.kanbanFilters = {};
         state.tableFilters = {};
         state.tableGroupBy = {};
+        state.waitingData = null;
+        state.waitingDataScope = null;
+        state.waitingError = null;
+        updateWaitingBadge();
         renderNav();
         renderMain();
         if (state.activeTab === 'dashboard') {
           loadDashboard(p.id).catch(() => {});
+        } else if (state.activeTab === 'waiting') {
+          loadWaiting({refresh: false}).catch(() => {});
         }
       }
     }, [
@@ -948,6 +1201,297 @@ function renderDashboardBlock(block, blockKey = 'b0') {
   return null;
 }
 
+function renderWaitingCard(item) {
+  const key = waitingKey(item);
+  const isExpanded = state.waitingExpanded.has(key);
+  const isComposerOpen = state.waitingComposerOpen.has(key);
+  const isBusy = state.waitingBusy.has(key);
+  const confirmSettle = state.waitingConfirmSettle.has(key);
+  const la = item.latest_action;
+  const isUnknownLock = la && la.status === 'unknown';
+  const hasHubDecisions = Boolean(item.direct_send_blocked || (Array.isArray(item.inbox_decisions) && item.inbox_decisions.length > 0));
+
+  const badges = [];
+  badges.push(el('span', {class: `badge tone-${item.tone || 'neutral'}`, text: item.category_label}));
+  if (state.selectedProject === 'all') {
+    badges.push(el('span', {class: 'badge tone-accent', text: item.project_name}));
+  }
+  if (item.group) {
+    badges.push(el('span', {class: 'badge tone-neutral', text: item.group}));
+  }
+  if (item.is_readonly_review) {
+    badges.push(el('span', {class: 'badge tone-info', text: '只读审查'}));
+  }
+  if (item.snoozed) {
+    badges.push(el('span', {
+      class: 'badge tone-neutral',
+      text: item.snoozed_until ? `已静音至 ${fmtTime(item.snoozed_until)}` : '已静音 (Snoozed)'
+    }));
+  }
+  if (item.stalled_warning) {
+    badges.push(el('span', {class: 'badge tone-danger', text: `滞留 ${fmtAgeHours(item.age_hours)}`}));
+  } else if (item.age_hours !== null && item.age_hours !== undefined) {
+    badges.push(el('span', {class: 'badge tone-neutral', text: `等待 ${fmtAgeHours(item.age_hours)}`}));
+  }
+  if (item.evidence_incomplete) {
+    badges.push(el('span', {class: 'badge tone-warning', text: '证据待补齐'}));
+  }
+
+  let actionBanner = null;
+  if (isUnknownLock) {
+    actionBanner = el('div', {class: 'waiting-action-banner'}, [
+      el('span', {text: `上次操作 (${la.action}) 投递或回读结果不确定 (${la.error_code || 'unknown'})，已锁定防重，请打开线程核对`}),
+      el('button', {
+        type: 'button',
+        class: 'btn small warning',
+        text: '确认已人工核对',
+        onclick: e => {
+          e.stopPropagation();
+          ackUnknownWaitingAction(la.action_id, key);
+        }
+      })
+    ]);
+  } else if (la && la.status === 'completed' && la.updated_at && (Date.now() - la.updated_at) < 30 * 60 * 1000) {
+    const actMap = {nudge: '已发唤醒核查', message: '已发指令', settle: '已结案', snooze: '已静音', unsnooze: '已取消静音'};
+    actionBanner = el('div', {class: 'waiting-action-banner tone-success'}, [
+      el('span', {text: `${actMap[la.action] || la.action} · ${fmtTime(la.updated_at)}`})
+    ]);
+  }
+
+  // Wake source chips
+  const wakeChips = [];
+  for (const ws of item.wake_sources || []) {
+    wakeChips.push(el('span', {class: `wake-chip tone-${ws.tone || 'neutral'}`, text: ws.label}));
+  }
+  if (wakeChips.length === 0) {
+    wakeChips.push(el('span', {
+      class: `wake-chip tone-${item.evidence_incomplete ? 'warning' : 'danger'}`,
+      text: item.evidence_incomplete ? '待补齐定时/上下文证据' : '无自动唤醒源'
+    }));
+  }
+
+  const links = [];
+  const t3Href = safeHref(item.link);
+  if (t3Href) links.push(el('a', {href: t3Href, text: '打开 T3 线程 ↗'}));
+  for (const pr of (item.prs || []).slice(0, 3)) {
+    const prHref = safeHref(pr.url);
+    const prLabel = `${pr.label || pr.key} (${pr.state})`;
+    if (prHref) {
+      links.push(el('a', {href: prHref, target: '_blank', rel: 'noopener noreferrer', text: `${prLabel} ↗`}));
+    } else {
+      links.push(el('span', {class: 'wake-chip', text: prLabel}));
+    }
+  }
+
+  // 1-click intervention buttons
+  const actionBtns = [];
+  if (hasHubDecisions) {
+    actionBtns.push(el('button', {
+      type: 'button',
+      class: 'btn primary small',
+      text: `📋 去待决中心 (${item.inbox_decisions?.length || 1})`,
+      onclick: e => {
+        e.stopPropagation();
+        state.selectedProject = item.project_id;
+        state.activeTab = 'decisions';
+        state.decisionFilter = 'all';
+        state.search = '';
+        updateWaitingBadge();
+        renderNav();
+        renderMain();
+      }
+    }));
+  } else {
+    actionBtns.push(el('button', {
+      type: 'button',
+      class: `btn small ${item.category === 'stuck_dead_wait' ? 'primary' : ''}`,
+      disabled: isBusy || isUnknownLock,
+      text: isBusy ? '处理中...' : '⚡️ 一键唤醒核查',
+      title: '向该线程发送非越权核查指令，让 Owner 立即检查最新 PR/CI/依赖状态',
+      onclick: e => {
+        e.stopPropagation();
+        runWaitingAction(item, 'nudge');
+      }
+    }));
+    actionBtns.push(el('button', {
+      type: 'button',
+      class: `btn ghost small ${isComposerOpen ? 'active' : ''}`,
+      disabled: isBusy || isUnknownLock,
+      text: isComposerOpen ? '收起指令框' : '💬 发指令',
+      onclick: e => {
+        e.stopPropagation();
+        if (state.waitingComposerOpen.has(key)) state.waitingComposerOpen.delete(key);
+        else state.waitingComposerOpen.add(key);
+        renderMain();
+      }
+    }));
+  }
+
+  if (confirmSettle) {
+    actionBtns.push(el('button', {
+      type: 'button',
+      class: 'btn danger small',
+      disabled: isBusy || isUnknownLock,
+      text: '确认结案 (Settle)?',
+      onclick: e => {
+        e.stopPropagation();
+        runWaitingAction(item, 'settle');
+      }
+    }));
+    actionBtns.push(el('button', {
+      type: 'button',
+      class: 'btn ghost small',
+      text: '取消',
+      onclick: e => {
+        e.stopPropagation();
+        state.waitingConfirmSettle.delete(key);
+        renderMain();
+      }
+    }));
+  } else {
+    actionBtns.push(el('button', {
+      type: 'button',
+      class: 'btn ghost small',
+      disabled: isBusy || isUnknownLock,
+      text: '✓ 结案',
+      title: '将该线程标记为 Settled（已收尾）',
+      onclick: e => {
+        e.stopPropagation();
+        state.waitingConfirmSettle.add(key);
+        renderMain();
+      }
+    }));
+  }
+
+  actionBtns.push(el('button', {
+    type: 'button',
+    class: 'btn ghost small',
+    disabled: isBusy || isUnknownLock,
+    text: item.snoozed ? '▶ 取消静音' : '⏸ 静音 24h',
+    title: item.snoozed ? '取消线程静音提醒' : '将该线程静音 24 小时（仅静音提醒，不会暂停后台执行）',
+    onclick: e => {
+      e.stopPropagation();
+      runWaitingAction(item, item.snoozed ? 'unsnooze' : 'snooze', {snoozeHours: 24});
+    }
+  }));
+
+  actionBtns.push(el('button', {
+    type: 'button',
+    class: 'btn ghost small',
+    text: isExpanded ? '收起 ▴' : '详情 ▾',
+    onclick: e => {
+      e.stopPropagation();
+      if (state.waitingExpanded.has(key)) state.waitingExpanded.delete(key);
+      else state.waitingExpanded.add(key);
+      renderMain();
+    }
+  }));
+
+  // Optional inline message composer (preserves draft & focus!)
+  let composerNode = null;
+  if (isComposerOpen && !hasHubDecisions) {
+    const ta = el('textarea', {
+      placeholder: '输入发给该线程 Owner 的具体指令（如：先 rebase 最新 main 并重跑 CI；或：暂缓推进等 #1234 合入后再续）...',
+      oninput: e => {
+        state.waitingDrafts.set(key, e.target.value);
+      },
+      onblur: () => {
+        if (state.pendingRenderMain) {
+          state.pendingRenderMain = false;
+          renderMain();
+        }
+      }
+    });
+    ta.value = state.waitingDrafts.get(key) ?? '';
+    composerNode = el('div', {
+      class: 'waiting-composer',
+      onclick: e => e.stopPropagation()
+    }, [
+      ta,
+      el('div', {class: 'waiting-composer-footer'}, [
+        el('span', {style: 'font-size:12px;color:var(--muted)', text: '以 queue 模式投递给该线程（若存在未决 Hub 决策卡将被后端安全拦截）'}),
+        el('div', {style: 'display:flex;gap:6px'}, [
+          el('button', {
+            type: 'button',
+            class: 'btn ghost small',
+            text: '取消',
+            onclick: () => {
+              state.waitingComposerOpen.delete(key);
+              renderMain();
+            }
+          }),
+          el('button', {
+            type: 'button',
+            class: 'btn primary small',
+            disabled: isBusy || isUnknownLock,
+            text: isBusy ? '发送中...' : '发送指令',
+            onclick: () => {
+              const txt = (state.waitingDrafts.get(key) ?? '').trim();
+              if (!txt) {
+                showToast('请先输入指令内容');
+                return;
+              }
+              runWaitingAction(item, 'message', {note: txt});
+            }
+          })
+        ])
+      ])
+    ]);
+  }
+
+  let detailsNode = null;
+  if (isExpanded) {
+    const dChildren = [];
+    if (item.suggested_action) {
+      dChildren.push(el('div', {}, [
+        el('div', {class: 'sec-label', text: '建议下一步'}),
+        el('div', {class: 'sec-text', text: item.suggested_action})
+      ]));
+    }
+    if (item.last_message_full || item.last_message_excerpt) {
+      dChildren.push(el('div', {}, [
+        el('div', {class: 'sec-label', text: `Owner 最新发言 (${item.last_message_role || 'assistant'})`}),
+        el('div', {class: 'sec-text', text: item.last_message_full || item.last_message_excerpt})
+      ]));
+    }
+    const metaBits = [
+      `状态: ${item.status || 'unknown'}`,
+      item.branch ? `分支: ${item.branch}` : null,
+      item.updated_at ? `最后活跃: ${fmtTime(item.updated_at)}` : null,
+      item.evidence_incomplete ? '注: 尚未完成完整上下文或定时任务回读，分类保守处理' : null
+    ].filter(Boolean);
+    dChildren.push(el('div', {style: 'font-size:12px;color:var(--muted)', text: metaBits.join(' · ')}));
+    detailsNode = el('div', {class: 'card-details'}, dChildren);
+  }
+
+  return el('article', {
+    class: `card waiting-card cat-${item.category}`,
+    onclick: e => {
+      if (e.target.closest('button, a, input, textarea, select, label, .card-details, .waiting-composer')) return;
+      if (window.getSelection?.()?.toString().trim()) return;
+      if (state.waitingExpanded.has(key)) state.waitingExpanded.delete(key);
+      else state.waitingExpanded.add(key);
+      renderMain();
+    }
+  }, [
+    actionBanner,
+    el('div', {class: 'card-badges'}, badges),
+    el('h3', {class: 'card-title', text: item.title}),
+    el('div', {class: 'waiting-reason-box'}, [
+      el('div', {class: 'waiting-reason-label', text: '正在等什么'}),
+      el('div', {class: 'waiting-reason-text', text: item.waiting_for}),
+      el('div', {class: 'waiting-wake-row'}, wakeChips)
+    ]),
+    item.last_message_excerpt ? el('p', {class: 'waiting-excerpt', text: `最新进展：${item.last_message_excerpt}`}) : null,
+    el('div', {class: 'card-controls'}, [
+      el('div', {class: 'card-links'}, links),
+      el('div', {class: 'waiting-actions'}, actionBtns)
+    ]),
+    composerNode,
+    detailsNode
+  ]);
+}
+
 function renderMain() {
   const proj = state.projects.find(p => p.id === state.selectedProject) ?? null;
   $('view-title').textContent = proj ? proj.name : '全部待决（跨项目）';
@@ -1020,6 +1564,186 @@ function renderMain() {
       content.appendChild(el('div', {class: 'empty-state', text: '当前筛选下没有待决卡片。'}));
     } else {
       for (const c of list) content.appendChild(renderDecisionCard(c));
+    }
+    restoreSearchFocus();
+    return;
+  }
+
+  if (state.activeTab === 'waiting') {
+    const wd = state.waitingDataScope === state.selectedProject ? state.waitingData : null;
+    const allItems = Array.isArray(wd?.items) ? wd.items : [];
+    const scopedItems = state.waitingHideReadonly
+      ? allItems.filter(it => !it.is_readonly_review)
+      : allItems;
+    const hiddenReadonlyCount = allItems.length - allItems.filter(it => !it.is_readonly_review).length;
+
+    const countByCat = {
+      stuck_dead_wait: 0,
+      waiting_user: 0,
+      waiting_prerequisite: 0,
+      waiting_external: 0,
+      paused_hold: 0,
+      healthy_async: 0
+    };
+    for (const it of scopedItems) {
+      if (it.category in countByCat) countByCat[it.category]++;
+    }
+    const attentionCount = scopedItems.filter(it => it.category !== 'healthy_async').length;
+
+    // Toolbar: category pills + readonly toggle + sort + search + scan button
+    const filterOpts = [
+      ['attention', `需关注 (${attentionCount})`],
+      ['stuck_dead_wait', `疑似死等 (${countByCat.stuck_dead_wait})`],
+      ['waiting_user', `等你拍板 (${countByCat.waiting_user})`],
+      ['waiting_prerequisite', `等前置 (${countByCat.waiting_prerequisite})`],
+      ['waiting_external', `等别人/PR (${countByCat.waiting_external})`],
+      ['paused_hold', `已暂停 (${countByCat.paused_hold})`],
+      ['healthy_async', `正常异步 (${countByCat.healthy_async})`],
+      ['all', `全部 (${scopedItems.length})`]
+    ];
+    toolbar.appendChild(el('div', {class: 'filter-pills'}, filterOpts.map(([id, label]) => el('button', {
+      type: 'button',
+      class: `pill ${state.waitingFilter === id ? 'active' : ''}`,
+      text: label,
+      onclick: () => { state.waitingFilter = id; renderMain(); }
+    }))));
+
+    const toggleCb = el('input', {
+      type: 'checkbox',
+      onchange: e => {
+        state.waitingHideReadonly = Boolean(e.target.checked);
+        renderMain();
+      }
+    });
+    toggleCb.checked = state.waitingHideReadonly;
+
+    const sortSel = el('select', {
+      class: 'filter-select',
+      'aria-label': '排序方式',
+      onchange: e => { state.waitingSort = e.target.value; renderMain(); }
+    }, [
+      el('option', {value: 'urgency', text: '按紧急度排序', selected: state.waitingSort === 'urgency'}),
+      el('option', {value: 'oldest', text: '按滞留时长（最久优先）', selected: state.waitingSort === 'oldest'}),
+      el('option', {value: 'recent', text: '按最近活跃排序', selected: state.waitingSort === 'recent'})
+    ]);
+
+    toolbar.appendChild(el('div', {class: 'waiting-toolbar-right'}, [
+      el('label', {class: 'waiting-toggle', title: '隐藏日常只读 PR/PMC 审查观察线程，聚焦你主导的业务任务'}, [
+        toggleCb,
+        el('span', {text: `隐藏只读 PR/PMC 审查${hiddenReadonlyCount > 0 ? ` (${hiddenReadonlyCount})` : ''}`})
+      ]),
+      sortSel,
+      el('input', {
+        class: 'search-input',
+        type: 'search',
+        value: state.search,
+        placeholder: '搜索任务 / PR / 阻塞原因...',
+        oninput: e => { state.search = e.target.value; renderMain(); }
+      }),
+      el('button', {
+        type: 'button',
+        class: 'btn ghost small',
+        disabled: state.waitingRefreshing,
+        text: state.waitingRefreshing ? '扫描中...' : '立即扫描',
+        onclick: () => loadWaiting({refresh: true})
+      })
+    ]));
+
+    if (!wd && state.waitingLoading) {
+      content.appendChild(el('div', {class: 'empty-state', text: '正在加载各项目等待与阻塞任务...'}));
+      restoreSearchFocus();
+      return;
+    }
+    if (!wd && state.waitingError) {
+      content.appendChild(el('div', {class: 'waiting-banner tone-danger'}, [
+        el('span', {text: `加载当前项目等待列表失败：${state.waitingError}`}),
+        el('button', {
+          type: 'button',
+          class: 'btn ghost small',
+          text: '重试加载',
+          onclick: () => loadWaiting({refresh: false})
+        })
+      ]));
+      restoreSearchFocus();
+      return;
+    }
+
+    // 6-tile clickable KPI summary strip
+    const kpiDefs = [
+      {id: 'stuck_dead_wait', label: '疑似死等 / 异常', val: countByCat.stuck_dead_wait, tone: countByCat.stuck_dead_wait > 0 ? 'danger' : 'neutral', sub: '无唤醒源或异常中断'},
+      {id: 'waiting_user', label: '等你拍板 / 输入', val: countByCat.waiting_user, tone: countByCat.waiting_user > 0 ? 'warning' : 'neutral', sub: '点击直达待决中心'},
+      {id: 'waiting_prerequisite', label: '等前置 / 上游依赖', val: countByCat.waiting_prerequisite, tone: 'accent', sub: '等待前置任务或上游 PR'},
+      {id: 'waiting_external', label: '等别人 / PR 与 CI', val: countByCat.waiting_external, tone: 'info', sub: '等待审批、回复或 CI'},
+      {id: 'paused_hold', label: '已暂停 / 主动暂缓', val: countByCat.paused_hold, tone: 'neutral', sub: '明确暂缓但尚未结案'},
+      {id: 'healthy_async', label: '后台运行 / 定时中', val: countByCat.healthy_async, tone: 'success', sub: '有活跃后台任务或定时器'}
+    ];
+    content.appendChild(el('div', {class: 'kpi-strip'}, kpiDefs.map(k => el('div', {
+      class: `kpi-card clickable tone-${k.tone} ${state.waitingFilter === k.id ? 'active' : ''}`,
+      onclick: () => {
+        state.waitingFilter = state.waitingFilter === k.id ? 'attention' : k.id;
+        renderMain();
+      }
+    }, [
+      el('div', {class: 'kpi-label', text: k.label}),
+      el('div', {class: 'kpi-val', text: k.val}),
+      el('div', {class: 'kpi-sub', text: k.sub})
+    ]))));
+
+    // Diagnostic banners (partial coverage, confidential withheld, schedules unavailable, project sync errors)
+    const pStatuses = Array.isArray(wd?.projects) ? wd.projects : [];
+    const errProjects = pStatuses.filter(ps => ps.sync_error);
+    if (errProjects.length > 0) {
+      content.appendChild(el('div', {class: 'waiting-banner tone-danger'}, [
+        el('span', {text: `部分项目等待扫描异常：${errProjects.map(ps => `${ps.project_name} (${ps.sync_error})`).join('，')}`}),
+        el('button', {
+          type: 'button',
+          class: 'btn ghost small',
+          disabled: state.waitingRefreshing,
+          text: '重新扫描',
+          onclick: () => loadWaiting({refresh: true})
+        })
+      ]));
+    }
+    const notices = [];
+    if (wd?.summary?.partial_coverage) notices.push('存在超大规模项目分批扫描中（将在后续轮次自动补全覆盖）');
+    if ((wd?.summary?.unverified_withheld_count ?? 0) > 0) {
+      notices.push(`为严格保护保密策略，暂隐 ${wd.summary.unverified_withheld_count} 条待回读核验的冷缓存线程（随扫描自动补齐）`);
+    }
+    if (pStatuses.some(ps => ps.schedules_available === false)) {
+      notices.push('部分项目暂无法拉取定时任务清单，相关线程已保守标记为「证据待补齐」而非误报死等');
+    }
+    if (notices.length > 0) {
+      content.appendChild(el('div', {class: 'waiting-banner tone-warning'}, [
+        el('span', {text: notices.join('；')})
+      ]));
+    }
+
+    // Filter + search + sort
+    let visible = scopedItems;
+    if (state.waitingFilter === 'attention') {
+      visible = visible.filter(it => it.category !== 'healthy_async');
+    } else if (state.waitingFilter !== 'all') {
+      visible = visible.filter(it => it.category === state.waitingFilter);
+    }
+    if (state.search.trim()) {
+      const q = state.search.trim().toLowerCase();
+      visible = visible.filter(it => `${it.title} ${it.project_name} ${it.group || ''} ${it.waiting_for} ${it.last_message_excerpt || ''} ${it.branch || ''} ${(it.prs || []).map(p => `${p.label} ${p.key}`).join(' ')}`.toLowerCase().includes(q));
+    }
+    visible = [...visible].sort((a, b) => {
+      if (state.waitingSort === 'oldest') return (b.age_hours ?? 0) - (a.age_hours ?? 0);
+      if (state.waitingSort === 'recent') return String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? ''));
+      if (a.category_rank !== b.category_rank) return a.category_rank - b.category_rank;
+      if (a.stalled_warning !== b.stalled_warning) return a.stalled_warning ? -1 : 1;
+      return (b.age_hours ?? 0) - (a.age_hours ?? 0);
+    });
+
+    if (visible.length === 0) {
+      const emptyMsg = allItems.length === 0
+        ? '当前范围下暂无等待或阻塞中的业务线程（若刚启动服务，点击右上角「立即扫描」即可拉取最新状态）。'
+        : '当前筛选条件下没有匹配的等待任务。';
+      content.appendChild(el('div', {class: 'empty-state', text: emptyMsg}));
+    } else {
+      for (const it of visible) content.appendChild(renderWaitingCard(it));
     }
     restoreSearchFocus();
     return;
@@ -1212,6 +1936,23 @@ async function submitSelections() {
   }
 }
 
+function ensureRefreshTimer() {
+  if (state.refreshTimer) return;
+  state.refreshTimer = setInterval(() => {
+    loadOverview().catch(() => {});
+    if (state.activeTab === 'waiting' && !state.waitingRefreshing) {
+      loadWaiting({refresh: false}).catch(() => {});
+    }
+  }, 25_000);
+}
+
+function stopRefreshTimer() {
+  if (state.refreshTimer) {
+    clearInterval(state.refreshTimer);
+    state.refreshTimer = null;
+  }
+}
+
 // --- Event Wiring ---
 $('login-form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -1223,6 +1964,7 @@ $('login-form').addEventListener('submit', async e => {
     $('login-password').value = '';
     showAppShell();
     await loadOverview();
+    ensureRefreshTimer();
   } catch (err) {
     errEl.textContent = err.message === 'rate_limited'
       ? '尝试过多，请 15 分钟后重试'
@@ -1239,7 +1981,9 @@ for (const btn of $('main-tabs').querySelectorAll('.tab')) {
     state.search = '';
     // Render immediately from preloaded cache (0ms), then refresh quietly in background!
     renderMain();
-    if (state.activeTab === 'dashboard' && state.selectedProject !== 'all') {
+    if (state.activeTab === 'waiting') {
+      loadWaiting({refresh: false}).catch(() => {});
+    } else if (state.activeTab === 'dashboard' && state.selectedProject !== 'all') {
       loadDashboard(state.selectedProject).catch(() => {});
     } else if (state.activeTab === 'submissions') {
       await loadSubmissions();
@@ -1251,6 +1995,7 @@ for (const btn of $('main-tabs').querySelectorAll('.tab')) {
 $('btn-sync').addEventListener('click', async () => {
   try {
     await api('/api/sync', {method: 'POST'});
+    if (state.activeTab === 'waiting') await loadWaiting({refresh: true});
     if (state.activeTab === 'dashboard' && state.selectedProject !== 'all') await loadDashboard(state.selectedProject);
     if (state.activeTab === 'submissions') await loadSubmissions();
     await loadOverview();
@@ -1266,9 +2011,12 @@ $('btn-theme').addEventListener('click', () => {
 });
 
 $('btn-logout').addEventListener('click', async () => {
+  stopRefreshTimer();
   await api('/api/auth/logout', {method: 'POST'}).catch(() => {});
   state.csrfToken = null;
   state.selections.clear();
+  state.waitingData = null;
+  state.waitingDataScope = null;
   showAuthGate();
 });
 
@@ -1307,7 +2055,7 @@ if (localStorage.getItem('cc-theme') === 'light') document.body.classList.add('l
         window.history.replaceState({}, '', '/');
         showToast('T3 OAuth 授权成功，现在可以直接一键提交决策！', 4500);
       }
-      setInterval(() => { loadOverview().catch(() => {}); }, 25_000);
+      ensureRefreshTimer();
     } else {
       showAuthGate();
     }

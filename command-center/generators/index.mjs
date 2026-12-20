@@ -1799,55 +1799,261 @@ export function generateInvestDashboard({projectRoot, instanceRoot, projectId = 
 }
 
 // ============================================================================
-// 5. Personal Apps Dashboard (Parsed from APPS.md)
+// 5. Personal Apps Dashboard (Structured Markdown Table & List Parser for APPS.md)
 // ============================================================================
+function stripInlineMarkdown(s) {
+  return String(s ?? '')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractMarkdownLinks(s) {
+  const out = [];
+  const seen = new Set();
+  const str = String(s ?? '');
+  for (const m of str.matchAll(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g)) {
+    const url = m[2];
+    if (!seen.has(url)) {
+      seen.add(url);
+      out.push({label: stripInlineMarkdown(m[1]).slice(0, 48) || '链接', url});
+    }
+  }
+  for (const m of str.matchAll(/(?<![(\w])https?:\/\/[^\s|)`>]+/g)) {
+    const url = m[0].replace(/[.,;]+$/, '');
+    if (!seen.has(url)) {
+      seen.add(url);
+      out.push({label: url.replace(/^https?:\/\//, '').slice(0, 48), url});
+    }
+  }
+  return out.slice(0, 4);
+}
+
+function splitMdTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && i + 1 < s.length && s[i + 1] === '|') {
+      cur += '|';
+      i++;
+    } else if (s[i] === '|') {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += s[i];
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function stripFencedCodeBlocks(mdText) {
+  const out = [];
+  let inFence = false;
+  for (const line of String(mdText ?? '').split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) out.push(line);
+  }
+  return out.join('\n');
+}
+
+function isMdTableSeparator(line) {
+  const cells = splitMdTableRow(line);
+  return cells.length >= 2 && cells.every(c => /^:?-{2,}:?$/.test(c));
+}
+
+function cleanSectionTitle(raw) {
+  return stripInlineMarkdown(raw)
+    .replace(/^\d+\.\s*/, '')
+    .replace(/[（(][^）)]*初稿[^）)]*[）)]/g, '')
+    .trim();
+}
+
 export function generatePersonalAppsDashboard({projectRoot, instanceRoot, projectId = 'personal-apps'}) {
   const inbox = readJsonSafe(join(instanceRoot, 'decision-inbox.json')) ?? {};
   const appsMdPath = join(projectRoot, 'APPS.md');
   const rows = [];
+  const categoryCounts = new Map();
+
   if (existsSync(appsMdPath)) {
-    const md = readFileSync(appsMdPath, 'utf8');
-    const sections = md.split(/^##\s+/m).slice(1);
+    // Strip fenced code blocks BEFORE splitting sections so a `##` heading inside ```bash never creates a bogus section!
+    const cleanMd = stripFencedCodeBlocks(readFileSync(appsMdPath, 'utf8'));
+    const sections = cleanMd.split(/^##\s+/m).slice(1);
+    let idx = 0;
     for (const sec of sections) {
       const lines = sec.split('\n');
-      const name = lines[0].trim();
-      const body = lines.slice(1).join('\n').trim();
-      const summaryLine = lines.slice(1).find(l => l.trim().length > 0)?.replace(/^[-*]\s*/, '').trim() ?? '';
-      rows.push({
-        id: name,
-        category: '受管应用',
-        app: name,
-        summary: summaryLine.slice(0, 140),
-        details: body.slice(0, 2000),
-        links: []
-      });
+      const rawSecName = (lines[0] ?? '').trim();
+      const category = cleanSectionTitle(rawSecName) || '其他应用';
+      const cleanLines = lines.slice(1);
+      const consumedLineIdx = new Set();
+
+      // 1) Parse Markdown tables inside this section
+      for (let i = 0; i < cleanLines.length; i++) {
+        const line = cleanLines[i].trim();
+        if (!line.includes('|') || i + 1 >= cleanLines.length || !isMdTableSeparator(cleanLines[i + 1])) continue;
+        const headers = splitMdTableRow(line).map(h => stripInlineMarkdown(h).toLowerCase());
+        const findCol = patterns => headers.findIndex(h => patterns.some(p => h.includes(p)));
+        const appCol = Math.max(0, findCol(['app', '应用', '软件', 'name', '工具']));
+        const purposeCol = findCol(['purpose', '用途', '功能', 'description', '说明']);
+        const sourceCol = findCol(['source', 'remote', 'install', 'path', '来源', '路径', '仓库']);
+        const notesCol = findCol(['maintenance', 'backup', 'notes', '维护', '备份', '备注']);
+
+        consumedLineIdx.add(i);
+        consumedLineIdx.add(i + 1);
+        i += 2; // skip header + separator
+        while (i < cleanLines.length && cleanLines[i].trim().includes('|')) {
+          consumedLineIdx.add(i);
+          const rowLine = cleanLines[i].trim();
+          if (!rowLine || isMdTableSeparator(rowLine)) { i++; continue; }
+          const rawCells = splitMdTableRow(rowLine);
+          const appName = stripInlineMarkdown(rawCells[appCol] ?? '');
+          if (appName && appName !== '-') {
+            const purpose = purposeCol >= 0 ? stripInlineMarkdown(rawCells[purposeCol] ?? '') : '';
+            const sourceParts = [];
+            for (let c = 0; c < rawCells.length; c++) {
+              if (c === appCol || c === purposeCol || c === notesCol) continue;
+              const val = stripInlineMarkdown(rawCells[c] ?? '');
+              if (val && val !== '-') sourceParts.push(val);
+            }
+            const source = sourceCol >= 0
+              ? (sourceParts.length > 0 ? sourceParts.join(' · ') : stripInlineMarkdown(rawCells[sourceCol] ?? ''))
+              : sourceParts.join(' · ');
+            const notes = notesCol >= 0 ? stripInlineMarkdown(rawCells[notesCol] ?? '') : '';
+            const details = headers
+              .map((h, ci) => {
+                const v = stripInlineMarkdown(rawCells[ci] ?? '');
+                return v ? `${h}: ${v}` : null;
+              })
+              .filter(Boolean)
+              .join('\n');
+            const links = extractMarkdownLinks(rowLine);
+            rows.push({
+              id: `app-${++idx}`,
+              group: category,
+              category,
+              tags: {category: [category]},
+              cells: {
+                app: appName.slice(0, 80),
+                purpose: (purpose || '-').slice(0, 140),
+                source: (source || '-').slice(0, 120),
+                notes: (notes || '-').slice(0, 140)
+              },
+              details: details.slice(0, 2000),
+              links
+            });
+            categoryCounts.set(category, (categoryCounts.get(category) ?? 0) + 1);
+          }
+          i++;
+        }
+        i--; // outer loop increments
+      }
+
+      // 2) Parse categorized bullets (`- **分组**: App1、App2` or plain `- App: desc`) on all remaining non-table lines
+      for (let li = 0; li < cleanLines.length; li++) {
+        if (consumedLineIdx.has(li)) continue;
+        const trimmed = cleanLines[li].trim();
+        if (!trimmed || /^#+\s/.test(trimmed) || trimmed.startsWith('>')) continue;
+        const mBold = trimmed.match(/^(?:[-*]\s+)?\*\*([^*]+)\*\*\s*[:：]\s*(.+)$/);
+        if (mBold) {
+          const subLabel = stripInlineMarkdown(mBold[1]);
+          const rawList = mBold[2];
+          const cleanList = stripInlineMarkdown(rawList);
+          if (!cleanList) continue;
+          const itemCount = cleanList.split(/[、,，/]/).map(s => s.trim()).filter(Boolean).length;
+          rows.push({
+            id: `app-${++idx}`,
+            group: category,
+            category,
+            tags: {category: [category]},
+            cells: {
+              app: subLabel.slice(0, 80),
+              purpose: cleanList.slice(0, 180),
+              source: `${itemCount} 款应用`,
+              notes: '-'
+            },
+            details: `${category} · ${subLabel}\n${cleanList}`.slice(0, 2000),
+            links: extractMarkdownLinks(rawList)
+          });
+          categoryCounts.set(category, (categoryCounts.get(category) ?? 0) + 1);
+          continue;
+        }
+        const mBullet = trimmed.match(/^[-*]\s+(.+)$/);
+        if (mBullet) {
+          const clean = stripInlineMarkdown(mBullet[1]);
+          if (!clean) continue;
+          const parts = clean.split(/\s*[:：—–-]\s+/);
+          const appName = parts[0] || clean;
+          const purpose = parts.slice(1).join(' — ') || '-';
+          rows.push({
+            id: `app-${++idx}`,
+            group: category,
+            category,
+            tags: {category: [category]},
+            cells: {
+              app: appName.slice(0, 80),
+              purpose: purpose.slice(0, 160),
+              source: '-',
+              notes: '-'
+            },
+            details: clean.slice(0, 2000),
+            links: extractMarkdownLinks(mBullet[1])
+          });
+          categoryCounts.set(category, (categoryCounts.get(category) ?? 0) + 1);
+        }
+      }
+      // Note: pure fenced-code reference sections (e.g. Homebrew Cask install snippet) are intentionally skipped from app rows!
     }
   }
+
+  const categories = [...categoryCounts.keys()];
+  const kpiItems = [
+    {label: '清单条目', value: String(rows.length), sub: `${categories.length} 个分组`, tone: 'accent'},
+    ...categories.slice(0, 3).map((cat, i) => ({
+      label: cat.slice(0, 14),
+      value: String(categoryCounts.get(cat) ?? 0),
+      tone: i === 0 ? 'success' : (i === 1 ? 'info' : 'neutral')
+    })),
+    {label: '待决卡片', value: String(inbox.open_decisions?.length ?? 0), tone: (inbox.open_decisions?.length ?? 0) > 0 ? 'warning' : 'neutral'}
+  ];
+
   const raw = {
     schema_version: 1,
     project_id: projectId,
     project_name: 'Personal Apps',
     updated_at: new Date().toISOString(),
-    summary: `受管个人应用 ${rows.length} 个 · 待决 ${inbox.open_decisions?.length ?? 0} 项`,
+    summary: `APPS.md 已解析 ${rows.length} 条（${categories.length} 个分组）· 待决 ${inbox.open_decisions?.length ?? 0} 项`,
     views: [{
       id: 'apps-list',
       title: '应用维护一览',
       blocks: [
-        {
-          type: 'kpi_strip',
-          items: [
-            {label: '受管应用', value: String(rows.length), tone: 'accent'},
-            {label: '待决卡片', value: String(inbox.open_decisions?.length ?? 0), tone: 'warning'}
-          ]
-        },
+        {type: 'kpi_strip', items: kpiItems},
         {
           type: 'grouped_table',
           title: 'APPS.md 应用清单',
           group_by: 'category',
           searchable: true,
+          filters: categories.length > 1 ? [{
+            key: 'category',
+            label: '分类',
+            mode: 'pills',
+            include_all: true,
+            values: categories
+          }] : [],
           columns: [
-            {key: 'app', label: '应用'},
-            {key: 'summary', label: '用途与维护说明'}
+            {key: 'app', label: '应用 / 类别'},
+            {key: 'purpose', label: '用途 / 清单'},
+            {key: 'source', label: '来源 / 安装路径'},
+            {key: 'notes', label: '维护与备注'}
           ],
           rows
         }
