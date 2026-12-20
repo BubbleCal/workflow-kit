@@ -10,6 +10,8 @@ const state = {
   submissions: [],
   activeDashViewIdx: 0,
   kanbanFilters: {},
+  tableFilters: {},
+  tableGroupBy: {},
   // Map of `${project_id}::${event_key}` -> { project_id, event_key, presentation_digest, choice_num, note, edited_draft }
   selections: new Map(),
   // Preserves user draft edits and note edits made before clicking an option pill.
@@ -206,6 +208,7 @@ function renderNav() {
     class: `nav-item ${state.selectedProject === 'all' ? 'active' : ''}`,
     onclick: () => {
       state.selectedProject = 'all';
+      state.search = '';
       if (state.activeTab === 'dashboard') state.activeTab = 'decisions';
       renderNav();
       renderMain();
@@ -223,8 +226,11 @@ function renderNav() {
       class: `nav-item ${state.selectedProject === p.id ? 'active' : ''}`,
       onclick: () => {
         state.selectedProject = p.id;
+        state.search = '';
         state.activeDashViewIdx = 0;
         state.kanbanFilters = {};
+        state.tableFilters = {};
+        state.tableGroupBy = {};
         renderNav();
         renderMain();
         if (state.activeTab === 'dashboard') {
@@ -646,11 +652,30 @@ function closeDrawer() {
   $('detail-drawer').classList.add('hidden');
 }
 
-function renderDashboardBlock(block) {
+function tagMatches(tags, key, wanted) {
+  if (!wanted || wanted === 'all') return true;
+  const val = tags?.[key];
+  if (Array.isArray(val)) return val.includes(wanted);
+  return String(val ?? '') === wanted;
+}
+
+function rowGroupValue(row, groupKey, activeFilters) {
+  if (!groupKey) return row.group || '';
+  const filteredVal = activeFilters?.[groupKey];
+  const tagVal = row.tags?.[groupKey];
+  if (Array.isArray(tagVal)) {
+    if (filteredVal && filteredVal !== 'all' && tagVal.includes(filteredVal)) return filteredVal;
+    return tagVal[0] || row.cells?.[groupKey] || '其他';
+  }
+  if (typeof tagVal === 'string' && tagVal) return tagVal;
+  return row.cells?.[groupKey] || row.group || '其他';
+}
+
+function renderDashboardBlock(block, blockKey = 'b0') {
   if (block.type === 'kpi_strip') {
     return el('div', {}, [
       block.title ? el('div', {class: 'sec-label', style: 'margin-bottom:8px', text: block.title}) : null,
-      el('div', {class: 'kpi-strip'}, (block.items || []).map(it => el('div', {class: 'kpi-card'}, [
+      el('div', {class: 'kpi-strip'}, (block.items || []).map(it => el('div', {class: `kpi-card tone-${it.tone || 'neutral'}`}, [
         el('div', {class: 'kpi-label', text: it.label}),
         el('div', {class: 'kpi-val', text: it.value}),
         it.sub ? el('div', {class: 'kpi-sub', text: it.sub}) : null
@@ -661,39 +686,80 @@ function renderDashboardBlock(block) {
   if (block.type === 'kanban') {
     const wrap = el('div', {style: 'display:flex;flex-direction:column;gap:10px'});
     if (block.title) wrap.appendChild(el('div', {class: 'sec-label', text: block.title}));
+    const activeFilters = {};
     for (const f of block.filters || []) {
-      const curVal = state.kanbanFilters[f.key] ?? 'all';
-      const pills = ['all', ...(f.values || [])].map(v => el('button', {
-        type: 'button',
-        class: `pill ${curVal === v ? 'active' : ''}`,
-        text: v === 'all' ? `${f.label}: 全部` : v,
-        onclick: () => { state.kanbanFilters[f.key] = v; renderMain(); }
-      }));
+      const fKey = `${blockKey}::${f.key}`;
+      const validVals = f.include_all === false ? [...(f.values || [])] : ['all', ...(f.values || [])];
+      const defVal = f.default ?? (f.include_all === false ? (f.values?.[0] ?? 'all') : 'all');
+      if (state.kanbanFilters[fKey] === undefined || !validVals.includes(state.kanbanFilters[fKey])) {
+        state.kanbanFilters[fKey] = defVal;
+      }
+      activeFilters[f.key] = state.kanbanFilters[fKey];
+    }
+
+    const q = state.search.trim().toLowerCase();
+    const matchesSearch = it => {
+      if (!q) return true;
+      return `${it.title} ${it.subtitle} ${it.badge} ${it.meta} ${it.details} ${JSON.stringify(it.tags || {})}`.toLowerCase().includes(q);
+    };
+    const matchesOtherFilters = (it, skipKey = null) => {
+      if (!matchesSearch(it)) return false;
+      for (const [fk, fv] of Object.entries(activeFilters)) {
+        if (fk === skipKey) continue;
+        if (!tagMatches(it.tags, fk, fv)) return false;
+      }
+      return true;
+    };
+
+    const allItems = (block.columns || []).flatMap(col => col.items || []);
+    for (const f of block.filters || []) {
+      const fKey = `${blockKey}::${f.key}`;
+      const curVal = activeFilters[f.key];
+      const opts = f.include_all === false ? [...(f.values || [])] : ['all', ...(f.values || [])];
+      const pills = opts.map(v => {
+        const cnt = allItems.filter(it => matchesOtherFilters(it, f.key) && tagMatches(it.tags, f.key, v)).length;
+        const label = v === 'all' ? `${f.label}: 全部 (${cnt})` : `${v} (${cnt})`;
+        return el('button', {
+          type: 'button',
+          class: `pill ${curVal === v ? 'active' : ''}`,
+          text: label,
+          onclick: () => { state.kanbanFilters[fKey] = v; renderMain(); }
+        });
+      });
       wrap.appendChild(el('div', {class: 'filter-pills'}, pills));
     }
 
     const board = el('div', {class: 'kanban-board'});
     for (const col of block.columns || []) {
-      const visibleItems = (col.items || []).filter(it => {
-        for (const [fk, fv] of Object.entries(state.kanbanFilters)) {
-          if (fv && fv !== 'all' && (it.tags?.[fk] ?? '') !== fv) return false;
-        }
-        return true;
-      });
-      board.appendChild(el('div', {class: 'kanban-col'}, [
+      const visibleItems = (col.items || []).filter(it => matchesOtherFilters(it));
+      const itemsNode = visibleItems.length === 0
+        ? el('div', {class: 'kanban-empty', text: '当前筛选下无条目'})
+        : el('div', {class: 'kanban-items'}, visibleItems.map(it => el('div', {
+            class: 'kanban-item',
+            onclick: () => openDrawer(it.title, it.details || it.subtitle, it.links || [], it.meta || it.badge || '')
+          }, [
+            (it.badge || it.meta) ? el('div', {class: 'kanban-item-top'}, [
+              it.badge ? el('span', {class: `badge tone-${it.tone}`, text: it.badge}) : null,
+              it.meta ? el('span', {class: 'kanban-item-meta', text: it.meta}) : null
+            ]) : null,
+            el('div', {class: 'kanban-item-title', text: it.title}),
+            it.subtitle ? el('div', {class: 'kanban-item-sub', text: it.subtitle}) : null,
+            it.metrics?.length ? el('div', {class: 'kanban-metrics'}, it.metrics.map(m => el('span', {class: 'metric-chip', text: `${m.label}: ${m.value}`}))) : null,
+            it.links?.length ? el('div', {class: 'kanban-links'}, it.links.slice(0, 2).map(l => el('a', {
+              class: 'direct-link',
+              href: l.url,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              text: `${l.label} ↗`,
+              onclick: e => e.stopPropagation()
+            }))) : null
+          ])));
+      board.appendChild(el('div', {class: `kanban-col tone-${col.tone || 'neutral'}`}, [
         el('div', {class: 'kanban-col-head'}, [
           el('span', {text: col.title}),
           el('span', {class: 'count-pill', text: visibleItems.length})
         ]),
-        el('div', {class: 'kanban-items'}, visibleItems.map(it => el('div', {
-          class: 'kanban-item',
-          onclick: () => openDrawer(it.title, it.details || it.subtitle, it.links || [], it.meta || it.badge || '')
-        }, [
-          it.badge ? el('div', {style: 'margin-bottom:4px'}, [el('span', {class: `badge tone-${it.tone}`, text: it.badge})]) : null,
-          el('div', {class: 'kanban-item-title', text: it.title}),
-          it.subtitle ? el('div', {class: 'kanban-item-sub', text: it.subtitle}) : null,
-          it.metrics?.length ? el('div', {class: 'kanban-metrics'}, it.metrics.map(m => el('span', {class: 'metric-chip', text: `${m.label}: ${m.value}`}))) : null
-        ])))
+        itemsNode
       ]));
     }
     wrap.appendChild(board);
@@ -702,15 +768,128 @@ function renderDashboardBlock(block) {
 
   if (block.type === 'grouped_table') {
     const wrap = el('div', {class: 'visual-box'});
-    if (block.title) wrap.appendChild(el('div', {class: 'chart-title', text: block.title}));
+    const allRows = block.rows || [];
+    const activeFilters = {};
+    let hasNonDefaultFilter = false;
+    for (const f of block.filters || []) {
+      const fKey = `${blockKey}::${f.key}`;
+      const validVals = f.include_all === false ? [...(f.values || [])] : ['all', ...(f.values || [])];
+      const defVal = f.default ?? (f.include_all === false ? (f.values?.[0] ?? 'all') : 'all');
+      if (state.tableFilters[fKey] === undefined || !validVals.includes(state.tableFilters[fKey])) {
+        state.tableFilters[fKey] = defVal;
+      }
+      activeFilters[f.key] = state.tableFilters[fKey];
+      if (state.tableFilters[fKey] !== defVal) hasNonDefaultFilter = true;
+    }
+
+    const groupOpts = Array.isArray(block.group_by_options) ? block.group_by_options : [];
+    const validGroupKeys = new Set([block.group_by, ...groupOpts.map(g => g.key)].filter(Boolean));
+    const savedGroup = state.tableGroupBy[blockKey];
+    const curGroupKey = (savedGroup && validGroupKeys.has(savedGroup)) ? savedGroup : (block.group_by ?? groupOpts[0]?.key ?? null);
+
     const q = state.search.trim().toLowerCase();
-    const rows = (block.rows || []).filter(r => {
+    const matchesSearch = r => {
       if (!q) return true;
-      return JSON.stringify(r.cells).toLowerCase().includes(q) || (r.group || '').toLowerCase().includes(q);
-    });
+      return JSON.stringify(r.cells).toLowerCase().includes(q) ||
+        (r.group || '').toLowerCase().includes(q) ||
+        (r.title || '').toLowerCase().includes(q) ||
+        JSON.stringify(r.tags || {}).toLowerCase().includes(q);
+    };
+    const matchesFilters = (r, skipKey = null) => {
+      if (!matchesSearch(r)) return false;
+      for (const [fk, fv] of Object.entries(activeFilters)) {
+        if (fk === skipKey) continue;
+        if (!tagMatches(r.tags, fk, fv)) return false;
+      }
+      return true;
+    };
+
+    const rows = allRows.filter(r => matchesFilters(r));
+
+    wrap.appendChild(el('div', {class: 'table-header-row'}, [
+      block.title ? el('div', {class: 'chart-title', text: block.title}) : el('div'),
+      el('div', {class: 'table-count-note', text: `当前显示 ${rows.length} / 共 ${allRows.length} 条`})
+    ]));
+
+    if ((block.filters && block.filters.length > 0) || groupOpts.length > 1) {
+      const controls = el('div', {class: 'table-controls'});
+      const selectFilters = (block.filters || []).filter(f => f.mode === 'select');
+      const pillFilters = (block.filters || []).filter(f => f.mode !== 'select');
+
+      for (const f of pillFilters) {
+        const fKey = `${blockKey}::${f.key}`;
+        const curVal = activeFilters[f.key];
+        const opts = f.include_all === false ? [...(f.values || [])] : ['all', ...(f.values || [])];
+        controls.appendChild(el('div', {class: 'table-filter-row'}, [
+          el('span', {class: 'filter-label', text: `${f.label}:`}),
+          el('div', {class: 'filter-pills'}, opts.map(v => {
+            const cnt = allRows.filter(r => matchesFilters(r, f.key) && tagMatches(r.tags, f.key, v)).length;
+            return el('button', {
+              type: 'button',
+              class: `pill ${curVal === v ? 'active' : ''}`,
+              text: v === 'all' ? `全部 (${cnt})` : `${v} (${cnt})`,
+              onclick: () => { state.tableFilters[fKey] = v; renderMain(); }
+            });
+          }))
+        ]));
+      }
+
+      if (selectFilters.length > 0 || hasNonDefaultFilter) {
+        const selRow = el('div', {class: 'table-filter-row'});
+        for (const f of selectFilters) {
+          const fKey = `${blockKey}::${f.key}`;
+          const curVal = activeFilters[f.key];
+          const allCnt = allRows.filter(r => matchesFilters(r, f.key)).length;
+          const sel = el('select', {
+            class: `filter-select ${curVal !== 'all' ? 'active' : ''}`,
+            'aria-label': f.label,
+            onchange: e => { state.tableFilters[fKey] = e.target.value; renderMain(); }
+          });
+          if (f.include_all !== false) {
+            sel.appendChild(el('option', {value: 'all', text: `全部${f.label} (${allCnt})`, selected: curVal === 'all'}));
+          }
+          for (const v of f.values || []) {
+            const cnt = allRows.filter(r => matchesFilters(r, f.key) && tagMatches(r.tags, f.key, v)).length;
+            if (cnt === 0 && curVal !== v) continue;
+            sel.appendChild(el('option', {value: v, text: `${v} (${cnt})`, selected: curVal === v}));
+          }
+          selRow.appendChild(el('span', {class: 'filter-label', text: `${f.label}:`}));
+          selRow.appendChild(sel);
+        }
+        if (hasNonDefaultFilter) {
+          selRow.appendChild(el('button', {
+            type: 'button',
+            class: 'btn ghost small',
+            text: '重置筛选',
+            onclick: () => {
+              for (const f of block.filters || []) {
+                const fKey = `${blockKey}::${f.key}`;
+                state.tableFilters[fKey] = f.default ?? (f.include_all === false ? (f.values?.[0] ?? 'all') : 'all');
+              }
+              renderMain();
+            }
+          }));
+        }
+        controls.appendChild(selRow);
+      }
+
+      if (groupOpts.length > 1) {
+        controls.appendChild(el('div', {class: 'table-filter-row'}, [
+          el('span', {class: 'filter-label', text: '分组方式:'}),
+          el('div', {class: 'filter-pills'}, groupOpts.map(g => el('button', {
+            type: 'button',
+            class: `pill ${curGroupKey === g.key ? 'active' : ''}`,
+            text: g.label,
+            onclick: () => { state.tableGroupBy[blockKey] = g.key; renderMain(); }
+          })))
+        ]));
+      }
+      wrap.appendChild(controls);
+    }
+
     const groups = new Map();
     for (const r of rows) {
-      const g = r.group || '';
+      const g = curGroupKey ? rowGroupValue(r, curGroupKey, activeFilters) : '';
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(r);
     }
@@ -718,15 +897,43 @@ function renderDashboardBlock(block) {
     const table = el('table', {class: 'data-table'});
     table.appendChild(el('thead', {}, [el('tr', {}, (block.columns || []).map(c => el('th', {text: c.label})))]));
     const tbody = el('tbody');
-    for (const [gName, gRows] of groups.entries()) {
-      if (gName) {
-        tbody.appendChild(el('tr', {class: 'group-row'}, [el('td', {colspan: block.columns.length, text: `${gName} (${gRows.length})`})]));
-      }
-      for (const r of gRows) {
-        tbody.appendChild(el('tr', {
-          class: 'clickable',
-          onclick: () => openDrawer(r.title, r.details, r.links || [], r.group || '')
-        }, block.columns.map(c => el('td', {text: r.cells?.[c.key] ?? ''}))));
+    if (rows.length === 0) {
+      tbody.appendChild(el('tr', {}, [el('td', {
+        colspan: Math.max(1, (block.columns || []).length),
+        style: 'text-align:center;color:var(--muted);padding:24px',
+        text: '当前筛选条件下没有匹配的记录。'
+      })]));
+    } else {
+      for (const [gName, gRows] of groups.entries()) {
+        if (gName) {
+          tbody.appendChild(el('tr', {class: 'group-row'}, [el('td', {colspan: block.columns.length, text: `${gName} (${gRows.length})`})]));
+        }
+        for (const r of gRows) {
+          tbody.appendChild(el('tr', {
+            class: 'clickable',
+            onclick: () => openDrawer(r.title, r.details, r.links || [], curGroupKey ? rowGroupValue(r, curGroupKey, activeFilters) : (r.group || ''))
+          }, (block.columns || []).map((c, idx) => {
+            const val = r.cells?.[c.key] ?? '';
+            if (idx === 0 && r.links?.length > 0) {
+              return el('td', {}, [el('div', {class: 'cell-with-link'}, [
+                el('span', {text: val}),
+                el('a', {
+                  class: 'row-link-chip',
+                  href: r.links[0].url,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                  text: '↗',
+                  title: r.links[0].label,
+                  onclick: e => e.stopPropagation()
+                })
+              ])]);
+            }
+            if (c.key === 'state' || c.key === 'status' || c.key === 'disposition') {
+              return el('td', {}, [el('span', {class: `badge tone-${r.tone || 'neutral'}`, text: val})]);
+            }
+            return el('td', {text: val});
+          })));
+        }
       }
     }
     table.appendChild(tbody);
@@ -765,8 +972,19 @@ function renderMain() {
 
   const toolbar = $('toolbar');
   const content = $('content');
+  const prevSearchFocused = document.activeElement && toolbar.contains(document.activeElement) && document.activeElement.classList.contains('search-input');
+  const prevSelStart = prevSearchFocused ? document.activeElement.selectionStart : null;
+  const prevSelEnd = prevSearchFocused ? document.activeElement.selectionEnd : null;
   toolbar.innerHTML = '';
   content.innerHTML = '';
+  const restoreSearchFocus = () => {
+    if (!prevSearchFocused) return;
+    const inp = toolbar.querySelector('.search-input');
+    if (inp) {
+      inp.focus();
+      try { if (prevSelStart !== null) inp.setSelectionRange(prevSelStart, prevSelEnd ?? prevSelStart); } catch {}
+    }
+  };
 
   if (state.activeTab === 'decisions') {
     let list = proj ? state.allDecisions.filter(c => c.project_id === proj.id) : state.allDecisions;
@@ -803,6 +1021,7 @@ function renderMain() {
     } else {
       for (const c of list) content.appendChild(renderDecisionCard(c));
     }
+    restoreSearchFocus();
     return;
   }
 
@@ -821,23 +1040,24 @@ function renderMain() {
       type: 'button',
       class: `pill ${state.activeDashViewIdx === idx ? 'active' : ''}`,
       text: v.title,
-      onclick: () => { state.activeDashViewIdx = idx; renderMain(); }
+      onclick: () => { state.activeDashViewIdx = idx; state.search = ''; renderMain(); }
     }))));
     toolbar.appendChild(el('input', {
       class: 'search-input',
       type: 'search',
       value: state.search,
-      placeholder: '搜索表格/条目...',
+      placeholder: '搜索表格/卡片/PR/工单...',
       oninput: e => { state.search = e.target.value; renderMain(); }
     }));
     if (dash.summary) {
       content.appendChild(el('div', {style: 'font-size:13px;color:var(--muted)', text: `${dash.summary}（更新于 ${fmtTime(dash.updated_at)}）`}));
     }
     const activeView = dash.views[state.activeDashViewIdx] ?? dash.views[0];
-    for (const block of activeView.blocks || []) {
-      const node = renderDashboardBlock(block);
+    (activeView.blocks || []).forEach((block, bIdx) => {
+      const node = renderDashboardBlock(block, `${proj.id}::${activeView.id}::${bIdx}`);
       if (node) content.appendChild(node);
-    }
+    });
+    restoreSearchFocus();
     return;
   }
 

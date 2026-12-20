@@ -41,6 +41,10 @@ if (!map[kind]) {
 }
 
 const dash = map[kind]();
+if (!dash || typeof dash !== 'object' || !Array.isArray(dash.views)) {
+  console.error(`Generator "${kind}" produced an invalid or oversized dashboard; preserving previous ${outPath}`);
+  process.exit(1);
+}
 const tmp = `${outPath}.tmp.${process.pid}.${Date.now()}`;
 writeFileSync(tmp, JSON.stringify(dash, null, 2) + '\n', {mode: 0o600});
 renameSync(tmp, outPath);

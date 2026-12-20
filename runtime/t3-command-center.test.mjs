@@ -15,7 +15,8 @@ import {
   verifyWebBatchEnvelope
 } from '../t3/web-decision-batch.mjs';
 import {validateAndSanitizeDashboard} from '../command-center/dashboard-schema.mjs';
-import {generateLanceDbDashboard, generateOssDashboard} from '../command-center/generators/index.mjs';
+import {generateLanceDbDashboard, generateOssDashboard, generatePolymarketDashboard} from '../command-center/generators/index.mjs';
+import {DatabaseSync} from 'node:sqlite';
 import {CommandCenterStore, RATE_LIMIT_LOCKOUT_MS, verifyPasswordHash} from '../command-center/store.mjs';
 import {syncSshHostProjects} from '../command-center/sync.mjs';
 import {T3OAuthManager} from '../command-center/t3-oauth.mjs';
@@ -1028,27 +1029,70 @@ test('Command Center server enforces fail-closed HTTPS on LAN, IP allowlist, fix
   assert.equal(subsAfterLateReceipt[0].items[0].outcome_reason, 'stale_head_sha');
 });
 
-test('dashboard schema & tracker generator strictly exclude configured confidential IDs and unsafe URLs', t => {
+test('dashboard schema & tracker generator strictly exclude configured confidential IDs, support owner/project/customer filtering, and reject unsafe URLs', t => {
   const dir = mkdtempSync(join(tmpdir(), 'wf-dash-test-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   mkdirSync(join(dir, 'exports', 'linear'), {recursive: true});
   writeFileSync(join(dir, 'decision-inbox.json'), JSON.stringify({open_decisions: []}));
-  writeFileSync(join(dir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['CONF-999'], owner_match: 'alice'}));
+  writeFileSync(join(dir, 'dashboard-config.json'), JSON.stringify({
+    exclude_ids: ['CONF-999'],
+    owner_match: 'alice',
+    pr_repo_urls: {engine: 'https://github.com/example/engine/pull/'}
+  }));
   writeFileSync(join(dir, 'exports', 'linear', 'issues.json'), JSON.stringify([
     {identifier: 'CONF-999', title: 'Confidential customer issue', state: 'In Progress', customers: ['Secret']},
-    {identifier: 'TASK-200', title: 'AcmeCorp refresh bug', state: 'In Progress', customers: ['AcmeCorp'], assignee: 'Alice', url: 'https://linear.app/example/issue/TASK-200'}
+    {identifier: 'TASK-201', title: 'Related to hidden', relatedIds: ['CONF-999'], state: 'In Progress', assignee: 'Alice'},
+    {
+      identifier: 'TASK-200',
+      title: 'AcmeCorp refresh bug',
+      state: 'In Progress',
+      projects: ['Core GA'],
+      customers: ['AcmeCorp', 'BetaCo'],
+      prs: ['engine#42'],
+      assignee: 'Alice',
+      updatedAt: new Date().toISOString(),
+      url: 'https://linear.app/example/issue/TASK-200'
+    },
+    {
+      identifier: 'TASK-202',
+      title: 'Teammate ticket on same project',
+      state: 'In Review',
+      projects: ['Core GA'],
+      customers: ['AcmeCorp'],
+      assignee: 'Bob',
+      updatedAt: new Date().toISOString(),
+      url: 'https://linear.app/example/issue/TASK-202'
+    }
   ]));
 
   const dash = generateLanceDbDashboard({instanceRoot: dir});
   const serialized = JSON.stringify(dash);
   assert.doesNotMatch(serialized, /CONF-999/);
+  assert.doesNotMatch(serialized, /TASK-201/);
   assert.match(serialized, /TASK-200/);
+  assert.match(serialized, /TASK-202/);
 
-  // Idempotent double-sanitization (generator -> sync) MUST preserve table cells and group!
+  // Idempotent double-sanitization (generator -> sync) MUST preserve filters, multi-value tags, cells, and group!
   const revalidated = validateAndSanitizeDashboard(dash);
   assert.equal(revalidated.ok, true);
+  assert.deepEqual(revalidated.dashboard.views.map(v => v.id), ['my-work', 'by-project', 'by-customer']);
   const tableBlock = revalidated.dashboard.views[0].blocks.find(b => b.type === 'grouped_table');
-  assert.ok(tableBlock.rows.some(r => r.cells.ticket === 'TASK-200' && r.cells.customer === 'AcmeCorp' && r.group === '客户交付'));
+  const ownerFilter = tableBlock.filters.find(f => f.key === 'owner_scope');
+  assert.equal(ownerFilter.default, '仅看我负责');
+  const row200 = tableBlock.rows.find(r => r.cells.ticket === 'TASK-200');
+  assert.ok(row200);
+  assert.deepEqual(row200.tags.owner_scope, ['仅看我负责', '全部成员']);
+  assert.deepEqual(row200.tags.project, ['Core GA']);
+  assert.deepEqual(row200.tags.customer, ['AcmeCorp', 'BetaCo']);
+  assert.ok(row200.links.some(l => l.url === 'https://github.com/example/engine/pull/42'));
+  const row202 = tableBlock.rows.find(r => r.cells.ticket === 'TASK-202');
+  assert.deepEqual(row202.tags.owner_scope, ['全部成员']);
+
+  // Project and Customer rollup views
+  const projTable = revalidated.dashboard.views[1].blocks.find(b => b.type === 'grouped_table');
+  assert.ok(projTable.rows.some(r => r.cells.project === 'Core GA' && r.cells.my_in_progress === '1' && r.cells.team_active === '2'));
+  const custTable = revalidated.dashboard.views[2].blocks.find(b => b.type === 'grouped_table');
+  assert.ok(custTable.rows.some(r => r.cells.customer === 'AcmeCorp' && r.cells.my_active === '1' && r.cells.team_active === '2'));
 
   // Fail closed when existing private dashboard-config.json is malformed (never silently drop exclusions!)
   writeFileSync(join(dir, 'dashboard-config.json'), '{ malformed json');
@@ -1059,6 +1103,8 @@ test('dashboard schema & tracker generator strictly exclude configured confident
   assert.throws(() => generateLanceDbDashboard({instanceRoot: dir}), /nonempty strings/);
   writeFileSync(join(dir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['   ']}));
   assert.throws(() => generateLanceDbDashboard({instanceRoot: dir}), /nonempty strings/);
+  writeFileSync(join(dir, 'dashboard-config.json'), JSON.stringify({pr_repo_urls: {bad: 'http://insecure.example/'}}));
+  assert.throws(() => generateLanceDbDashboard({instanceRoot: dir}), /https:\/\//);
 
   const val = validateAndSanitizeDashboard({
     schema_version: 1,
@@ -1075,6 +1121,408 @@ test('dashboard schema & tracker generator strictly exclude configured confident
   assert.equal(val.ok, true);
   assert.equal(val.dashboard.views[0].blocks[0].columns[0].items[0].links.length, 1);
   assert.equal(val.dashboard.views[0].blocks[0].columns[0].items[0].links[0].url, 'https://example.com');
+});
+
+test('OSS dashboard separates Open PRs, Merged PRs, Ready-to-Open PRs, Local Dev, and Candidates while filtering out raw logs & ops noise', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf-oss-dash-test-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  mkdirSync(join(dir, 'reports', 'opendal-demo-buffer-len'), {recursive: true});
+  mkdirSync(join(dir, 'reports', 'datafusion-custom-wip'), {recursive: true});
+  writeFileSync(join(dir, 'reports', 'datafusion-custom-wip', 'design.md'), '# DataFusion WIP optimization\nImproves expression pruning latency.\n');
+  writeFileSync(join(dir, 'decision-inbox.json'), JSON.stringify({
+    open_decisions: [
+      {event_key: 'datafusion-999-upstream-pr-approval', task_id: 'apache/datafusion#999', badge: 'DataFusion · PR 审批', title: 'DataFusion #999 · 审批提 PR', tldr: 'Ready on fork'},
+      {event_key: 'oss-discovery:arrow-rs-100', task_id: 'apache/arrow-rs#100', badge: 'arrow-rs · 选型', title: 'arrow-rs #100 · Fix edge case', tldr: 'Good candidate'},
+      {event_key: 'workflow-upgrade:commit:abc123', task_id: 'workflow-upgrade', badge: '运维 · 工作流升级', title: 'workflow-kit update', tldr: 'ops noise'}
+    ],
+    recent_forwarded: [
+      {event_key: 'noisy-internal-forward-1', task_id: 'apache/opendal#1'}
+    ],
+    recent_settled: [
+      {
+        event_key: 'opendal-99002-merged',
+        task_id: 'apache/opendal#99002',
+        pr_url: 'https://github.com/apache/opendal/pull/99002',
+        merged_by: 'ReviewerA',
+        issue_status: 'apache/opendal#99001 closed'
+      }
+    ]
+  }));
+
+  const prs = [
+    {
+      repo: 'apache/arrow-rs',
+      number: 99001,
+      title: 'fix: synthetic signed integer handling',
+      state: 'OPEN',
+      isDraft: false,
+      reviewDecision: 'CHANGES_REQUESTED',
+      headRefName: 'fix/synthetic-signed-int',
+      updatedAt: '2026-12-20T08:00:00Z',
+      url: 'https://github.com/apache/arrow-rs/pull/99001',
+      labels: [{name: 'core'}]
+    },
+    {
+      repo: 'apache/opendal',
+      number: 99002,
+      title: 'perf(core): cache demo buffer length',
+      state: 'MERGED',
+      isDraft: false,
+      reviewDecision: 'APPROVED',
+      headRefName: 'perf/demo-buffer-len',
+      mergedAt: '2026-12-16T08:27:54Z',
+      url: 'https://github.com/apache/opendal/pull/99002',
+      labels: [{name: 'core'}]
+    }
+  ];
+
+  const dash = generateOssDashboard({instanceRoot: dir, prs, fetchGitHub: false});
+  const kanban = dash.views[0].blocks.find(b => b.type === 'kanban');
+  const byId = Object.fromEntries(kanban.columns.map(c => [c.id, c.items]));
+  assert.equal(byId.open_pr.length, 1);
+  assert.equal(byId.open_pr[0].badge, 'arrow-rs #99001');
+  assert.match(byId.open_pr[0].subtitle, /需按 Review 修改/);
+  assert.equal(byId.open_pr[0].links[0].url, 'https://github.com/apache/arrow-rs/pull/99001');
+
+  assert.equal(byId.merged_pr.length, 1);
+  assert.equal(byId.merged_pr[0].badge, 'opendal #99002');
+  assert.match(byId.merged_pr[0].subtitle, /by ReviewerA/);
+
+  assert.equal(byId.ready_pr.length, 1);
+  assert.equal(byId.in_progress.length, 1); // opendal-demo-buffer-len deduplicated against merged PR #99002!
+  assert.equal(byId.in_progress[0].title, 'DataFusion WIP optimization');
+  assert.equal(byId.candidate.length, 1); // workflow-upgrade ops card filtered out!
+  assert.doesNotMatch(JSON.stringify(dash), /noisy-internal-forward-1/);
+
+  // View 2: PR ledger table
+  const prTable = dash.views[1].blocks.find(b => b.type === 'grouped_table');
+  assert.equal(prTable.rows.length, 2);
+});
+
+test('Polymarket dashboard separates Adopted vs Eliminated, enriches Stage-0 candidates with SQLite titles & signals, and separates CI chores', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf-poly-dash-test-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  mkdirSync(join(dir, 'operations', 'research-followup', 'candidates'), {recursive: true});
+  mkdirSync(join(dir, 'tasks', 'T3-901'), {recursive: true});
+  mkdirSync(join(dir, 'tasks', 'T3-902'), {recursive: true});
+  mkdirSync(join(dir, 'tasks', 'T3-906'), {recursive: true});
+
+  writeFileSync(join(dir, 'decision-inbox.json'), JSON.stringify({open_decisions: [], pending_completions: []}));
+  writeFileSync(join(dir, 'operations', 'gameday-monitor-state.json'), JSON.stringify({
+    overall_status: 'GREEN_LIVE_QUIET',
+    last_check_at_cst: '2026-12-21T01:58:00+08:00'
+  }));
+
+  const db = new DatabaseSync(join(dir, 't3-workflow.sqlite'));
+  db.exec('CREATE TABLE tasks (task_id TEXT, canonical_key TEXT, state TEXT, data TEXT, created_at INTEGER)');
+  db.exec('CREATE TABLE task_reports (report_key TEXT, task_id TEXT, data TEXT)');
+  const ins = db.prepare('INSERT INTO tasks VALUES (?, ?, ?, ?, ?)');
+  ins.run('T3-901', 'poly:demo:alpha-live', 'settled', JSON.stringify({title: '示例策略 Alpha 实盘验证', objective: 'Synthetic live strategy'}), 1796000000000);
+  ins.run('T3-902', 'poly:demo:beta-ab', 'settled', JSON.stringify({title: '示例策略 Beta 对照测试', objective: 'Synthetic A/B comparison'}), 1796100000000);
+  ins.run('T3-903', 'poly:demo:gamma-cand', 'settled', JSON.stringify({title: '示例候选 Gamma 挂单探索', objective: 'Synthetic candidate study'}), 1796200000000);
+  ins.run('T3-904', 'poly:demo:delta-stage2-paper', 'assigned', JSON.stringify({title: '示例策略 Delta Stage-2 隔离纸盘对照', objective: 'Synthetic Stage-2 forward paper'}), 1796300000000);
+  ins.run('T3-905', 'poly:demo:epsilon-stage1', 'assigned', JSON.stringify({title: '示例策略 Epsilon Stage-1 离线探索', objective: 'Synthetic Stage-1 study'}), 1796400000000);
+  ins.run('T3-906', 'poly:demo:ci-observability', 'settled', JSON.stringify({title: 'Synthetic CI engineering fix', objective: 'Non-live CI hardening'}), 1796500000000);
+  db.close();
+
+  // T3-901: Adopted receipt
+  writeFileSync(join(dir, 'tasks', 'T3-901', 'adoption-record.json'), JSON.stringify({
+    task_id: 'T3-901',
+    lifecycle_flags: {adopted: true},
+    observed_delta_and_risk: 'Synthetic verified live positive edge'
+  }));
+  // T3-902: Merged PR, BUT NO_PROMOTION + live_impact NONE -> MUST go to Eliminated, NEVER Adopted!
+  writeFileSync(join(dir, 'tasks', 'T3-902', 'result.json'), JSON.stringify({
+    task_id: 'T3-902',
+    verdict: 'NO_PROMOTION',
+    stage_1_status: 'COMPLETED_FAIL_FROZEN_GATE',
+    stage_1_summary: 'Synthetic arm failed frozen gate (-$10.00)',
+    live_impact: 'NONE',
+    pr_url: 'https://github.com/example/repo/pull/100'
+  }));
+  // T3-906: Engineering chore -> should NOT pollute Strategy Kanban!
+  writeFileSync(join(dir, 'tasks', 'T3-906', 'result.json'), JSON.stringify({
+    task_id: 'T3-906',
+    status: 'MERGED_OFFLINE_NO_STANDALONE_DEPLOY'
+  }));
+
+  // Candidate files: one PROMISING_SHORT (joined to T3-903) and one INPUT_BLOCKED
+  writeFileSync(join(dir, 'operations', 'research-followup', 'candidates', 'demo-gamma.json'), JSON.stringify({
+    key: 'demo-gamma',
+    source_tasks: ['T3-903'],
+    research_status: 'PROMISING_SHORT',
+    frozen_verdict: 'NO_PROMOTION',
+    signal_and_limit: 'Synthetic +$25 across 10 sample hits; needs continuous tape',
+    action: 'Hold secondary lead until tape collector lands',
+    target_or_unlock: 'Continuous sample tape',
+    last_verified_utc: '2026-12-20T10:00:00Z'
+  }));
+  writeFileSync(join(dir, 'operations', 'research-followup', 'candidates', 'blocked-idea.json'), JSON.stringify({
+    key: 'blocked-idea',
+    source_tasks: [],
+    research_status: 'INPUT_BLOCKED',
+    frozen_verdict: 'SOURCE_BLOCKED_NO_PROMOTION',
+    signal_and_limit: 'Missing synthetic archive',
+    target_or_unlock: 'Archive backfill',
+    last_verified_utc: '2026-12-19T10:00:00Z'
+  }));
+
+  const dash = generatePolymarketDashboard({instanceRoot: dir});
+  const kpi = dash.views[0].blocks.find(b => b.type === 'kpi_strip');
+  const gamedayKpi = kpi.items.find(i => i.label === '赛中值守');
+  assert.equal(gamedayKpi.value, '绿灯正常');
+
+  const kanban = dash.views[0].blocks.find(b => b.type === 'kanban');
+  const byId = Object.fromEntries(kanban.columns.map(c => [c.id, c.items]));
+  assert.equal(byId.adopted.length, 1);
+  assert.equal(byId.adopted[0].id, 'T3-901');
+  assert.equal(byId.eliminated.length, 1);
+  assert.equal(byId.eliminated[0].id, 'T3-902');
+  assert.match(byId.eliminated[0].subtitle, /-\$10\.00/);
+  assert.equal(byId.stage2.length, 1);
+  assert.equal(byId.stage2[0].id, 'T3-904');
+  assert.equal(byId.stage1.length, 1);
+  assert.equal(byId.stage1[0].id, 'T3-905');
+
+  // Stage-0 candidate joined to SQLite bilingual title & carries focus tags cleanly
+  const candPromising = byId.stage0.find(c => c.id === 'cand:demo-gamma');
+  assert.ok(candPromising);
+  assert.equal(candPromising.title, '示例候选 Gamma 挂单探索');
+  assert.match(candPromising.subtitle, /\+\$25/);
+  assert.deepEqual(candPromising.tags.focus, ['精简聚焦', '全部含缺数据']);
+  const candBlocked = byId.stage0.find(c => c.id === 'cand:blocked-idea');
+  assert.deepEqual(candBlocked.tags.focus, ['全部含缺数据']);
+
+  // Adopted/Stage1/Stage2/Eliminated remain visible under BOTH focus pills!
+  assert.deepEqual(byId.adopted[0].tags.focus, ['精简聚焦', '全部含缺数据']);
+  assert.deepEqual(byId.eliminated[0].tags.focus, ['精简聚焦', '全部含缺数据']);
+
+  // CI chore T3-906 excluded from Strategy Kanban, present in View 3 ledger table
+  assert.ok(!kanban.columns.some(col => col.items.some(it => it.id === 'T3-906')));
+  const ledger = dash.views[2].blocks.find(b => b.type === 'grouped_table');
+  assert.ok(ledger.rows.some(r => r.cells.task_id === 'T3-906' && r.group === '工程与运维'));
+});
+
+test('Gate 2 dashboard regressions: full exclusion sweep, 1MiB round-trip budget, OSS cache scoping & repo-scoped dedup, and Polymarket conflict/chore/IMPOSSIBLE handling', t => {
+  // 1) LanceDB confidential exclusion across projects/customers/url/open_decisions + 500-row 1MiB round-trip budget
+  const lDir = mkdtempSync(join(tmpdir(), 'wf-g2-lancedb-'));
+  t.after(() => rmSync(lDir, {recursive: true, force: true}));
+  mkdirSync(join(lDir, 'exports', 'linear'), {recursive: true});
+  writeFileSync(join(lDir, 'dashboard-config.json'), JSON.stringify({exclude_ids: ['SEC-777'], owner_match: 'alice'}));
+  writeFileSync(join(lDir, 'decision-inbox.json'), JSON.stringify({
+    open_decisions: [
+      {event_key: 'dec-secret', task_id: 'SEC-777', title: 'Hidden decision'},
+      {event_key: 'dec-public', task_id: 'PUB-1', title: 'Public decision'}
+    ]
+  }));
+  const heavyIssues = [
+    {identifier: 'PUB-10', title: 'Leak via project', state: 'In Progress', projects: ['Proj SEC-777'], assignee: 'Alice'},
+    {identifier: 'PUB-10B', title: 'Leak via project object', state: 'In Progress', project: {name: 'SEC-777 object project'}, assignee: 'Alice'},
+    {identifier: 'PUB-11', title: 'Leak via customer', state: 'In Progress', customers: ['Cust SEC-777'], assignee: 'Alice'},
+    {identifier: 'PUB-12', title: 'Leak via url', state: 'In Progress', url: 'https://linear.app/example/issue/SEC-777', assignee: 'Alice'}
+  ];
+  // Also verify nested web_card and string links in open_decisions are excluded
+  writeFileSync(join(lDir, 'decision-inbox.json'), JSON.stringify({
+    open_decisions: [
+      {event_key: 'dec-secret', task_id: 'SEC-777', title: 'Hidden decision'},
+      {event_key: 'dec-nested', title: 'Generic', web_card: {summary: 'Mentions SEC-777'}, links: ['https://example.com/SEC-777']},
+      {event_key: 'dec-public', task_id: 'PUB-1', title: 'Public decision'}
+    ]
+  }));
+  for (let i = 0; i < 520; i++) {
+    heavyIssues.push({
+      identifier: `ENT-${1000 + i}`,
+      title: `Long engineering issue title ${i} ` + 'x'.repeat(180),
+      state: 'In Progress',
+      projects: [`Project-${i % 15}`],
+      customers: [`Customer-${i % 10}`],
+      prs: [`repo#${i}`, `repo#${i + 1000}`],
+      assignee: i < 120 ? 'Alice' : 'Bob',
+      updatedAt: new Date().toISOString()
+    });
+  }
+  writeFileSync(join(lDir, 'exports', 'linear', 'issues.json'), JSON.stringify(heavyIssues));
+  const lDash = generateLanceDbDashboard({instanceRoot: lDir});
+  assert.ok(lDash, 'heavy 520-ticket fixture must fit within 1 MiB instead of returning null');
+  const lJson = JSON.stringify(lDash);
+  assert.doesNotMatch(lJson, /SEC-777/);
+  assert.doesNotMatch(lJson, /PUB-10|PUB-11|PUB-12/);
+  const lKpi = lDash.views[0].blocks.find(b => b.type === 'kpi_strip');
+  assert.equal(lKpi.items.find(i => i.label === '待决卡片').value, '1');
+  const lRoundTrip = validateAndSanitizeDashboard(lDash);
+  assert.equal(lRoundTrip.ok, true, 'sanitized LanceDB dashboard must pass second sync validation');
+
+  // 2) OSS cache scoping (valid empty [] never restores old author cache) & repo-scoped report dedup + ops exclusion
+  const oDir = mkdtempSync(join(tmpdir(), 'wf-g2-oss-'));
+  t.after(() => rmSync(oDir, {recursive: true, force: true}));
+  writeFileSync(join(oDir, 'decision-inbox.json'), JSON.stringify({open_decisions: [], recent_settled: []}));
+  writeFileSync(join(oDir, 'dashboard-config.json'), JSON.stringify({
+    github_author: 'newuser',
+    repos: ['apache/opendal', 'apache/datafusion']
+  }));
+  writeFileSync(join(oDir, 'oss-prs-cache.json'), JSON.stringify({
+    author: 'olduser',
+    repos: ['apache/opendal', 'apache/datafusion'],
+    prs: [{repo: 'apache/datafusion', number: 555, title: 'Old user PR', state: 'MERGED', url: 'https://github.com/apache/datafusion/pull/555'}]
+  }));
+  mkdirSync(join(oDir, 'reports', 'opendal-99002'), {recursive: true});
+  mkdirSync(join(oDir, 'reports', 'datafusion-cache-length-audit'), {recursive: true});
+  mkdirSync(join(oDir, 'reports', 'workflow-upgrade-20261220'), {recursive: true});
+
+  const mockExecGh = args => {
+    const repo = args[args.indexOf('--repo') + 1];
+    if (repo === 'apache/opendal') {
+      return JSON.stringify([{
+        number: 99002,
+        title: 'perf(core): cache length queue',
+        state: 'MERGED',
+        headRefName: 'perf/cache-length-audit',
+        mergedAt: '2026-12-16T08:00:00Z',
+        url: 'https://github.com/apache/opendal/pull/99002'
+      }]);
+    }
+    // Valid empty response for datafusion!
+    return JSON.stringify([]);
+  };
+  const oDash = generateOssDashboard({instanceRoot: oDir, execGh: mockExecGh});
+  const oKanban = oDash.views[0].blocks.find(b => b.type === 'kanban');
+  const oCols = Object.fromEntries(oKanban.columns.map(c => [c.id, c.items]));
+  assert.equal(oCols.merged_pr.length, 1);
+  assert.doesNotMatch(JSON.stringify(oDash), /Old user PR/);
+  // opendal-99002 deduplicated against opendal #99002; datafusion report NOT suppressed by opendal branch tokens; workflow-upgrade excluded!
+  assert.equal(oCols.in_progress.length, 1);
+  assert.equal(oCols.in_progress[0].meta, 'datafusion-cache-length-audit');
+
+  // Verify datafusion-arrow-cast-12345 is detected as datafusion (NOT arrow-rs), upgrade: event is skipped, and unverified cache is never reused!
+  const oDir2 = mkdtempSync(join(tmpdir(), 'wf-g2-oss2-'));
+  t.after(() => rmSync(oDir2, {recursive: true, force: true}));
+  writeFileSync(join(oDir2, 'decision-inbox.json'), JSON.stringify({
+    open_decisions: [
+      {event_key: 'upgrade:commit:deadbeef', title: 'Workflow upgrade'},
+      {event_key: 'arrow-23456-pr', task_id: 'apache/arrow-rs#23456', badge: 'arrow-rs · PR 审批', title: 'Fix cast used in DataFusion', tldr: 'Arrow PR mentioning DataFusion'},
+      {event_key: 'review-23457', badge: 'PR 审批', title: 'Fix cast used in DataFusion', links: [{label: 'Issue', url: 'https://github.com/apache/arrow-rs/issues/23457'}]}
+    ],
+    recent_settled: []
+  }));
+  writeFileSync(join(oDir2, 'oss-prs-cache.json'), JSON.stringify({
+    author: 'someone-else',
+    repos: ['apache/datafusion'],
+    prs: [{repo: 'apache/datafusion', number: 12345, title: 'Stale cached PR', state: 'MERGED', url: 'https://github.com/apache/datafusion/pull/12345'}]
+  }));
+  mkdirSync(join(oDir2, 'reports', 'datafusion-arrow-cast-12345'), {recursive: true});
+  mkdirSync(join(oDir2, 'reports', 'datafusion-23456'), {recursive: true});
+  mkdirSync(join(oDir2, 'reports', 'arrow-rs-23456'), {recursive: true});
+  mkdirSync(join(oDir2, 'reports', 'datafusion-23457'), {recursive: true});
+  mkdirSync(join(oDir2, 'reports', 'arrow-rs-23457'), {recursive: true});
+  const oDash2 = generateOssDashboard({
+    instanceRoot: oDir2,
+    execGh: () => { throw new Error('gh offline'); }
+  });
+  const oKanban2 = oDash2.views[0].blocks.find(b => b.type === 'kanban');
+  const oCols2 = Object.fromEntries(oKanban2.columns.map(c => [c.id, c.items]));
+  assert.equal(oCols2.merged_pr.length, 0, 'unverified author cache must never be reused when author cannot be resolved');
+  assert.equal(oCols2.candidate.length, 0, 'upgrade: event prefix must be excluded as ops noise');
+  assert.equal(oCols2.ready_pr[0].badge, 'arrow-rs', 'explicit apache/arrow-rs must beat DataFusion keyword in title');
+  assert.equal(oCols2.ready_pr[1].badge, 'arrow-rs', 'explicit GitHub arrow-rs link must beat DataFusion keyword in title');
+  assert.equal(oCols2.in_progress.length, 3, 'arrow-rs-23456 & arrow-rs-23457 deduped against arrow-rs ready_pr, while datafusion reports remain');
+  assert.ok(oCols2.in_progress.some(i => i.meta === 'datafusion-arrow-cast-12345' && i.badge === 'datafusion'));
+  assert.ok(oCols2.in_progress.some(i => i.meta === 'datafusion-23456' && i.badge === 'datafusion'));
+  assert.ok(oCols2.in_progress.some(i => i.meta === 'datafusion-23457' && i.badge === 'datafusion'));
+
+  // 3) Polymarket conflicting adoption evidence (including status:NO_PROMOTION and INPUT_BLOCKED in IMPOSSIBLE.md), unanchored NOT_LIVE_ADOPTED, live_impact:NONE chore, paper-chore order, IMPOSSIBLE.md blocker
+  const pDir = mkdtempSync(join(tmpdir(), 'wf-g2-poly-'));
+  t.after(() => rmSync(pDir, {recursive: true, force: true}));
+  mkdirSync(join(pDir, 'tasks', 'T3-501'), {recursive: true});
+  mkdirSync(join(pDir, 'tasks', 'T3-501B'), {recursive: true});
+  mkdirSync(join(pDir, 'tasks', 'T3-502'), {recursive: true});
+  mkdirSync(join(pDir, 'tasks', 'T3-503'), {recursive: true});
+  mkdirSync(join(pDir, 'tasks', 'T3-504'), {recursive: true});
+  mkdirSync(join(pDir, 'tasks', 'T3-506'), {recursive: true});
+  writeFileSync(join(pDir, 'decision-inbox.json'), JSON.stringify({open_decisions: [], pending_completions: []}));
+  writeFileSync(join(pDir, 'IMPOSSIBLE.md'), [
+    '## Active Frontier Entries',
+    '### T3-505 Synthetic frontier study A',
+    '- **Failed Check / Blocker**: NO_PROMOTION after frozen OOS check',
+    '- **Unlock Condition**: New fee tier',
+    '### T3-506 Synthetic frontier study B',
+    '- **Failed Check / Blocker**: INPUT_BLOCKED missing stream',
+    '- **Unlock Condition**: Stream capture',
+    '### T3-507B Suffixed task CLOSED via STOP-LOSS',
+    '- **Failed Check / Blocker**: CLOSED ($0 STOP-LOSS)',
+    '- **Unlock Condition**: New data vendor'
+  ].join('\n'));
+  const pdb = new DatabaseSync(join(pDir, 't3-workflow.sqlite'));
+  pdb.exec('CREATE TABLE tasks (task_id TEXT, canonical_key TEXT, state TEXT, data TEXT, created_at INTEGER)');
+  pdb.exec('CREATE TABLE task_reports (report_key TEXT, task_id TEXT, data TEXT)');
+  const pins = pdb.prepare('INSERT INTO tasks VALUES (?, ?, ?, ?, ?)');
+  pins.run('T3-501', 'poly:conflict', 'settled', JSON.stringify({title: 'Conflicting adoption', objective: 'Synthetic strategy test'}), 1796000000000);
+  pins.run('T3-501B', 'poly:conflict-status', 'settled', JSON.stringify({title: 'Conflicting status adoption', objective: 'Synthetic strategy test'}), 1796000000500);
+  pins.run('T3-502', 'poly:not-adopted', 'settled', JSON.stringify({title: 'Synthetic unanchored status', objective: 'Synthetic strategy test'}), 1796000001000);
+  pins.run('T3-503', 'poly:ci-none', 'settled', JSON.stringify({title: 'CI reliability check', objective: 'CI hardening'}), 1796000002000);
+  pins.run('T3-504', 'poly:retire-paper', 'assigned', JSON.stringify({title: 'Retire routine paper.service in release-controller', objective: 'CI/ops cleanup'}), 1796000003000);
+  pins.run('T3-505', 'poly:imp-blocker', 'assigned', JSON.stringify({title: 'Synthetic frontier study A', objective: 'Stage-1 study'}), 1796000004000);
+  pins.run('T3-506', 'poly:imp-input-blocked', 'settled', JSON.stringify({title: 'Synthetic frontier study B', objective: 'Stage-1 study'}), 1796000005000);
+  pins.run('T3-507B', 'poly:imp-closed-stoploss', 'settled', JSON.stringify({title: 'Suffixed task closed', objective: 'Stage-1 study'}), 1796000006000);
+  pdb.close();
+  mkdirSync(join(pDir, 'tasks', 'T3-507B'), {recursive: true});
+  writeFileSync(join(pDir, 'tasks', 'T3-507B', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
+  writeFileSync(join(pDir, 'tasks', 'T3-501', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
+  writeFileSync(join(pDir, 'tasks', 'T3-501', 'result.json'), JSON.stringify({verdict: 'NO_PROMOTION', live_impact: 'NONE'}));
+  writeFileSync(join(pDir, 'tasks', 'T3-501B', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
+  writeFileSync(join(pDir, 'tasks', 'T3-501B', 'result.json'), JSON.stringify({status: 'NO_PROMOTION'}));
+  writeFileSync(join(pDir, 'tasks', 'T3-502', 'result.json'), JSON.stringify({status: 'NOT_LIVE_ADOPTED'}));
+  writeFileSync(join(pDir, 'tasks', 'T3-503', 'result.json'), JSON.stringify({live_impact: 'NONE', status: 'complete'}));
+  writeFileSync(join(pDir, 'tasks', 'T3-504', 'result.json'), JSON.stringify({live_impact: 'NONE'}));
+  writeFileSync(join(pDir, 'tasks', 'T3-506', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
+
+  const pDash = generatePolymarketDashboard({instanceRoot: pDir});
+  const pKanban = pDash.views[0].blocks.find(b => b.type === 'kanban');
+  const pCols = Object.fromEntries(pKanban.columns.map(c => [c.id, c.items]));
+  assert.equal(pCols.adopted.length, 0, 'conflicting adoption, status:NO_PROMOTION, INPUT_BLOCKED & NOT_LIVE_ADOPTED must never appear as adopted');
+  assert.ok(pCols.eliminated.some(i => i.id === 'T3-501'), 'conflicting NO_PROMOTION must resolve conservatively to eliminated');
+  assert.ok(pCols.eliminated.some(i => i.id === 'T3-501B'), 'conflicting status:NO_PROMOTION must resolve conservatively to eliminated');
+  assert.ok(pCols.eliminated.some(i => i.id === 'T3-505'), 'assigned task with NO_PROMOTION in IMPOSSIBLE.md blocker must resolve to eliminated');
+  assert.ok(pCols.eliminated.some(i => i.id === 'T3-506'), 'IMPOSSIBLE.md INPUT_BLOCKED must override adoption conservatively');
+  assert.ok(pCols.eliminated.some(i => i.id === 'T3-507B'), 'suffixed task ID with CLOSED/STOP-LOSS in IMPOSSIBLE.md must override adoption');
+  assert.equal(pCols.stage2.length, 0, 'paper-service engineering chore must not appear in Stage-2');
+  const pLedger = pDash.views[2].blocks.find(b => b.type === 'grouped_table');
+  assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-503' && r.group === '工程与运维'));
+  assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-504' && r.group === '工程与运维'));
+
+  // 4) Adversarial byte-budget stress for Polymarket (300 huge candidates) and OSS (200 huge PRs) -> NEVER returns null & passes re-validation!
+  const pStressDir = mkdtempSync(join(tmpdir(), 'wf-g2-poly-stress-'));
+  t.after(() => rmSync(pStressDir, {recursive: true, force: true}));
+  mkdirSync(join(pStressDir, 'operations', 'research-followup', 'candidates'), {recursive: true});
+  writeFileSync(join(pStressDir, 'decision-inbox.json'), JSON.stringify({open_decisions: [], pending_completions: []}));
+  for (let i = 0; i < 300; i++) {
+    writeFileSync(join(pStressDir, 'operations', 'research-followup', 'candidates', `cand-${i}.json`), JSON.stringify({
+      key: `cand-${i}`,
+      source_tasks: [],
+      research_status: 'PROMISING_SHORT',
+      signal_and_limit: 'S'.repeat(2500),
+      action: 'A'.repeat(1200),
+      target_or_unlock: 'U'.repeat(1200)
+    }));
+  }
+  const pStressDash = generatePolymarketDashboard({instanceRoot: pStressDir});
+  assert.ok(pStressDash && validateAndSanitizeDashboard(pStressDash).ok, '300 large Polymarket candidates must fit within 1 MiB');
+
+  const oStressDir = mkdtempSync(join(tmpdir(), 'wf-g2-oss-stress-'));
+  t.after(() => rmSync(oStressDir, {recursive: true, force: true}));
+  writeFileSync(join(oStressDir, 'decision-inbox.json'), JSON.stringify({open_decisions: [], recent_settled: []}));
+  const hugePrs = Array.from({length: 220}, (_, i) => ({
+    repo: 'apache/opendal',
+    number: 10000 + i,
+    title: `PR ${i} ` + 'T'.repeat(180),
+    state: i % 2 === 0 ? 'OPEN' : 'MERGED',
+    headRefName: `branch-${i}-` + 'b'.repeat(60),
+    updatedAt: '2026-12-20T00:00:00Z',
+    mergedAt: i % 2 === 1 ? '2026-12-20T00:00:00Z' : null,
+    url: `https://github.com/apache/opendal/pull/${10000 + i}`,
+    labels: [{name: 'core'}, {name: 'perf'}, {name: 'large-label-' + 'L'.repeat(40)}]
+  }));
+  const oStressDash = generateOssDashboard({instanceRoot: oStressDir, prs: hugePrs, fetchGitHub: false});
+  assert.ok(oStressDash && validateAndSanitizeDashboard(oStressDash).ok, '220 large OSS PRs must fit within 1 MiB');
 });
 
 test('startup crash recovery, fail-closed 503 unconfigured transport, manual unknown ack, and digest parity edge cases', async t => {
