@@ -454,15 +454,20 @@ function renderDecisionCard(card) {
     links.push(el('a', {href: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.label}));
   }
 
+  const toggleExpand = () => {
+    if (state.expandedCards.has(key)) state.expandedCards.delete(key);
+    else state.expandedCards.add(key);
+    renderMain();
+  };
+
   const controlsRight = [
     el('button', {
       type: 'button',
       class: 'btn ghost small',
       text: isExpanded ? '收起详情 ▴' : '展开详情 / 图表 / 草稿 ▾',
-      onclick: () => {
-        if (isExpanded) state.expandedCards.delete(key);
-        else state.expandedCards.add(key);
-        renderMain();
+      onclick: e => {
+        e.stopPropagation();
+        toggleExpand();
       }
     })
   ];
@@ -482,7 +487,14 @@ function renderDecisionCard(card) {
   const cardStatusCls = isLocked
     ? (sub.status === 'unknown' ? 'submitted-unknown' : 'submitted')
     : (isConflict ? 'submitted-conflict' : '');
-  const cardNode = el('article', {class: `card ${sel ? 'selected' : ''} ${cardStatusCls}`}, [
+  const cardNode = el('article', {
+    class: `card ${sel ? 'selected' : ''} ${cardStatusCls}`,
+    onclick: e => {
+      if (e.target.closest('button, a, input, textarea, select, label, .card-details')) return;
+      if (window.getSelection?.()?.toString().trim()) return;
+      toggleExpand();
+    }
+  }, [
     submittedBanner,
     el('div', {class: 'card-head'}, [
       el('div', {style: 'flex:1;min-width:0'}, [
