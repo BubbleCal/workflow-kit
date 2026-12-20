@@ -1282,7 +1282,7 @@ export function generatePolymarketDashboard({instanceRoot, projectId = 'polymark
       ev?.result?.incremental_net_cash_usd !== undefined || ev?.result?.gate_a
     );
     if (hasStrategyFields) return false;
-    if (/ci reliability|observability|alert-triage|retire.*paper|hotfix-driven|missing-check|non-live.*engineering|ci engineering|release_incident|worktree|lint|schema drift/.test(blob)) {
+    if (/ci reliability|release-controller|alert-triage|retire.*paper|paper\.service|hotfix-driven|missing-check|non-live.*observability|non-live.*engineering|ci engineering|release_incident|worktree|lint|schema drift/.test(blob)) {
       return true;
     }
     if (/merged_offline_no_standalone_deploy/.test(resStatus)) return true;

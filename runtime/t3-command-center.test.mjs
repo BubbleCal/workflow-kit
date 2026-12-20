@@ -1463,9 +1463,13 @@ test('Gate 2 dashboard regressions: full exclusion sweep, 1MiB round-trip budget
   pins.run('T3-505', 'poly:imp-blocker', 'assigned', JSON.stringify({title: 'Synthetic frontier study A', objective: 'Stage-1 study'}), 1796000004000);
   pins.run('T3-506', 'poly:imp-input-blocked', 'settled', JSON.stringify({title: 'Synthetic frontier study B', objective: 'Stage-1 study'}), 1796000005000);
   pins.run('T3-507B', 'poly:imp-closed-stoploss', 'settled', JSON.stringify({title: 'Suffixed task closed', objective: 'Stage-1 study'}), 1796000006000);
+  pins.run('T3-508', 'poly:paper-service-restart', 'settled', JSON.stringify({title: 'Restart paper.service in release-controller', objective: 'Ops maintenance'}), 1796000007000);
+  pins.run('T3-509', 'poly:stage2-obs', 'assigned', JSON.stringify({title: 'Stage-2 forward paper study with observability metrics', objective: 'Stage-2 evaluation'}), 1796000008000);
   pdb.close();
   mkdirSync(join(pDir, 'tasks', 'T3-507B'), {recursive: true});
+  mkdirSync(join(pDir, 'tasks', 'T3-508'), {recursive: true});
   writeFileSync(join(pDir, 'tasks', 'T3-507B', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
+  writeFileSync(join(pDir, 'tasks', 'T3-508', 'result.json'), JSON.stringify({status: 'PRODUCTION_DEPLOYED_VERIFIED'}));
   writeFileSync(join(pDir, 'tasks', 'T3-501', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
   writeFileSync(join(pDir, 'tasks', 'T3-501', 'result.json'), JSON.stringify({verdict: 'NO_PROMOTION', live_impact: 'NONE'}));
   writeFileSync(join(pDir, 'tasks', 'T3-501B', 'adoption-record.json'), JSON.stringify({lifecycle_flags: {adopted: true}}));
@@ -1478,16 +1482,18 @@ test('Gate 2 dashboard regressions: full exclusion sweep, 1MiB round-trip budget
   const pDash = generatePolymarketDashboard({instanceRoot: pDir});
   const pKanban = pDash.views[0].blocks.find(b => b.type === 'kanban');
   const pCols = Object.fromEntries(pKanban.columns.map(c => [c.id, c.items]));
-  assert.equal(pCols.adopted.length, 0, 'conflicting adoption, status:NO_PROMOTION, INPUT_BLOCKED & NOT_LIVE_ADOPTED must never appear as adopted');
+  assert.equal(pCols.adopted.length, 0, 'conflicting adoption, status:NO_PROMOTION, INPUT_BLOCKED, NOT_LIVE_ADOPTED & paper.service ops must never appear as adopted');
   assert.ok(pCols.eliminated.some(i => i.id === 'T3-501'), 'conflicting NO_PROMOTION must resolve conservatively to eliminated');
   assert.ok(pCols.eliminated.some(i => i.id === 'T3-501B'), 'conflicting status:NO_PROMOTION must resolve conservatively to eliminated');
   assert.ok(pCols.eliminated.some(i => i.id === 'T3-505'), 'assigned task with NO_PROMOTION in IMPOSSIBLE.md blocker must resolve to eliminated');
   assert.ok(pCols.eliminated.some(i => i.id === 'T3-506'), 'IMPOSSIBLE.md INPUT_BLOCKED must override adoption conservatively');
   assert.ok(pCols.eliminated.some(i => i.id === 'T3-507B'), 'suffixed task ID with CLOSED/STOP-LOSS in IMPOSSIBLE.md must override adoption');
-  assert.equal(pCols.stage2.length, 0, 'paper-service engineering chore must not appear in Stage-2');
+  assert.equal(pCols.stage2.length, 1, 'Stage-2 study mentioning observability stays in Stage-2 while paper-service engineering chores stay excluded');
+  assert.equal(pCols.stage2[0].id, 'T3-509');
   const pLedger = pDash.views[2].blocks.find(b => b.type === 'grouped_table');
   assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-503' && r.group === '工程与运维'));
   assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-504' && r.group === '工程与运维'));
+  assert.ok(pLedger.rows.some(r => r.cells.task_id === 'T3-508' && r.group === '工程与运维'));
 
   // 4) Adversarial byte-budget stress for Polymarket (300 huge candidates) and OSS (200 huge PRs) -> NEVER returns null & passes re-validation!
   const pStressDir = mkdtempSync(join(tmpdir(), 'wf-g2-poly-stress-'));
