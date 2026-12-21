@@ -129,6 +129,13 @@ export class CommandCenterStore {
         ON web_submission_items(project_id, event_key)
         WHERE status IN ('reserved', 'sending', 'dispatched', 'unknown');
 
+      CREATE TABLE IF NOT EXISTS web_answer_cards (
+        item_id TEXT PRIMARY KEY REFERENCES web_submission_items(item_id) ON DELETE CASCADE,
+        answer_json TEXT NOT NULL,
+        answered_at INTEGER NOT NULL,
+        read_at INTEGER
+      );
+
       CREATE TABLE IF NOT EXISTS waiting_snapshots (
         project_id TEXT PRIMARY KEY,
         policy_hash TEXT,
@@ -622,18 +629,33 @@ export class CommandCenterStore {
     // Include `resolved_externally` so a late authoritative Hub receipt (e.g. `conflict` or `forwarded`)
     // always overrides a tentative disappearance classification!
     const activeItems = this.db.prepare(
-      "SELECT * FROM web_submission_items WHERE project_id = ? AND status IN ('dispatched', 'unknown', 'resolved_externally')"
+      "SELECT * FROM web_submission_items WHERE project_id = ? AND (status IN ('dispatched', 'unknown', 'resolved_externally') OR (status = 'reconciled_manual' AND note IS NOT NULL))"
     ).all(projectId);
 
     const updItem = this.db.prepare(
       'UPDATE web_submission_items SET status = ?, outcome_reason = ?, owner_message_id = ?, updated_at = ? WHERE item_id = ?'
     );
 
+    const saveAnswer = this.db.prepare(`
+      INSERT OR IGNORE INTO web_answer_cards(item_id, answer_json, answered_at) VALUES (?, ?, ?)
+    `);
     const touchedSubmissions = new Set();
     for (const row of activeItems) {
       const rk = `${row.submission_id}:${row.item_id}`;
-      const rec = receipts[rk];
+      const rec = receipts[rk] ?? webState?.acked_items?.[rk];
+      if (row.status === 'reconciled_manual' && !rec?.answer_card) continue;
       if (rec) {
+        if (rec.answer_card) {
+          // Persist first, so a crash before rollup can only repeat an
+          // idempotent insert. A reply must belong to this exact submission.
+          if (rec.outcome !== 'nonterminal' || !row.note ||
+              rec.submission_id !== row.submission_id || rec.item_id !== row.item_id ||
+              rec.event_key !== row.event_key || rec.presentation_digest !== row.presentation_digest ||
+              typeof rec.answer_card.tldr !== 'string' || !rec.answer_card.tldr.trim()) continue;
+          saveAnswer.run(row.item_id, JSON.stringify(rec.answer_card), Date.parse(rec.recorded_at) || t);
+        } else if (row.choice_num === 'question' && rec.outcome !== 'conflict') {
+          continue;
+        }
         if (rec.outcome === 'forwarded' || rec.outcome === 'settled' || rec.outcome === 'nonterminal') {
           updItem.run('settled', rec.reason ?? rec.outcome, rec.owner_message_id ?? null, t, row.item_id);
           touchedSubmissions.add(row.submission_id);
@@ -672,6 +694,47 @@ export class CommandCenterStore {
       if (!prev || row.updated_at > prev.updated_at) map.set(row.event_key, row);
     }
     return map;
+  }
+
+  // Piggyback storage acknowledgments on the next ordinary submission.
+  // Only acknowledge payloads already committed, never a pending first sync.
+  deliveredAnswerKeys(projectId) {
+    const state = this.getProjectSnapshot(projectId)?.web_state;
+    const saved = this.db.prepare(`
+      SELECT 1 FROM web_answer_cards a JOIN web_submission_items i ON i.item_id = a.item_id
+      WHERE i.project_id = ? AND i.submission_id = ? AND i.item_id = ? AND i.status = 'settled'
+        AND i.presentation_digest = ? AND i.event_key = ? AND a.answer_json = ?
+    `);
+    const keys = [];
+    for (const bucket of [state?.receipts, state?.acked_items]) {
+      for (const [key, r] of Object.entries(bucket ?? {})) {
+        if (r?.answer_card && r.outcome === 'nonterminal' && key === r.submission_id + ':' + r.item_id &&
+            saved.get(projectId, r.submission_id, r.item_id, r.presentation_digest, r.event_key, JSON.stringify(r.answer_card))) {
+          keys.push(key);
+          if (keys.length >= 128) return keys;
+        }
+      }
+    }
+    return keys;
+  }
+
+  listAnswers(projectId, {includeRead = false} = {}) {
+    return this.db.prepare(`
+      SELECT a.item_id, a.answer_json, a.answered_at, a.read_at,
+             i.project_id, i.event_key, i.presentation_digest, i.note AS question
+      FROM web_answer_cards a JOIN web_submission_items i ON a.item_id = i.item_id
+      WHERE i.project_id = ? AND (? OR a.read_at IS NULL)
+      ORDER BY a.answered_at DESC, a.item_id
+    `).all(projectId, includeRead ? 1 : 0).map(({answer_json, ...row}) => ({
+      ...row, answer: JSON.parse(answer_json)
+    }));
+  }
+
+  markAnswerRead(itemId) {
+    const result = this.db.prepare(
+      'UPDATE web_answer_cards SET read_at = COALESCE(read_at, ?) WHERE item_id = ?'
+    ).run(this.now(), itemId);
+    return result.changes > 0;
   }
 
   listSubmissions({limit = 50} = {}) {

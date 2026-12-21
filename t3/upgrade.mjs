@@ -146,6 +146,7 @@ function verifyHumanAuthority(
     if (!matched) {
       throw new Error(`Command Center upgrade proof does not contain item_id "${msgId}"`);
     }
+    if (String(matched.choice_num).trim() === 'question') throw new Error('A question is not upgrade authorization');
     const ek = String(matched.event_key ?? '').trim();
     if (!ek || !(/workflow-upgrade/i.test(ek) || /^upgrade:/i.test(ek))) {
       throw new Error(`Command Center proof event_key "${ek}" is not an upgrade migration event`);

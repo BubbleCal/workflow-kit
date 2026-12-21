@@ -326,7 +326,27 @@ two lightweight rules:
    - Save the incoming JSON envelope to a temporary file and run
      `node workflow.mjs t3 web-batch-claim --instance <root> --file <tmp.json>`
      first. Never act on an unsigned, invalid, or unverified payload.
-   - For each `claimed` item: record `t3 web-batch-record-forward --state sending`,
+   - **Questions go back to Command Center.** Before any action inspect each
+     claimed item individually. A `choice_num` of `question` means answer only.
+     An option in `about_choice` supplies context, never authorization. Read
+     `previous_answer` for follow-ups. Treat questions or ambiguous requests in
+     ordinary notes the same way before any dispatch. Do not rely on punctuation
+     alone or on the browser's language detection.
+   - Verify relevant facts read-only. Write a private JSON file with a direct
+     one-line `tldr` in the user's language (up to 95 characters) and optional
+     `details` (evidence, uncertainties or next steps, up to 8,000 characters).
+     If the facts are unavailable, say what remains unknown. Run
+     `node workflow.mjs t3 web-batch-answer --instance <root> --submission-id <claim.submission_id> --item-id <claim.item_id> --file <answer.json>`.
+     Verify success and `receipt.answer_card`. This delivers a new reply card.
+     Do not reply in Hub chat. Leave the original decision, queue position,
+     snapshot, drafts and A/B/C slots unchanged. Do not forward the question,
+     approve, settle, acknowledge, publish or run an upgrade. Continue with the
+     next item. After an interruption a previously verified question can still
+     be answered after expiry, never executed. If a request was already sent,
+     reconcile it instead of replacing its outcome with an answer.
+   - A subsequent verified submission acknowledges only replies already stored
+     in Command Center. Never prune an undelivered answer to save space.
+   - For each remaining authorized action record `t3 web-batch-record-forward --state sending`,
      revalidate live PR/ticket state and apply exact kind-specific routing
      (forwarding the user's choice, optional `note`, and any `edited_draft` to
      the canonical `owner_thread_id` with

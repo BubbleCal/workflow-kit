@@ -805,6 +805,27 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
       mutated = true;
     }
 
+    // Account for durable delivery independently of read/unread state.
+    // Keep the small replay tombstone through expiry, not the answer body.
+    if (!v.expired && Array.isArray(payload.delivered_answers)) {
+      for (const key of payload.delivered_answers) {
+        if (!text(key)) continue;
+        const r = state.receipts[key] ?? state.acked_items[key];
+        if (!r?.answer_card || r.outcome !== 'nonterminal' || key !== receiptKey(r.submission_id, r.item_id)) continue;
+        const expiresAt = state.seen_submissions[r.submission_id]?.expires_at ?? r.expires_at ?? payload.expires_at;
+        const {answer_card: _answer, targets: _targets, ...metadata} = r;
+        state.acked_items[key] = {...metadata, expires_at: expiresAt, acked_at: nowIso, answer_stored: true};
+        delete state.receipts[key];
+        mutated = true;
+      }
+    }
+    for (const [key, r] of Object.entries(state.acked_items)) {
+      if (r?.answer_stored && nowMs > Date.parse(r.expires_at) + MAX_CLOCK_SKEW_MS) {
+        delete state.acked_items[key];
+        mutated = true;
+      }
+    }
+
     for (const item of payload.items) {
       if (!record(item) || !text(item.item_id) || !text(item.event_key) || !text(item.choice_num)) {
         rejected.push({item_id: item?.item_id ?? null, event_key: item?.event_key ?? null, reason: 'malformed_item'});
@@ -850,6 +871,15 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
         }
         const rawChoice = String(item.choice_num).trim();
         let chosenOpt;
+        if (rawChoice === 'question') {
+          if (!text(item.note) || item.edited_draft != null) return {ok: false, reason: 'invalid_question'};
+          const about = item.about_choice_num;
+          const context = classified.options.find(o => o.num === about);
+          if (about != null && !context) return {ok: false, reason: 'invalid_question_context'};
+          chosenOpt = {num: 'question', label: '提问', action: 'answer_only'};
+          return {ok: true, queue: resolved.queue, classified, liveOwner, liveHeadSha, chosenOpt,
+            question: true, context: context ? {num: context.num, label: context.label} : null};
+        }
         if (rawChoice === 'custom') {
           if (!text(item.note)) return {ok: false, reason: 'custom_choice_requires_note'};
           chosenOpt = {num: 'custom', label: '自定义指令（见备注）', action: 'custom_note'};
@@ -899,6 +929,12 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
           continue;
         }
         if (existingClaim.status === 'claimed') {
+          // Only an already verified, non-authorizing question can resume
+          // after expiry or source drift. It cannot acquire action targets.
+          if (existingClaim.choice_num === 'question') {
+            claimed.push({...existingClaim, resumed: true});
+            continue;
+          }
           if (v.expired) {
             delete state.claims[item.event_key];
             const rec = recordReceipt(item, 'conflict', 'claim_expired_before_forward', {
@@ -949,7 +985,9 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
       }
 
       const targetsMap = {};
-      if (liveCheck.bundleTargets) {
+      if (liveCheck.question) {
+        // No targets. The Hub answers in Command Center without routing a decision.
+      } else if (liveCheck.bundleTargets) {
         for (const t of liveCheck.bundleTargets) {
           targetsMap[t.target_key] = {
             target_key: t.target_key,
@@ -987,8 +1025,10 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
         event_key: item.event_key,
         queue: liveCheck.queue,
         kind: liveCheck.classified.routing.kind,
-        protocol: liveCheck.classified.protocol ?? null,
-        is_upgrade: Boolean(liveCheck.classified.is_upgrade),
+        protocol: liveCheck.question ? 'answer-card' : (liveCheck.classified.protocol ?? null),
+        is_upgrade: !liveCheck.question && Boolean(liveCheck.classified.is_upgrade),
+        source_title: liveCheck.classified.effective_display.title,
+        ...(liveCheck.question ? {about_choice: liveCheck.context, previous_answer: item.previous_answer ?? null} : {}),
         owner_thread_id: liveCheck.liveOwner,
         expected_head_sha: liveCheck.liveHeadSha ?? item.expected_head_sha ?? null,
         ...(liveCheck.bundleReply ? {bundle_reply: liveCheck.bundleReply} : {}),
@@ -1033,9 +1073,15 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
  * `sending -> forwarded | settled | nonterminal | skipped | conflict`.
  * Passing `--state inconclusive` keeps `sending` locked.
  */
-export function recordWebForward(instanceRoot, {submissionId, itemId, state: nextState, targetKey = null, targetThread = null, ownerMessageId = null, reason = null, nowMs = Date.now()}) {
+export function recordWebForward(instanceRoot, {submissionId, itemId, state: nextState, answer = null, targetKey = null, targetThread = null, ownerMessageId = null, reason = null, nowMs = Date.now()}) {
   if (!text(submissionId) || !text(itemId)) throw Error('submissionId and itemId are required');
   const hasTargetSelector = text(targetKey) || text(targetThread);
+  if (answer !== null && (nextState !== 'nonterminal' || hasTargetSelector ||
+      !record(answer) || !text(answer.tldr) || Array.from(answer.tldr.trim()).length > 95 ||
+      /[\r\n]/.test(answer.tldr.trim()) ||
+      (answer.details != null && (typeof answer.details !== 'string' || answer.details.length > 8000)))) {
+    return {ok: false, reason: 'invalid_answer_card'};
+  }
   const validStates = hasTargetSelector
     ? ['sending', 'forwarded', 'skipped', 'conflict', 'inconclusive']
     : ['sending', 'forwarded', 'settled', 'nonterminal', 'conflict', 'inconclusive'];
@@ -1050,6 +1096,10 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
     const rk = receiptKey(submissionId, itemId);
     const existingTerminal = st.receipts[rk] ?? st.acked_items[rk] ?? null;
     if (existingTerminal) {
+      if (answer && !existingTerminal.answer_stored && (existingTerminal.answer_card?.tldr !== answer.tldr.trim() ||
+          existingTerminal.answer_card?.details !== (answer.details?.trim() || ''))) {
+        return {ok: false, already_terminal: true, reason: 'different_answer_already_recorded'};
+      }
       if (hasTargetSelector || nextState === 'sending' || nextState === 'inconclusive' || existingTerminal.outcome !== nextState) {
         return {ok: false, already_terminal: true, receipt: existingTerminal};
       }
@@ -1060,6 +1110,16 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
       throw Error(`No active claim found for ${submissionId}:${itemId}`);
     }
     const [eventKey, claim] = entry;
+    const question = claim.choice_num === 'question';
+    if (question && !answer && (nextState !== 'conflict' || hasTargetSelector)) {
+      return {ok: false, reason: 'question_requires_answer_card'};
+    }
+    // The Hub can also recognize an unmarked question before any action.
+    // Never let an answer conceal a prior send or release an uncertain target.
+    if (answer && (!text(claim.note) || claim.status !== 'claimed' || ownerMessageId ||
+        Object.values(claim.targets ?? {}).some(t => !['pending', 'skipped'].includes(t.status)))) {
+      return {ok: false, reason: 'answer_requires_unsent_note'};
+    }
 
     // Per-target state machine for multi-recipient / impacted_threads / bundled routing_targets.
     if (hasTargetSelector) {
@@ -1193,7 +1253,7 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
       const expiresMs = Date.parse(claim.expires_at ?? '');
       const isExpired = !Number.isFinite(expiresMs) || nowMs > expiresMs;
       const hadPriorSend = claim.status === 'sending' || (targetList.length > 0 && targetList.some(t => t.status === 'forwarded'));
-      if (isExpired && !hadPriorSend) {
+      if (isExpired && !hadPriorSend && !(question && answer)) {
         delete st.claims[eventKey];
         const rec = {
           submission_id: submissionId,
@@ -1232,6 +1292,11 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
       item_id: itemId,
       event_key: eventKey,
       outcome: nextState,
+      ...(answer ? {answer_card: {
+        title: claim.source_title || claim.event_key,
+        tldr: answer.tldr.trim(), details: answer.details?.trim() || '',
+        about_choice: claim.about_choice ?? null
+      }} : {}),
       owner_thread_id: claim.owner_thread_id,
       expected_head_sha: claim.expected_head_sha ?? null,
       presentation_digest: claim.presentation_digest ?? null,
@@ -1268,6 +1333,7 @@ export function ackWebReceipts(instanceRoot, submissionIds, {nowMs = Date.now()}
           expected_head_sha: rec.expected_head_sha ?? null,
           presentation_digest: rec.presentation_digest ?? null,
           outcome: rec.outcome,
+          ...(rec.answer_card ? {answer_card: rec.answer_card, recorded_at: rec.recorded_at} : {}),
           reason: rec.reason ?? null,
           expires_at: expiresAt,
           acked_at: nowIso
@@ -1280,7 +1346,8 @@ export function ackWebReceipts(instanceRoot, submissionIds, {nowMs = Date.now()}
     let pruned = 0;
     for (const [k, tomb] of Object.entries(st.acked_items)) {
       const expMs = Date.parse(tomb?.expires_at ?? '');
-      if (Number.isFinite(expMs) && nowMs > expMs + MAX_CLOCK_SKEW_MS) {
+      // Answer cards must outlive a delayed first sync of an acknowledged receipt.
+      if (!tomb.answer_card && Number.isFinite(expMs) && nowMs > expMs + MAX_CLOCK_SKEW_MS) {
         delete st.acked_items[k];
         pruned += 1;
       }

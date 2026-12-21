@@ -1,3 +1,4 @@
+import {fileURLToPath} from 'node:url';
 import {checkWebCards} from '../t3/web-card-intake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -654,6 +655,18 @@ test('V2 full-coverage classification enables service-signal-v1, company_signal,
     notified_event_key: mixedUpgCard2.event_key,
     notified_menu: {kind: 'mixed', skip_option: '3', low_risk_only_option: '2', combo_option: '4', decision_ids: ['dec-a', 'dec-b']}
   }, {migrationsPath: migPath});
+  const askUpgrade = makeSignedEnvelope(kp, {submissionId: 'ask-upgrade', issuedMs: t0, items: [{
+    item_id: 'ask-before-upgrade', event_key: mixedUpgCard2.event_key, owner_thread_id: 'maint-1',
+    expected_head_sha: 'deadbeef5678', presentation_digest: mixedDigest2, choice_num: 'question', note: 'What changes?'
+  }]});
+  const askClaim = claimWebBatch(instanceRoot, askUpgrade, {nowMs: t0 + 4150}).claimed[0];
+  assert.equal(askClaim.is_upgrade, false);
+  assert.throws(() => recordUpgrade(instanceRoot, {
+    last_applied_commit: 'deadbeef5678', applied: [{id: 'low-1'}], source_message_id: askClaim.item_id,
+    verbatim_text: 'question What changes?', native_proof: {source: 'workflow_command_center.ed25519', envelope: askUpgrade}
+  }, {migrationsPath: migPath}), /not upgrade authorization/);
+  assert.equal(recordWebForward(instanceRoot, {submissionId: 'ask-upgrade', itemId: askClaim.item_id,
+    state: 'nonterminal', answer: {tldr: 'No change has been made.'}, nowMs: t0 + 4180}).ok, true);
   const mixedCustomEnv = makeSignedEnvelope(kp, {
     submissionId: 'sub-upg-combo-custom',
     issuedMs: t0,
@@ -3384,4 +3397,173 @@ test('a queued handoff edit invalidates an existing web selection before claim',
   const result = claimWebBatch(instanceRoot, selection);
   assert.equal(result.claimed.length, 0);
   assert.equal(result.rejected[0].reason, 'read_only_card:stale_web_card');
+});
+
+test('note questions receive durable answer cards without consuming their original choices', async t => {
+  const decision = {kind: 'decision', title: 'Change the default?', owner_thread_id: 'test-owner',
+    event_key: 'example', options: ['1 Approve', '2 Hold']};
+  const bundle = {...decision, event_key: 'bundle', routing_targets: [{member_id: 'A', business_owner_thread_id: 'member'}]};
+  const regular = {...decision, event_key: 'normal'};
+  const {dir, instanceRoot, kp} = makeTempInstance(t, {open_decisions: [decision, bundle, regular]});
+  const file = join(instanceRoot, 'decision-inbox.json');
+  const inbox = JSON.parse(readFileSync(file));
+  const store = new CommandCenterStore(join(dir, 'cc.sqlite'));
+  t.after(() => store.close());
+  const project = {id: 'sample', name: 'Sample', project_id: 'proj-1', hub_thread_id: 'hub-1', instance_dir: instanceRoot};
+  const envelopes = [];
+  const srv = createCommandCenterServer({host: '127.0.0.1', port: 0, projects: [project], store, signingKey: kp,
+    transport: {isConfigured: () => true, async sendWebBatch(p, env) { envelopes.push(env); return {ok: true}; }}});
+  const base = 'http://127.0.0.1:' + (await srv.start()).port;
+  t.after(() => srv.stop());
+  store.saveProjectSnapshot('sample', {inbox});
+  const password = 'test-questions-only';
+  store.setPassword(password);
+  const login = await fetch(base + '/api/auth/login', {method: 'POST', headers: {Origin: base, 'Content-Type': 'application/json'}, body: JSON.stringify({password})});
+  const headers = {Cookie: login.headers.get('set-cookie').split(';')[0], Origin: base,
+    'Content-Type': 'application/json', 'X-CC-CSRF': (await login.json()).csrf_token};
+  const get = async path => (await fetch(base + path, {headers})).json();
+  const post = (path, body = {}) => fetch(base + path, {method: 'POST', headers, body: JSON.stringify(body)});
+  const select = (row, choice_num, note) => ({project_id: project.id, event_key: row.event_key,
+    presentation_digest: classifyWebCard(row).presentation_digest, choice_num, note});
+  assert.equal((await post('/api/submissions', {selections: [select(decision, 'question', '')]})).status, 400);
+  const submitted = await post('/api/submissions', {selections: [
+    {...select(decision, '1', '为什么不能继续用旧设置？'), edited_draft: 'unsent draft'},
+    select(bundle, 'custom', 'What does this change?'),
+    select(regular, '1', 'Limit to staging')
+  ]});
+  assert.equal(submitted.status, 200);
+  const env = envelopes[0];
+  const submissionId = env.payload.submission_id;
+  assert.deepEqual(env.payload.items.map(it => it.choice_num), ['question','question','1']);
+  assert.equal(env.payload.items[0].edited_draft, null);
+  const initial = claimWebBatch(instanceRoot, env);
+  assert.equal(initial.claimed.length, 3);
+  const [ask, other, approval] = initial.claimed;
+  assert.equal(ask.choice_action, 'answer_only');
+  assert.equal(ask.about_choice.label, 'Approve');
+  assert.equal(other.bundle_reply, undefined);
+  assert.deepEqual(other.targets, {});
+  assert.equal(approval.choice_num, '1');
+  const itemId = ask.item_id;
+  for (const state of ['sending','forwarded','settled','nonterminal']) {
+    assert.equal(recordWebForward(instanceRoot, {submissionId, itemId, state}).ok, false);
+  }
+  const late = Date.parse(env.payload.expires_at) + 3_600_000;
+  const recovered = claimWebBatch(instanceRoot, env, {nowMs: late});
+  assert.equal(recovered.claimed.length, 2);
+  assert.ok(recovered.claimed.every(c => c.choice_num === 'question' && c.resumed));
+  assert.equal(recovered.rejected[0].item_id, approval.item_id);
+  assert.equal((await get('/api/overview')).answers.length, 0);
+  const reply = {tldr: 'The old setting still works.', details: 'Only new tables are affected.'};
+  const answer = (value, id = itemId) => recordWebForward(instanceRoot,
+    {submissionId, itemId: id, state: 'nonterminal', answer: value, nowMs: late});
+  assert.equal(answer({tldr: 'a'.repeat(96)}).ok, false);
+  assert.equal(answer(reply).ok, true);
+  assert.equal(answer(reply).unchanged, true);
+  assert.equal(answer({tldr: 'Replacement'}).ok, false);
+  assert.equal(answer(reply, other.item_id).ok, true);
+  assert.deepEqual(JSON.parse(readFileSync(file)), inbox);
+  ackWebReceipts(instanceRoot, [submissionId], {nowMs: late + 1});
+  const webState = JSON.parse(readFileSync(join(instanceRoot, 'web-submission-state.json')));
+  const sync = ws => store.saveProjectSnapshot(project.id, {inbox, webState: ws, webStateSynced: true});
+  const wrong = structuredClone(webState);
+  wrong.acked_items[submissionId + ':' + itemId].presentation_digest = 'unrelated';
+  sync(wrong);
+  assert.equal((await get('/api/overview')).answers.length, 1);
+  sync(webState);
+  sync(webState);
+  const result = await get('/api/overview');
+  assert.equal(result.answers.length, 2);
+  assert.equal(result.answers.find(r => r.item_id === itemId).answer.tldr, reply.tldr);
+  assert.equal(result.all_decisions.find(c => c.event_key === 'example').submission, null);
+  assert.equal(store.listAnswers('other-project').length, 0);
+  const mark = '/api/answers/' + itemId + '/read';
+  assert.equal((await fetch(base + mark, {method: 'POST', headers: {Cookie: headers.Cookie, Origin: base}})).status, 403);
+  assert.equal((await post(mark)).status, 200);
+  sync(webState);
+  assert.equal((await get('/api/overview')).answers.length, 1);
+  assert.equal((await get('/api/answers')).answers.length, 2);
+  const followup = {...select(decision, 'question', 'Please clarify.'), parent_answer_id: itemId};
+  assert.equal((await post('/api/submissions', {selections: [{...followup, parent_answer_id: other.item_id}]})).status, 400);
+  assert.equal((await post('/api/submissions', {selections: [followup]})).status, 200);
+  const next = claimWebBatch(instanceRoot, envelopes.at(-1)).claimed[0];
+  assert.equal(envelopes.at(-1).payload.delivered_answers.length, 2);
+  const compacted = JSON.parse(readFileSync(join(instanceRoot, 'web-submission-state.json')));
+  assert.equal(compacted.acked_items[submissionId + ':' + itemId].answer_card, undefined);
+  assert.equal(compacted.acked_items[submissionId + ':' + itemId].answer_stored, true);
+  sync(compacted);
+  assert.equal(store.listAnswers(project.id, {includeRead: true}).length, 2);
+  assert.equal(store.deliveredAnswerKeys(project.id).length, 0);
+  const replay = claimWebBatch(instanceRoot, env, {nowMs: late + 2});
+  assert.equal(replay.claimed.length, 0);
+  assert.equal(replay.rejected.length, 3);
+  assert.ok(replay.rejected.every(r => r.reason === 'submission_expired_before_claim'));
+  assert.equal(next.previous_answer.tldr, reply.tldr);
+  const answerFile = join(dir, 'reply.json');
+  writeFileSync(answerFile, JSON.stringify({tldr: 'Only new tables.'}));
+  const output = JSON.parse(execFileSync(process.execPath, [
+    fileURLToPath(new URL('../workflow.mjs', import.meta.url)), 't3', 'web-batch-answer', '--instance', instanceRoot,
+    '--submission-id', next.submission_id, '--item-id', next.item_id, '--file', answerFile
+  ]));
+  assert.equal(output.receipt.answer_card.tldr, 'Only new tables.');
+  assert.match(formatWebDecisionBatchMessage(env), /web-batch-answer/);
+});
+
+test('large reply history stays in SQLite and does not accumulate in the SSH sync payload', t => {
+  const {instanceRoot, dir, kp} = makeTempInstance(t);
+  const store = new CommandCenterStore(join(dir, 'history.sqlite'));
+  t.after(() => store.close());
+  const now = Date.now();
+  const statePath = join(instanceRoot, 'web-submission-state.json');
+  const inbox = {open_decisions: [], pending_completions: []};
+  const state = {receipts: {}, acked_items: {}, seen_submissions: {}};
+  const answer_card = {title: 'Reply', tldr: 'Direct answer', details: '证据'.repeat(1000)};
+  const items = [];
+  for (let i = 0; i < 525; i++) {
+    const item_id = 'item-' + i;
+    const row = {item_id, event_key: 'event-' + i, presentation_digest: 'example-' + i, owner_thread_id: 'owner',
+      choice_num: 'question', choice_label: 'Ask', note: 'Why?'};
+    items.push(row);
+    state.acked_items['batch:' + item_id] = {...row, submission_id: 'batch', outcome: 'nonterminal',
+      expires_at: new Date(now - 600000).toISOString(), answer_card};
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify(state)) > 3 * 1024 * 1024);
+  store.reserveSubmission({submissionId: 'batch', projectId: 'p', hubThreadId: 'hub-1', signedEnvelope: {}, items});
+  store.markSubmissionSending('batch');
+  store.markSubmissionDispatched('batch', {ok: true});
+  writeFileSync(statePath, JSON.stringify(state));
+  assert.deepEqual(store.deliveredAnswerKeys('p'), []);
+  for (let i = 0; i < 5; i++) {
+    const ws = JSON.parse(readFileSync(statePath));
+    store.saveProjectSnapshot('p', {inbox, webState: ws, webStateSynced: true});
+    const delivered = store.deliveredAnswerKeys('p');
+    assert.equal(delivered.length, Math.min(128, 525 - 128 * i));
+    const env = makeSignedEnvelope(kp, {submissionId: 'next-' + i, items: [
+      {item_id: 'next-item', event_key: 'gone', choice_num: '1'}
+    ]});
+    const signed = signWebBatch({...env.payload, delivered_answers: delivered}, kp.private_key_pem);
+    assert.equal(claimWebBatch(instanceRoot, signed).ok, true);
+  }
+  assert.equal(store.listAnswers('p').length, 525);
+  assert.equal(store.listAnswers('p')[0].answer.details, answer_card.details);
+  assert.ok(readFileSync(statePath).length < 100000);
+});
+
+test('confirmed reply ingestion removes only the body while an unexpired question stays non-replayable', t => {
+  const row = {event_key: 'question', owner_thread_id: 'owner', options: ['1 Hold'], title: 'Wait?'};
+  const {instanceRoot, kp} = makeTempInstance(t, {open_decisions: [row]});
+  const env = makeSignedEnvelope(kp, {submissionId: 'q1', items: [
+    {event_key: row.event_key, presentation_digest: classifyWebCard(row).presentation_digest,
+      choice_num: 'question', item_id: 'ask', note: 'Why?'}
+  ]});
+  assert.equal(claimWebBatch(instanceRoot, env).claimed.length, 1);
+  assert.equal(recordWebForward(instanceRoot, {submissionId: 'q1', itemId: 'ask',
+    state: 'nonterminal', answer: {tldr: 'A dependency is pending.'}}).ok, true);
+  const ack = signWebBatch({...env.payload, submission_id: 'q2', delivered_answers: ['q1:ask'],
+    items: [{...env.payload.items[0], item_id: 'ask2'}]}, kp.private_key_pem);
+  assert.equal(claimWebBatch(instanceRoot, ack).claimed.length, 1);
+  const replay = claimWebBatch(instanceRoot, env);
+  assert.equal(replay.claimed.length, 0);
+  assert.equal(replay.already_terminal[0].answer_stored, true);
+  assert.equal(replay.already_terminal[0].answer_card, undefined);
 });

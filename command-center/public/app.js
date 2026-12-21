@@ -1,4 +1,4 @@
-import {nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from './dashboard.js';
+import {noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from './dashboard.js';
 
 const state = {
   csrfToken: null,
@@ -8,6 +8,8 @@ const state = {
   search: '',
   projects: [],
   allDecisions: [],
+  answers: [],
+  answerHistory: null,
   dashboards: new Map(),
   dashboardSearchOpen: false,
   dashboardErrors: new Set(),
@@ -223,6 +225,8 @@ function closeMobileSidebar() {
 function showAuthGate() {
   stopNudges();
   state.batch = null;
+  state.answers = [];
+  state.answerHistory = null;
   closeMobileSidebar();
   closeDrawer();
   document.body.classList.remove('has-submit-bar');
@@ -249,6 +253,7 @@ async function loadOverview({forceDashboards = false} = {}) {
     }
   }
   state.allDecisions = data.all_decisions || [];
+  state.answers = data.answers || [];
   state.waitingSummary = data.waiting_summary ?? null;
   state.oauthConfigured = Boolean(data.oauth_configured);
   state.serverTime = data.server_time;
@@ -357,8 +362,14 @@ function updateDecisionsBadge() {
   const count = state.selectedProject === 'all'
     ? state.allDecisions.length
     : state.allDecisions.filter(c => c.project_id === state.selectedProject).length;
-  if (count > 0) {
-    mBadge.textContent = formatBadgeCount(count);
+  const unread = state.answers.length;
+  const tab = $('answers-count');
+  if (tab) {
+    tab.classList.toggle('hidden', !unread);
+    tab.textContent = unread ? `${formatBadgeCount(unread)} 回复` : '';
+  }
+  if (count > 0 || unread) {
+    mBadge.textContent = formatBadgeCount(count + unread);
     mBadge.className = 'mobile-tab-badge';
   } else {
     mBadge.className = 'mobile-tab-badge hidden';
@@ -932,6 +943,67 @@ function decisionSection(sec) {
   ]);
 }
 
+function renderAnswerCard(reply) {
+  const {answer} = reply;
+  const source = state.allDecisions.find(c => cardKey(c) === cardKey(reply));
+  const current = source && source.presentation_digest === reply.presentation_digest;
+  const project = state.projects.find(p => p.id === reply.project_id);
+  const jump = (ask = false) => {
+    state.decisionFilter = 'all';
+    state.search = '';
+    const key = cardKey(reply);
+    if (ask) {
+      if (state.selections.has(key) || state.noteEdits.get(key)?.text) {
+        showToast('原卡已有选择或备注，请先核对后再追问');
+        return;
+      }
+      state.noteEdits.set(key, {digest: reply.presentation_digest, mode: 'question', text: '', parent: reply.item_id});
+    }
+    renderMain();
+    const node = [...$('content').querySelectorAll('.decision-card')].find(n => n.dataset.key === key);
+    if (!node) return;
+    node.scrollIntoView({block: 'center'});
+    if (ask) node.querySelector('.card-note-input')?.focus({preventScroll: true});
+  };
+  return el('article', {class: 'card answer-card'}, [
+    el('div', {class: 'card-badges'}, [
+      el('span', {class: 'badge tone-accent', text: reply.read_at ? '提问回复' : '新回复'}),
+      el('span', {text: project?.name || reply.project_id}),
+      el('time', {text: dashboardTime(reply.answered_at)})
+    ]),
+    el('h3', {class: 'card-title', text: answer.title}),
+    el('blockquote', {text: reply.question}),
+    answer.about_choice ? el('small', {text: `关于选项 ${answer.about_choice.num} · ${answer.about_choice.label}`}) : null,
+    el('p', {class: 'answer-lead', text: answer.tldr}),
+    answer.details ? el('div', {class: 'sec-text', text: answer.details}) : null,
+    !current ? el('p', {class: 'answer-status', text: source ? '原卡已有更新，请以新版本为准。' : '原事项已离开待决队列。'}) : null,
+    el('div', {class: 'answer-actions'}, [
+      current && !source.read_only && (!source.submission || source.submission.status === 'conflict')
+        ? el('button', {class: 'btn primary', type: 'button', text: '继续追问', onclick: () => jump(true)}) : null,
+      current ? el('button', {class: 'btn ghost', type: 'button', text: '查看原卡', onclick: () => jump()}) : null,
+      !reply.read_at ? el('button', {
+        type: 'button', class: 'btn ghost', text: '标为已读',
+        onclick: async e => {
+          e.currentTarget.disabled = true;
+          try {
+            await api(`/api/answers/${encodeURIComponent(reply.item_id)}/read`, {method: 'POST'});
+            state.answerHistory = null;
+            await loadOverview();
+            if (state.decisionFilter === 'answers') await loadAnswers();
+          } catch (err) { showToast(`已读状态更新失败：${err.message}`); renderMain(); }
+        }
+      }) : null
+    ])
+  ]);
+}
+
+async function loadAnswers() {
+  try {
+    state.answerHistory = (await api('/api/answers')).answers || [];
+    if (state.activeTab === 'decisions' && state.decisionFilter === 'answers') renderMain();
+  } catch (err) { showToast(`加载历史回复失败：${err.message}`); }
+}
+
 function renderDecisionCard(card) {
   const key = cardKey(card);
   const rawSel = state.selections.get(key) ?? null;
@@ -943,6 +1015,7 @@ function renderDecisionCard(card) {
   const isConflict = sub && sub.status === 'conflict';
   const canPick = !card.read_only && !isLocked;
   const isExpanded = state.expandedCards.has(key);
+  const asking = sub?.choice_num === 'question';
 
   const badges = [];
   if (state.selectedProject === 'all') {
@@ -954,7 +1027,7 @@ function renderDecisionCard(card) {
   if (isLocked) {
     badges.push(el('span', {
       class: `badge tone-${sub.status === 'unknown' ? 'warning' : 'success'}`,
-      text: sub.status === 'unknown' ? '状态未知 · 待核对' : '已提交 · 等待回执'
+      text: sub.status === 'unknown' ? '状态未知 · 待核对' : asking ? '等待回复' : '已提交 · 等待回执'
     }));
   } else if (isConflict) {
     badges.push(el('span', {class: 'badge tone-danger', text: `提交冲突 · 已解锁 (${sub.outcome_reason || 'stale'})`}));
@@ -963,18 +1036,19 @@ function renderDecisionCard(card) {
   let submittedBanner = null;
   if (isLocked) {
     const isUnknown = sub.status === 'unknown';
-    const choiceDesc = String(sub.choice_num) === 'custom'
+    const choiceDesc = asking ? '提问' : String(sub.choice_num) === 'custom'
       ? '自定义备注指令'
       : `选项 ${sub.choice_num}（${sub.choice_label}）`;
     const bannerText = isUnknown
       ? `状态未知：曾提交${choiceDesc}，请核对 Hub 是否已收到 (${sub.outcome_reason || 'timeout'})`
+      : asking ? '问题已提交，回复将显示在待决中心。原决定保留。'
       : `已提交${choiceDesc} · 正在等待 Hub 回执确认，确认后自动消失`;
     submittedBanner = el('div', {class: `submitted-banner ${isUnknown ? 'tone-warning' : ''}`}, [
       el('div', {class: 'submitted-banner-main'}, [
         el('span', {class: 'pulse-dot'}),
         el('span', {text: bannerText})
       ]),
-      sub.note ? el('div', {class: 'submitted-note', text: `附带备注：${sub.note}`}) : null
+      sub.note ? el('div', {class: 'submitted-note', text: asking ? sub.note : `附带备注：${sub.note}`}) : null
     ]);
   } else if (isConflict) {
     submittedBanner = el('div', {class: 'submitted-banner tone-danger'}, [
@@ -1022,6 +1096,8 @@ function renderDecisionCard(card) {
               presentation_digest: card.presentation_digest,
               choice_num: 'custom',
               note: matchingNote,
+              note_mode: validSel?.note_mode ?? savedNote.mode,
+              parent_answer_id: savedNote.parent,
               edited_draft: validSel?.edited_draft ?? null
             });
           } else {
@@ -1042,6 +1118,8 @@ function renderDecisionCard(card) {
             presentation_digest: card.presentation_digest,
             choice_num: opt.num,
             note: validSel?.note ?? matchingNote,
+            note_mode: validSel?.note_mode ?? savedNote?.mode,
+            parent_answer_id: savedNote?.parent,
             edited_draft: validSel?.edited_draft ?? matchingDraft
           });
         }
@@ -1100,6 +1178,7 @@ function renderDecisionCard(card) {
     ? (sub.status === 'unknown' ? 'submitted-unknown' : 'submitted')
     : (isConflict ? 'submitted-conflict' : '');
   const cardNode = el('article', {
+    'data-key': key,
     class: `card decision-card ${sel ? 'selected' : ''} ${cardStatusCls}`,
     onclick: e => {
       if (e.target.closest('button, a, input, textarea, select, label, .card-details')) return;
@@ -1123,12 +1202,29 @@ function renderDecisionCard(card) {
     canPick ? (() => {
       const savedNote = state.noteEdits.get(key);
       const currentNote = sel?.note ?? (savedNote && savedNote.digest === card.presentation_digest ? savedNote.text : '');
-      const noteInput = el('input', {
+      const mode = el('select', {class: 'note-mode', 'aria-label': '备注用途'}, [
+        el('option', {value: 'auto', text: '自动识别'}),
+        el('option', {value: 'question', text: '仅提问'}),
+        el('option', {value: 'instruction', text: '按指令'})
+      ]);
+      mode.value = sel?.note_mode || savedNote?.mode || 'auto';
+      const hint = el('small', {class: 'note-hint', 'aria-live': 'polite'});
+      const describe = () => {
+        const question = noteIsQuestion(noteInput.value, mode.value);
+        const number = sel && sel.choice_num !== 'custom' ? sel.choice_num : null;
+        hint.textContent = question
+          ? (number ? `仅提问，选项 ${number} 不执行。回复会在这里显示。` : '仅提问，保留原卡。回复会在这里显示。')
+          : noteInput.value.trim() ? (number ? `备注将随选项 ${number} 一起执行` : '将作为自定义指令提交') : '';
+        hint.classList.toggle('question', question);
+        cardNode.classList.toggle('asking', question);
+      };
+      const noteInput = el('textarea', {
+        rows: 2,
         class: 'card-note-input',
         type: 'text',
-        placeholder: sel && sel.choice_num !== 'custom'
-          ? '可选：补充一句备注或限制条件（随所选选项一起发给 Hub）'
-          : '可选：补充备注；或直接在此输入自定义指令（不点选项也可提交）',
+        'aria-label': '备注或提问',
+        onfocus: revealFocusedNote,
+        placeholder: '写下问题、指令或限制条件',
         oninput: e => {
           const liveCard = state.allDecisions.find(c => cardKey(c) === key);
           if (!liveCard || liveCard.read_only || liveCard.presentation_digest !== card.presentation_digest) {
@@ -1142,8 +1238,9 @@ function renderDecisionCard(card) {
             return;
           }
           const val = e.target.value;
-          if (val.trim()) {
-            state.noteEdits.set(key, {digest: card.presentation_digest, text: val});
+          if (val.trim() || mode.value !== 'auto') {
+            state.noteEdits.set(key, {digest: card.presentation_digest, text: val,
+              mode: mode.value, parent: savedNote?.parent});
           } else {
             state.noteEdits.delete(key);
           }
@@ -1151,6 +1248,7 @@ function renderDecisionCard(card) {
           const cur = (rawCur && rawCur.presentation_digest === card.presentation_digest) ? rawCur : null;
           if (cur) {
             cur.note = val;
+            cur.note_mode = mode.value;
             if (cur.choice_num === 'custom' && !val.trim()) {
               state.selections.delete(key);
               cardNode.classList.remove('selected');
@@ -1166,10 +1264,13 @@ function renderDecisionCard(card) {
               presentation_digest: card.presentation_digest,
               choice_num: 'custom',
               note: val,
+              note_mode: mode.value,
+              parent_answer_id: savedNote?.parent,
               edited_draft: matchingDraft
             });
             cardNode.classList.add('selected');
           }
+          describe();
           renderSubmitBar();
         },
         onblur: () => {
@@ -1180,7 +1281,13 @@ function renderDecisionCard(card) {
         }
       });
       noteInput.value = currentNote;
-      return el('div', {class: 'card-note-row'}, [noteInput]);
+      mode.onchange = () => {
+        noteInput.dispatchEvent(new Event('input'));
+        noteInput.focus({preventScroll: true});
+      };
+      // The article is constructed after its children.
+      queueMicrotask(() => { if (cardNode.isConnected) describe(); });
+      return el('div', {class: 'card-note-row'}, [mode, noteInput, hint]);
     })() : null,
     el('div', {class: 'card-controls', style: 'margin-top:10px'}, [
       el('div', {class: 'card-links'}, links),
@@ -2231,8 +2338,10 @@ function renderMain() {
 
   if (state.activeTab === 'decisions') {
     let list = proj ? state.allDecisions.filter(c => c.project_id === proj.id) : state.allDecisions;
+    const unread = state.answers.filter(r => !proj || r.project_id === proj.id);
     const filters = [
       ['all', `全部 (${list.length})`],
+      ['answers', unread.length ? `回复 · ${unread.length} 未读` : '回复'],
       ['submittable', `可提交 (${list.filter(c => !c.read_only && (!c.submission || c.submission.status === 'conflict')).length})`],
       ['read_only', `仅预览 (${list.filter(c => c.read_only).length})`],
       ['in_flight', `已投递 (${list.filter(c => c.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(c.submission.status)).length})`]
@@ -2241,7 +2350,11 @@ function renderMain() {
       type: 'button',
       class: `pill ${state.decisionFilter === id ? 'active' : ''}`,
       text: label,
-      onclick: () => { state.decisionFilter = id; renderMain(); }
+      onclick: () => {
+        state.decisionFilter = id;
+        renderMain();
+        if (id === 'answers') loadAnswers();
+      }
     }))));
     toolbar.appendChild(el('input', {
       class: 'search-input',
@@ -2251,6 +2364,26 @@ function renderMain() {
       oninput: e => { state.search = e.target.value; renderMain(); }
     }));
 
+    const history = state.decisionFilter === 'answers';
+    if (state.answers.length > unread.length || (unread.length && !history && state.decisionFilter !== 'all')) {
+      content.appendChild(el('button', {class: 'btn answer-notice', type: 'button',
+        text: `全部项目有 ${state.answers.length} 条新回复 · 查看`,
+        onclick: () => { state.decisionFilter = 'answers'; selectProject('all'); loadAnswers(); }}));
+    }
+    if (history || state.decisionFilter === 'all') {
+      const replies = new Map(unread.map(r => [r.item_id, r]));
+      if (history) for (const r of state.answerHistory || []) {
+        if ((!proj || proj.id === r.project_id) && !replies.has(r.item_id)) replies.set(r.item_id, r);
+      }
+      const query = state.search.trim().toLowerCase();
+      const matching = [...replies.values()].filter(r =>
+        !query || [r.question, r.answer.title, r.answer.tldr, r.answer.details].join(' ').toLowerCase().includes(query));
+      for (const r of matching) content.appendChild(renderAnswerCard(r));
+      if (history) {
+        if (!matching.length) content.appendChild(el('div', {class: 'empty-state', text: '暂无匹配的回复。'}));
+        return;
+      }
+    }
     if (state.decisionFilter === 'submittable') list = list.filter(c => !c.read_only && (!c.submission || c.submission.status === 'conflict'));
     else if (state.decisionFilter === 'read_only') list = list.filter(c => c.read_only);
     else if (state.decisionFilter === 'in_flight') list = list.filter(c => c.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(c.submission.status));
@@ -2261,7 +2394,7 @@ function renderMain() {
     }
 
     if (list.length === 0) {
-      content.appendChild(el('div', {class: 'empty-state', text: '当前筛选下没有待决卡片。'}));
+      if (!content.childElementCount) content.appendChild(el('div', {class: 'empty-state', text: '当前筛选下没有待决卡片。'}));
     } else {
       for (const c of list) content.appendChild(renderDecisionCard(c));
     }
@@ -2538,7 +2671,9 @@ function renderMain() {
           el('span', {style: 'font-size:12px;color:var(--muted)', text: fmtTime(s.created_at)})
         ]),
         el('ul', {class: 'sec-list'}, (s.items || []).map(it => el('li', {
-          text: `[${it.status}] ${it.event_key} → 选项 ${it.choice_num}: ${it.choice_label}${it.outcome_reason ? ` (${it.outcome_reason})` : ''}`
+          text: it.choice_num === 'question'
+            ? `[${it.outcome_reason === 'answered' ? '已回复' : it.status}] 提问 · ${it.note}`
+            : `[${it.status}] ${it.event_key} → 选项 ${it.choice_num}: ${it.choice_label}${it.outcome_reason ? ` (${it.outcome_reason})` : ''}`
         })))
       ]));
     }
@@ -2565,6 +2700,8 @@ function humanizeSubmitError(err) {
       else if (r === 'card_not_in_open_queues') text = '卡片已不在待决队列中（可能已在 Hub 处理）';
       else if (r === 'note_too_long') text = '备注超出 4000 字上限';
       else if (r === 'edited_draft_too_long') text = '草稿超出 20000 字上限';
+      else if (r === 'invalid_question_context') text = '原回复已变化，请重新选择';
+      else if (r === 'invalid_question') text = '请填写问题并核对原选项';
       else if (r === 'custom_choice_requires_note') text = '自定义指令必须填写备注';
       else if (r === 'choice_out_of_range' || r === 'invalid_choice_num') text = '所选选项已失效，请刷新重选';
       else if (r === 'duplicate_selection') text = '存在重复勾选';
@@ -2612,26 +2749,55 @@ function renderSubmitBar() {
     return;
   }
   const selectedPids = new Set([...state.selections.values()].map(s => s.project_id));
+  const questions = [...state.selections.values()].filter(s => noteIsQuestion(s.note, s.note_mode)).length;
   const missingTransport = [...selectedPids].some(pid => {
     const p = state.projects.find(x => x.id === pid);
     return p && !p.transport_ready;
   });
   const submitBtn = $('btn-submit-sel');
   const connectBarBtn = $('btn-connect-t3-bar');
+  if (!submitBtn.disabled) submitBtn.textContent = questions === count ? '发送提问' : questions ? '提交所选' : '提交已选决策';
   if (missingTransport && state.oauthConfigured) {
     $('submit-summary').textContent = `已选 ${count} 项决策（覆盖 ${selectedPids.size} 个项目）· 需先完成一次 T3 OAuth 授权才能投递给 Hub`;
     submitBtn.classList.add('hidden');
     connectBarBtn.classList.remove('hidden');
   } else {
-    $('submit-summary').textContent = `已选 ${count} 项决策（覆盖 ${selectedPids.size} 个项目）· 未选卡片保持待决不提交`;
+    $('submit-summary').textContent = questions
+      ? (questions === count ? `${questions} 个问题 · 不执行任何选项` : `${questions} 个问题 · 另有 ${count - questions} 项决策将执行`)
+      : `已选 ${count} 项决策（覆盖 ${selectedPids.size} 个项目）· 未选卡片保持待决不提交`;
     submitBtn.classList.remove('hidden');
     connectBarBtn.classList.add('hidden');
   }
   bar.classList.remove('hidden');
+  revealFocusedNote();
 }
 
+function revealFocusedNote() {
+  const note = document.activeElement;
+  if (!note?.classList.contains('card-note-input')) return;
+  requestAnimationFrame(() => {
+    if (document.activeElement !== note) return;
+    const viewport = window.visualViewport;
+    const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+    const bar = $('submit-bar');
+    const available = bar.classList.contains('hidden') ? bottom : Math.min(bottom, bar.getBoundingClientRect().top);
+    const overlap = note.closest('.card-note-row').getBoundingClientRect().bottom + 12 - available;
+    if (overlap > 0) window.scrollBy(0, overlap);
+  });
+}
+
+window.visualViewport?.addEventListener('resize', revealFocusedNote);
+
 async function submitSelections() {
-  const selections = [...state.selections.values()];
+  // Touch browsers can keep the note focused when the submit button is tapped.
+  if (document.activeElement?.classList.contains('card-note-input')) document.activeElement.blur();
+  const selections = [...state.selections.values()].map(s => noteIsQuestion(s.note, s.note_mode)
+    ? {...s, choice_num: 'question', about_choice_num: s.choice_num === 'custom' ? null : s.choice_num, edited_draft: null}
+    : s);
+  if (selections.some(s => s.choice_num === 'question' && !s.note?.trim())) {
+    showToast('请填写问题，或切换为按指令执行');
+    return;
+  }
   if (selections.length === 0) return;
   const btn = $('btn-submit-sel');
   btn.disabled = true;
@@ -2643,7 +2809,7 @@ async function submitSelections() {
     for (const [k, s] of [...state.selections.entries()]) {
       if (dispatchedPids.has(s.project_id)) {
         state.selections.delete(k);
-        state.draftEdits.delete(k);
+        if (!noteIsQuestion(s.note, s.note_mode)) state.draftEdits.delete(k);
         state.noteEdits.delete(k);
       }
     }
@@ -2652,7 +2818,8 @@ async function submitSelections() {
     const conflicts = results.filter(r => r.status === 'conflict').length;
     const failed = results.filter(r => r.status === 'failed_before_send').length;
     const parts = [];
-    if (dispatched) parts.push(`${dispatched} 个项目已送达 Hub`);
+    if (dispatched) parts.push(selections.every(s => s.choice_num === 'question')
+      ? '问题已发出，回复会出现在待决中心' : `${dispatched} 个项目已送达 Hub`);
     if (conflicts) parts.push(`${conflicts} 个项目冲突未提交（已保留勾选）`);
     if (failed) parts.push(`${failed} 个项目发送前失败（已保留勾选）`);
     if (unknown) parts.push(`${unknown} 个项目状态未知请核对`);
@@ -2676,6 +2843,7 @@ async function submitSelections() {
   } finally {
     btn.disabled = false;
     btn.textContent = '提交已选决策';
+    renderSubmitBar();
   }
 }
 

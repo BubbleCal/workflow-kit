@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from '../command-center/public/dashboard.js';
+import {noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from '../command-center/public/dashboard.js';
 import {computeWaitingSummary} from '../command-center/waiting-monitor.mjs';
 
 test('portfolio counts distinguish known zero from unavailable snapshots per source', () => {
@@ -67,4 +67,15 @@ test('a timeout receipt requires verification even when the error code is numeri
   assert.equal(nudgeErrorStatus(new Error('network unavailable')), 'check');
   assert.equal(nudgeErrorStatus({status: 409, message: 'stuck_evidence_changed'}), 'skipped');
   assert.equal(nudgeErrorStatus({status: 502, message: 'live_thread_read_failed'}), 'failed');
+});
+
+test('note questions are explicit or detected, and plain instructions remain available', () => {
+  for (const note of ['为什么现在就做', '如果选 1 会影响谁？', '能不能说清楚', 'Where is the benchmark', 'Is it required?', '解释一下']) {
+    assert.equal(noteIsQuestion(note), true, note);
+    assert.equal(noteIsQuestion(note, 'instruction'), false);
+  }
+  assert.equal(noteIsQuestion('再举个例子', 'question'), true);
+  for (const note of ['', '只在测试环境执行', 'A1+B2', 'Use https://example.test/view?q=data', '先复现这个问题，不要提交']) {
+    assert.equal(noteIsQuestion(note), false, note);
+  }
 });

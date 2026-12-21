@@ -13,6 +13,7 @@ import {
 } from '../t3/web-decision-batch.mjs';
 import {sanitizeUrl} from './dashboard-schema.mjs';
 import {briefCopy, paragraphs} from '../t3/card-copy.mjs';
+import {noteIsQuestion} from './public/dashboard.js';
 import {syncAllProjects} from './sync.mjs';
 import {
   buildCompactWaitingSummary,
@@ -508,11 +509,13 @@ export function createCommandCenterServer({
     if (req.method === 'GET' && pathname === '/api/overview') {
       const items = [];
       const allDecisions = [];
+      const answers = [];
       for (const p of projects) {
         const snap = store.getProjectOverviewRow(p.id);
         const activeMap = store.getActiveItemsMap(p.id);
         const cards = buildPendingCardsForProject(p, snap, activeMap);
         allDecisions.push(...cards);
+        answers.push(...store.listAnswers(p.id));
         const submittableCount = cards.filter(c => !c.read_only && (!c.submission || c.submission.status === 'conflict')).length;
         items.push({
           id: p.id,
@@ -537,6 +540,7 @@ export function createCommandCenterServer({
         oauth_configured: Boolean(oauthManager && oauthManager.defaultMcpUrl),
         projects: items,
         all_decisions: allDecisions,
+        answers: answers.sort((a, b) => b.answered_at - a.answered_at),
         waiting_summary: buildCompactWaitingSummary(projects, store)
       }, req);
       return;
@@ -648,6 +652,19 @@ export function createCommandCenterServer({
       return;
     }
 
+    if (req.method === 'GET' && pathname === '/api/answers') {
+      const answers = projects.flatMap(p => store.listAnswers(p.id, {includeRead: true}));
+      sendJson(res, 200, {answers: answers.sort((a, b) => b.answered_at - a.answered_at)}, req);
+      return;
+    }
+
+    const answerRead = pathname.match(/^\/api\/answers\/([^/]+)\/read$/);
+    if (req.method === 'POST' && answerRead) {
+      const ok = store.markAnswerRead(decodeURIComponent(answerRead[1]));
+      sendJson(res, ok ? 200 : 404, {ok});
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/submissions') {
       sendJson(res, 200, {submissions: store.listSubmissions({limit: 50})});
       return;
@@ -692,7 +709,7 @@ export function createCommandCenterServer({
         const expectedDigest = String(sel?.presentation_digest ?? '').trim();
         const p = projectById.get(pid);
         if (!p) { validationErrors.push({project_id: pid, event_key: ek, reason: 'unknown_project'}); continue; }
-        if (choiceNum !== 'custom' && !/^[1-9]\d*$/.test(choiceNum)) {
+        if (choiceNum !== 'custom' && choiceNum !== 'question' && !/^[1-9]\d*$/.test(choiceNum)) {
           validationErrors.push({project_id: pid, event_key: ek, reason: 'invalid_choice_num'});
           continue;
         }
@@ -719,8 +736,24 @@ export function createCommandCenterServer({
           validationErrors.push({project_id: pid, event_key: ek, reason: 'note_too_long'});
           continue;
         }
-        let opt;
-        if (choiceNum === 'custom') {
+        const question = choiceNum === 'question' || noteIsQuestion(rawNote, sel.note_mode);
+        const about = choiceNum === 'question' ? sel.about_choice_num : choiceNum === 'custom' ? null : choiceNum;
+        let opt, parent;
+        if (question) {
+          if (sel.parent_answer_id) {
+            parent = store.listAnswers(pid, {includeRead: true}).find(r => r.item_id === sel.parent_answer_id &&
+              r.event_key === ek && r.presentation_digest === expectedDigest);
+            if (!parent) {
+              validationErrors.push({project_id: pid, event_key: ek, reason: 'invalid_question_context'});
+              continue;
+            }
+          }
+          if (!rawNote || (about != null && !classified.options.some(o => o.num === about))) {
+            validationErrors.push({project_id: pid, event_key: ek, reason: 'invalid_question'});
+            continue;
+          }
+          opt = {num: 'question', label: '提问'};
+        } else if (choiceNum === 'custom') {
           if (!rawNote) {
             validationErrors.push({project_id: pid, event_key: ek, reason: 'custom_choice_requires_note'});
             continue;
@@ -737,7 +770,7 @@ export function createCommandCenterServer({
           validationErrors.push({project_id: pid, event_key: ek, reason: 'transport_not_configured'});
           continue;
         }
-        if (classified.has_bundled_routing_targets) {
+        if (!question && classified.has_bundled_routing_targets) {
           const bRes = resolveBundleChoice(classified.effective_display.routing_targets, opt.num, rawNote, {
             maintThreadId: classified.routing.owner_thread_id,
             hubThreadId: p.hub_thread_id
@@ -753,7 +786,7 @@ export function createCommandCenterServer({
           validationErrors.push({project_id: pid, event_key: ek, reason: 'duplicate_selection'});
           continue;
         }
-        const rawDraft = typeof sel.edited_draft === 'string' ? sel.edited_draft : null;
+        const rawDraft = !question && typeof sel.edited_draft === 'string' ? sel.edited_draft : null;
         if (rawDraft && rawDraft.length > 20000) {
           validationErrors.push({project_id: pid, event_key: ek, reason: 'edited_draft_too_long'});
           continue;
@@ -767,6 +800,8 @@ export function createCommandCenterServer({
           expected_head_sha: rawCard.head_sha ?? rawCard.target_commit ?? null,
           expected_revision_ids: Array.isArray(rawCard.revision_ids) ? [...rawCard.revision_ids].sort() : null,
           choice_num: opt.num,
+          ...(question && about != null ? {about_choice_num: about} : {}),
+          ...(parent ? {previous_answer: {item_id: parent.item_id, question: parent.question, tldr: parent.answer.tldr}} : {}),
           choice_label: opt.label,
           note: rawNote,
           edited_draft: rawDraft
@@ -786,6 +821,7 @@ export function createCommandCenterServer({
         const p = projectById.get(pid);
         const submissionId = randomUUID();
         const issuedMs = now();
+        const delivered = store.deliveredAnswerKeys(pid);
         const payload = {
           schema_version: 1,
           submission_id: submissionId,
@@ -795,6 +831,7 @@ export function createCommandCenterServer({
           key_id: signingKey.key_id,
           issued_at: new Date(issuedMs).toISOString(),
           expires_at: new Date(issuedMs + MAX_BATCH_LIFETIME_MS).toISOString(),
+          ...(delivered.length ? {delivered_answers: delivered} : {}),
           items
         };
         const envelope = signWebBatch(payload, signingKey.private_key_pem);

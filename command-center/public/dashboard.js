@@ -68,3 +68,14 @@ export function nudgeErrorStatus(err) {
   }
   return err.status === 409 ? 'skipped' : 'failed';
 }
+
+// Shared by note previews and HTTP intake (including older browser tabs).
+// Explicit mode wins. Natural-language questions never imply approval.
+export function noteIsQuestion(note, mode) {
+  if (mode === 'question') return true;
+  if (mode === 'instruction') return false;
+  if (typeof note !== 'string') return false;
+  const value = note.trim().replace(/https?:\/\/[^\s？]+/g, '');
+  return /[?？]|为什么|为何|为啥|啥意思|有啥|能不能|可不可以|想问|问一下|告诉我|怎么|怎样|如何|是否|能否|可否|有没有|是不是|什么|多少|哪[个些里种一]|谁|请问|我想知道|想了解|解释一下|说[明清]一下|没看懂|[吗么呢][。！!\s]*$/u.test(value) ||
+    /^(?:why|how|what|which|when|where|who|is|are|does|did|should|could|would|can you explain|could you clarify|please explain)\b/i.test(value);
+}
