@@ -3475,7 +3475,22 @@ test('note questions receive durable answer cards without consuming their origin
   const result = await get('/api/overview');
   assert.equal(result.answers.length, 2);
   assert.equal(result.answers.find(r => r.item_id === itemId).answer.tldr, reply.tldr);
-  assert.equal(result.all_decisions.find(c => c.event_key === 'example').submission, null);
+  const original = result.all_decisions.find(c => c.event_key === 'example');
+  assert.equal(original.submission, null);
+  assert.equal(original.replies.length, 1);
+  assert.equal(original.replies[0].item_id, itemId);
+  assert.equal(original.replies[0].read_at, null);
+  assert.equal(original.replies[0].answer.details, reply.details);
+  assert.equal(original.presentation_digest, ask.presentation_digest);
+  assert.equal((await get('/api/projects/sample/decisions')).decisions
+    .find(c => c.event_key === 'example').replies[0].read_at, null);
+  const changed = structuredClone(inbox);
+  changed.open_decisions[0].title = 'New version';
+  store.saveProjectSnapshot(project.id, {inbox: changed, webState, webStateSynced: true});
+  const drift = await get('/api/overview');
+  assert.deepEqual(drift.all_decisions.find(c => c.event_key === 'example').replies, []);
+  assert.equal(drift.answers.find(r => r.item_id === itemId).read_at, null);
+  sync(webState);
   assert.equal(store.listAnswers('other-project').length, 0);
   const mark = '/api/answers/' + itemId + '/read';
   assert.equal((await fetch(base + mark, {method: 'POST', headers: {Cookie: headers.Cookie, Origin: base}})).status, 403);
@@ -3483,6 +3498,10 @@ test('note questions receive durable answer cards without consuming their origin
   sync(webState);
   assert.equal((await get('/api/overview')).answers.length, 1);
   assert.equal((await get('/api/answers')).answers.length, 2);
+  const history = (await get('/api/overview')).all_decisions.find(c => c.event_key === 'example').replies;
+  assert.equal(history.length, 1);
+  assert.ok(history[0].read_at);
+  assert.equal(history[0].question, ask.note);
   const followup = {...select(decision, 'question', 'Please clarify.'), parent_answer_id: itemId};
   assert.equal((await post('/api/submissions', {selections: [{...followup, parent_answer_id: other.item_id}]})).status, 400);
   assert.equal((await post('/api/submissions', {selections: [followup]})).status, 200);
@@ -3506,6 +3525,14 @@ test('note questions receive durable answer cards without consuming their origin
     '--submission-id', next.submission_id, '--item-id', next.item_id, '--file', answerFile
   ]));
   assert.equal(output.receipt.answer_card.tldr, 'Only new tables.');
+  sync(JSON.parse(readFileSync(join(instanceRoot, 'web-submission-state.json'))));
+  const refreshed = await get('/api/overview');
+  const thread = refreshed.all_decisions.find(c => c.event_key === 'example').replies;
+  assert.equal(thread.length, 2);
+  assert.equal(thread.filter(r => r.read_at).length, 1);
+  assert.equal(thread.find(r => !r.read_at).answer.tldr, 'Only new tables.');
+  assert.equal(refreshed.all_decisions.find(c => c.event_key === 'normal').replies.length, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file)), inbox);
   assert.match(formatWebDecisionBatchMessage(env), /web-batch-answer/);
 });
 

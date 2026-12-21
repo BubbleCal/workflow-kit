@@ -10,6 +10,7 @@ const state = {
   allDecisions: [],
   answers: [],
   answerHistory: null,
+  replyDisclosure: new Map(),
   progress: null,
   asking: new Set(),
   openChats: new Set(),
@@ -234,6 +235,7 @@ function showAuthGate() {
   state.batch = null;
   state.answers = [];
   state.answerHistory = null;
+  state.replyDisclosure.clear();
   closeMobileSidebar();
   closeDrawer();
   document.body.classList.remove('has-submit-bar');
@@ -309,6 +311,13 @@ async function loadOverview({forceDashboards = false} = {}) {
   const isTypingInContent = activeEl && $('content')?.contains(activeEl) &&
     (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
   if (isTypingInContent) {
+    // A focused draft defers the full re-render, but should not hide an
+    // arriving answer. Only replace the read-only region of the same version.
+    for (const slot of $('content').querySelectorAll('.decision-card .reply-slot')) {
+      const card = liveByKey.get(slot.closest('.decision-card').dataset.key);
+      if (card && slot.dataset.version === card.presentation_digest) slot.replaceWith(decisionReplies(card));
+      else slot.remove();
+    }
     state.pendingRenderMain = true;
   } else {
     state.pendingRenderMain = false;
@@ -1116,6 +1125,64 @@ function chatTracker(projectId = 'all') {
   return wrap;
 }
 
+function searchText(value) {
+  return String(value ?? '').toLowerCase().replaceAll('其它', '其他');
+}
+
+function replyMatches(reply, query) {
+  const {answer} = reply;
+  return [reply.event_key, reply.question, answer.title, answer.tldr, answer.details, answer.about_choice?.label]
+    .some(value => searchText(value).includes(query));
+}
+
+function replyDisclosure(id, summary, children, initiallyOpen = false) {
+  const node = el('details', {class: 'reply-disclosure',
+    open: state.replyDisclosure.get(id) ?? initiallyOpen}, [summary, ...children]);
+  node.ontoggle = () => {
+    if (node.isConnected) state.replyDisclosure.set(id, node.open);
+  };
+  return node;
+}
+
+// Only recognize standalone headings. All content is rendered as text.
+function answerBody(reply, location) {
+  const details = reply.answer.details;
+  if (typeof details !== 'string' || !details) return null;
+  const blocks = details.split(/\r?\n(?=\s*(?:\*\*[^*\n]+\*\*|#{1,4} [^\n]+)\s*(?:\n|$))/u);
+  const query = searchText(state.search.trim());
+  return el('div', {class: 'reply-body'}, blocks.map((block, index) => {
+    const match = block.trim().match(/^(?:\*\*([^*\n]+)\*\*|#{1,4} ([^\n]+))\s*\n([\s\S]+)$/u);
+    if (!match) return el('div', {class: 'sec-text', text: block.trim()});
+    const title = (match[1] || match[2]).trim();
+    return replyDisclosure(`${location}:${reply.item_id}:${index}:${query}`,
+      el('summary', {text: title}), [el('div', {class: 'sec-text', text: match[3].trim()})],
+      blocks.length === 1 || Boolean(query && searchText(block).includes(query)));
+  }));
+}
+
+function decisionReplies(card) {
+  const replies = card.replies || [];
+  const slot = el('div', {class: 'reply-slot', 'data-version': card.presentation_digest});
+  if (!replies.length) return slot;
+  const latest = replies[0];
+  const unread = replies.filter(r => r.read_at == null).length;
+  const heading = el('summary', {}, [
+    el('span', {class: 'reply-count', text: unread ? `追问回复 · ${unread} 条未读` : `追问回复 · ${replies.length} 条`}),
+    el('span', {class: 'reply-toggle'}),
+    el('span', {class: 'reply-preview', text: latest.answer.tldr})
+  ]);
+  const query = searchText(state.search.trim());
+  const id = JSON.stringify([card.project_id, card.event_key, card.presentation_digest, query]);
+  slot.appendChild(replyDisclosure(id, heading, replies.map(r => el('section', {class: 'reply-exchange'}, [
+    el('time', {text: dashboardTime(r.answered_at) + (r.read_at == null ? ' · 未读' : '')}),
+    el('blockquote', {text: r.question}),
+    r.answer.about_choice ? el('small', {text: `关于选项 ${r.answer.about_choice.num} · ${r.answer.about_choice.label}`}) : null,
+    el('p', {class: 'answer-lead', text: r.answer.tldr}),
+    answerBody(r, 'inline')
+  ])), Boolean(query && replies.some(r => replyMatches(r, query)))));
+  return slot;
+}
+
 function renderAnswerCard(reply) {
   const {answer} = reply;
   const source = state.allDecisions.find(c => cardKey(c) === cardKey(reply));
@@ -1148,7 +1215,7 @@ function renderAnswerCard(reply) {
     el('blockquote', {text: reply.question}),
     answer.about_choice ? el('small', {text: `关于选项 ${answer.about_choice.num} · ${answer.about_choice.label}`}) : null,
     el('p', {class: 'answer-lead', text: answer.tldr}),
-    answer.details ? el('div', {class: 'sec-text', text: answer.details}) : null,
+    answerBody(reply, 'standalone'),
     !current ? el('p', {class: 'answer-status', text: source ? '原卡已有更新，请以新版本为准。' : '原事项已离开待决队列。'}) : null,
     el('div', {class: 'answer-actions'}, [
       current && !source.read_only && (!source.submission || source.submission.status === 'conflict')
@@ -1354,7 +1421,7 @@ function renderDecisionCard(card) {
     'data-key': key,
     class: `card decision-card ${sel ? 'selected' : ''} ${cardStatusCls}`,
     onclick: e => {
-      if (e.target.closest('button, a, input, textarea, select, label, .card-details')) return;
+      if (e.target.closest('button, a, input, textarea, select, label, .card-details, .reply-slot')) return;
       if (window.getSelection?.()?.toString().trim()) return;
       toggleExpand();
     }
@@ -1371,6 +1438,7 @@ function renderDecisionCard(card) {
       el('span', {class: 'source-caption', text: '原始说明 · 请核对完整条件'}),
       ...card.original_lines.map(line => el('p', {class: 'sec-text', text: line}))
     ]) : card.tldr ? el('p', {class: 'card-tldr', text: card.tldr}) : null,
+    decisionReplies(card),
     el('div', {class: 'card-options'}, optNodes),
     canPick ? (() => {
       const savedNote = state.noteEdits.get(key);
@@ -2539,7 +2607,7 @@ function renderMain() {
       class: 'search-input',
       type: 'search',
       value: state.search,
-      placeholder: '搜索标题 / 工单号 / 摘要...',
+      placeholder: '搜索工单、决定或追问回复',
       oninput: e => { state.search = e.target.value; renderMain(); }
     }));
 
@@ -2555,9 +2623,8 @@ function renderMain() {
       if (history) for (const r of [...(state.answerHistory || []), ...(state.progress?.answers || [])]) {
         if ((!proj || proj.id === r.project_id) && !replies.has(r.item_id)) replies.set(r.item_id, r);
       }
-      const query = state.search.trim().toLowerCase();
-      const matching = [...replies.values()].filter(r =>
-        !query || [r.question, r.answer.title, r.answer.tldr, r.answer.details].join(' ').toLowerCase().includes(query));
+      const query = searchText(state.search.trim());
+      const matching = [...replies.values()].filter(r => !query || replyMatches(r, query));
       matching.sort((a,b) => b.answered_at - a.answered_at);
       for (const r of matching) content.appendChild(r.chat_link ? progressReplyCard(r) : renderAnswerCard(r));
       if (history) {
@@ -2569,9 +2636,10 @@ function renderMain() {
     else if (state.decisionFilter === 'read_only') list = list.filter(c => c.read_only);
     else if (state.decisionFilter === 'in_flight') list = list.filter(c => c.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(c.submission.status));
     if (state.search.trim()) {
-      const q = state.search.trim().toLowerCase();
+      const q = searchText(state.search.trim());
       list = list.filter(c => [c.title, c.tldr, c.task_id, c.event_key, c.sections, c.tables, c.source, c.options]
-        .some(field => JSON.stringify(field ?? '').toLowerCase().includes(q)));
+        .some(field => searchText(JSON.stringify(field ?? '')).includes(q)) ||
+        c.replies?.some(r => replyMatches(r, q)));
     }
 
     if (list.length === 0) {

@@ -734,14 +734,19 @@ export class CommandCenterStore {
     return keys;
   }
 
-  listAnswers(projectId, {includeRead = false} = {}) {
+  listAnswers(projectId, {includeRead = false, relatedTo = []} = {}) {
+    const versions = relatedTo.filter(c => c.project_id === projectId && c.presentation_digest)
+      .map(c => [c.event_key, c.presentation_digest]);
     return this.db.prepare(`
       SELECT a.item_id, a.answer_json, a.answered_at, a.read_at,
              i.project_id, i.event_key, i.presentation_digest, i.note AS question
       FROM web_answer_cards a JOIN web_submission_items i ON a.item_id = i.item_id
-      WHERE i.project_id = ? AND (? OR a.read_at IS NULL)
+      WHERE i.project_id = ? AND (? OR a.read_at IS NULL OR
+        (i.event_key, i.presentation_digest) IN (
+          SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)
+        ))
       ORDER BY a.answered_at DESC, a.item_id
-    `).all(projectId, includeRead ? 1 : 0).map(({answer_json, ...row}) => ({
+    `).all(projectId, includeRead ? 1 : 0, JSON.stringify(versions)).map(({answer_json, ...row}) => ({
       ...row, answer: JSON.parse(answer_json)
     }));
   }

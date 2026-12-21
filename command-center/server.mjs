@@ -259,6 +259,27 @@ export function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
   return out;
 }
 
+// Attach replies after classification. They are not part of the signed
+// question or its options, and must not follow a reused key to another version.
+export function decisionFeed(project, snapshot, store) {
+  const cards = buildPendingCardsForProject(project, snapshot, store.getActiveItemsMap(project.id));
+  const byEvent = new Map();
+  for (const card of cards) {
+    card.replies = [];
+    byEvent.set(card.event_key, card);
+  }
+  const unread = [];
+  for (const reply of store.listAnswers(project.id, {relatedTo: cards})) {
+    if (reply.read_at == null) unread.push(reply);
+    const card = byEvent.get(reply.event_key);
+    if (card?.presentation_digest && card.project_id === reply.project_id &&
+        card.presentation_digest === reply.presentation_digest) {
+      card.replies.push(reply);
+    }
+  }
+  return {cards, unread};
+}
+
 export function createCommandCenterServer({
   host = '127.0.0.1',
   port = 8760,
@@ -514,10 +535,9 @@ export function createCommandCenterServer({
       const answers = [];
       for (const p of projects) {
         const snap = store.getProjectOverviewRow(p.id);
-        const activeMap = store.getActiveItemsMap(p.id);
-        const cards = buildPendingCardsForProject(p, snap, activeMap);
+        const {cards, unread} = decisionFeed(p, snap, store);
         allDecisions.push(...cards);
-        answers.push(...store.listAnswers(p.id));
+        answers.push(...unread);
         const submittableCount = cards.filter(c => !c.read_only && (!c.submission || c.submission.status === 'conflict')).length;
         items.push({
           id: p.id,
@@ -659,12 +679,12 @@ export function createCommandCenterServer({
       const p = projectById.get(pid);
       if (!p) { sendJson(res, 404, {error: 'unknown_project'}); return; }
       const snap = store.getProjectOverviewRow(p.id);
-      const activeMap = store.getActiveItemsMap(p.id);
+      const {cards} = decisionFeed(p, snap, store);
       sendJson(res, 200, {
         project_id: p.id,
         synced_at: snap?.synced_at ?? null,
         sync_error: snap?.sync_error ?? null,
-        decisions: buildPendingCardsForProject(p, snap, activeMap)
+        decisions: cards
       }, req);
       return;
     }

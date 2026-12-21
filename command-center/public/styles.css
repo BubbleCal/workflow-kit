@@ -2379,3 +2379,34 @@ button.dash-info { color: var(--muted); font-size: 12px; }
 .chat-tracker .chat-fold { margin-left: auto; padding-inline: 6px; }
 .chat-tracker .chat-new + .chat-fold { margin-left: 0; }
 .chat-tracker .chat-release { color: var(--warning); justify-self: start; }
+
+/* The answer is part of the discussion, outside the decision controls. */
+.reply-slot:not(:empty) {
+  margin-block: 12px;
+  background: var(--surface-2);
+  border-radius: 11px;
+  border-inline-start: 3px solid var(--confirmed);
+  padding: 0 14px;
+  cursor: default;
+}
+.reply-disclosure > summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 600;
+  padding-block: 11px;
+}
+.reply-disclosure > summary::marker { color: var(--accent); }
+.reply-slot > details > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; list-style: none; }
+.reply-slot > details > summary::-webkit-details-marker { display: none; }
+.reply-count { color: var(--success); font-size: 13px; }
+.reply-toggle { color: var(--accent); font-size: 13px; margin-left: auto; }
+.reply-toggle::before { content: '查看问答 ↓'; }
+.reply-disclosure[open] > summary .reply-toggle::before { content: '收起问答 ↑'; }
+.reply-preview { flex-basis: 100%; font-size: 14px; line-height: 1.6; font-weight: 500; }
+.reply-disclosure[open] > summary .reply-preview { display: none; }
+.reply-exchange { padding-block: 8px 14px; border-top: 1px solid var(--border); }
+.reply-exchange time { color: var(--muted); font-size: 12px; }
+.reply-exchange blockquote { margin: 8px 0; white-space: pre-wrap; font-size: 13px; color: var(--muted); }
+.reply-exchange .answer-lead { margin: 10px 0; font-weight: 650; line-height: 1.6; }
+.reply-body .reply-disclosure { border-top: 1px solid var(--border); }
+.reply-body .sec-text { padding-bottom: 10px; }
