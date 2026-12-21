@@ -1,4 +1,5 @@
 import {nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from './dashboard.js';
+import {blocks, markdown, plainMarkdown, replySections} from './markdown.js';
 
 const state = {
   csrfToken: null,
@@ -1017,8 +1018,7 @@ function progressReplyCard(reply) {
       el('time', {text: dashboardTime(reply.answered_at)})
     ]),
     el('h3', {class: 'card-title', text: reply.answer.title}),
-    el('p', {class: 'answer-lead', text: reply.answer.tldr}),
-    reply.answer.details ? el('div', {class: 'sec-text', text: reply.answer.details}) : null,
+    markdown(reply.answer.markdown || [reply.answer.tldr, reply.answer.details].filter(Boolean).join('\n\n'), 'progress-copy'),
     el('div', {class: 'answer-actions'}, [
       el('a', {href: safeHref(reply.chat_link), text: '打开原对话 ↗'}),
       !reply.read_at ? el('button', {
@@ -1069,6 +1069,7 @@ function chatTracker(projectId = 'all') {
     const newer = c.preview && (!c.progress || new Date(c.preview_at).getTime() > c.progress_at);
     const body = newer ? c.preview : c.progress;
     const time = newer ? c.preview_at : c.progress_at;
+    const content = body ? blocks(body) : [];
     const status = c.blocked ? '需查看原对话' : c.state === 'unknown' ? '投递待核对' :
       pending ? '等待回复' : c.state === 'failed' ? '未收到完整回复' : '';
     const details = el('details', {class: 'chat-summary', open: state.openChats.has(c.token)}, [
@@ -1080,11 +1081,14 @@ function chatTracker(projectId = 'all') {
           status ? el('strong', {text: status}) : null
         ]),
         el('span', {class: 'chat-title', text: c.title}),
-        body ? el('span', {class: 'chat-preview', text: body}) : null
+        body ? el('span', {class: 'chat-preview', text: plainMarkdown(content)}) : null
       ]),
       el('div', {class: 'chat-more'}, [
-        body ? el('div', {class: 'sec-text', text: body}) : null,
-        newer && c.progress ? el('div', {class: 'sec-text', text: `上次进展 · ${dashboardTime(c.progress_at)}\n${c.progress}`}) : null,
+        body ? markdown(content) : null,
+        newer && c.preview_truncated ? el('small', {class: 'chat-notice', text: '这条回复较长，剩余内容请在原对话查看。'}) : null,
+        newer && c.progress ? el('div', {class: 'previous-progress'}, [
+          el('strong', {text: `上次进展 · ${dashboardTime(c.progress_at)}`}), markdown(c.progress)
+        ]) : null,
         el('a', {href: safeHref(c.link), text: '打开原对话 ↗'}),
         c.can_release ? el('button', {type: 'button', class: 'chat-release', text: '核对后结束等待',
           onclick: async () => {
@@ -1144,19 +1148,18 @@ function replyDisclosure(id, summary, children, initiallyOpen = false) {
   return node;
 }
 
-// Only recognize standalone headings. All content is rendered as text.
+// Split on real Markdown headings only. A heading in a fenced code block
+// stays in the example, and tables/lists remain intact across lines.
 function answerBody(reply, location) {
-  const details = reply.answer.details;
-  if (typeof details !== 'string' || !details) return null;
-  const blocks = details.split(/\r?\n(?=\s*(?:\*\*[^*\n]+\*\*|#{1,4} [^\n]+)\s*(?:\n|$))/u);
+  if (!reply.answer.details) return null;
+  const parts = replySections(reply.answer.details);
   const query = searchText(state.search.trim());
-  return el('div', {class: 'reply-body'}, blocks.map((block, index) => {
-    const match = block.trim().match(/^(?:\*\*([^*\n]+)\*\*|#{1,4} ([^\n]+))\s*\n([\s\S]+)$/u);
-    if (!match) return el('div', {class: 'sec-text', text: block.trim()});
-    const title = (match[1] || match[2]).trim();
+  return el('div', {class: 'reply-body'}, parts.map(({heading, body}, index) => {
+    if (!heading) return markdown(body);
+    if (!body.length) return markdown([heading]);
     return replyDisclosure(`${location}:${reply.item_id}:${index}:${query}`,
-      el('summary', {text: title}), [el('div', {class: 'sec-text', text: match[3].trim()})],
-      blocks.length === 1 || Boolean(query && searchText(block).includes(query)));
+      el('summary', {text: plainMarkdown([heading])}), [markdown(body)],
+      parts.length === 1 || Boolean(query && searchText(plainMarkdown([heading, ...body])).includes(query)));
   }));
 }
 
@@ -1169,7 +1172,7 @@ function decisionReplies(card) {
   const heading = el('summary', {}, [
     el('span', {class: 'reply-count', text: unread ? `追问回复 · ${unread} 条未读` : `追问回复 · ${replies.length} 条`}),
     el('span', {class: 'reply-toggle'}),
-    el('span', {class: 'reply-preview', text: latest.answer.tldr})
+    el('span', {class: 'reply-preview', text: plainMarkdown(latest.answer.tldr)})
   ]);
   const query = searchText(state.search.trim());
   const id = JSON.stringify([card.project_id, card.event_key, card.presentation_digest, query]);
@@ -1177,7 +1180,7 @@ function decisionReplies(card) {
     el('time', {text: dashboardTime(r.answered_at) + (r.read_at == null ? ' · 未读' : '')}),
     el('blockquote', {text: r.question}),
     r.answer.about_choice ? el('small', {text: `关于选项 ${r.answer.about_choice.num} · ${r.answer.about_choice.label}`}) : null,
-    el('p', {class: 'answer-lead', text: r.answer.tldr}),
+    markdown(r.answer.tldr, 'answer-lead'),
     answerBody(r, 'inline')
   ])), Boolean(query && replies.some(r => replyMatches(r, query)))));
   return slot;
@@ -1214,7 +1217,7 @@ function renderAnswerCard(reply) {
     el('h3', {class: 'card-title', text: answer.title}),
     el('blockquote', {text: reply.question}),
     answer.about_choice ? el('small', {text: `关于选项 ${answer.about_choice.num} · ${answer.about_choice.label}`}) : null,
-    el('p', {class: 'answer-lead', text: answer.tldr}),
+    markdown(answer.tldr, 'answer-lead'),
     answerBody(reply, 'standalone'),
     !current ? el('p', {class: 'answer-status', text: source ? '原卡已有更新，请以新版本为准。' : '原事项已离开待决队列。'}) : null,
     el('div', {class: 'answer-actions'}, [
@@ -1602,7 +1605,7 @@ function openDrawer(title, detailsText, links = [], metaText = '') {
   body.innerHTML = '';
   body.scrollTop = 0;
   if (metaText) body.appendChild(el('div', {class: 'badge tone-info', text: metaText}));
-  if (detailsText) body.appendChild(el('div', {class: 'sec-text', text: detailsText}));
+  if (detailsText) body.appendChild(markdown(detailsText, 'sec-text'));
   if (links.length > 0) {
     body.appendChild(el('div', {class: 'sec-label', text: '相关链接'}));
     body.appendChild(el('div', {class: 'card-links'}, links.map(l => el('a', {href: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.label}))));
@@ -1932,7 +1935,7 @@ function renderDashboardBlock(block, blockKey = 'b0') {
             it.meta ? el('span', {class: 'kanban-item-meta', text: it.meta}) : null
           ]) : null,
           el('button', {type: 'button', class: 'kanban-item-title', text: it.title || '查看详情', onclick: showDetails}),
-          it.subtitle ? el('div', {class: 'kanban-item-sub', text: it.subtitle}) : null,
+          it.subtitle ? el('div', {class: 'kanban-item-sub', text: plainMarkdown(it.subtitle)}) : null,
           it.metrics?.length ? el('div', {class: 'kanban-metrics'}, it.metrics.map(m =>
             el('span', {class: 'metric-chip', text: `${m.label}: ${m.value}`}))) : null,
           it.links?.length ? el('div', {class: 'kanban-links'}, it.links.slice(0, 2).map(l =>
@@ -2439,13 +2442,13 @@ function renderWaitingCard(item) {
     if (item.suggested_action) {
       dChildren.push(el('div', {}, [
         el('div', {class: 'sec-label', text: '建议下一步'}),
-        el('div', {class: 'sec-text', text: item.suggested_action})
+        markdown(item.suggested_action, 'sec-text')
       ]));
     }
     if (item.last_message_full || item.last_message_excerpt) {
       dChildren.push(el('div', {}, [
         el('div', {class: 'sec-label', text: `Owner 最新发言 (${item.last_message_role || 'assistant'})`}),
-        el('div', {class: 'sec-text', text: item.last_message_full || item.last_message_excerpt})
+        markdown(item.last_message_full || item.last_message_excerpt, 'sec-text')
       ]));
     }
     const metaBits = [

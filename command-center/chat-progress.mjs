@@ -1,6 +1,7 @@
 // Project Chats are discussions, not engineering workers or Hub decisions.
 // Only an explicit click may enqueue a fixed, read-only status request.
 import {randomUUID} from 'node:crypto';
+import {plainMarkdown} from './public/markdown.js';
 import {syncSingleProject} from './sync.mjs';
 import {matchesExcludeIds, resolveStoredPolicyOrFailClosed} from './waiting-monitor.mjs';
 
@@ -40,6 +41,12 @@ function publicMessage(it, threadId) {
     it.status === 'completed' && text(it.text);
 }
 
+function messageMarkdown(s) {
+  return s.replace(/\[CC_PROGRESS_REPLY:[\da-f-]+\]/gi, '')
+    .replace(/\[([^\]]+)\]\((?:file:|\/)[^)]*\)/gi, '$1').trim();
+}
+
+// Retain the original plain projection for old clients and exclusion checks.
 function cleanMessage(s) {
   return s.replace(/\[CC_PROGRESS_REPLY:[\da-f-]+\]/gi, '')
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:|t3-thread:|\/)[^)]*\)/g, '$1')
@@ -50,9 +57,7 @@ function preview(read, tid) {
   const last = read.items.filter(it => publicMessage(it, tid) && it.type === 'assistant_message' &&
     cleanMessage(it.text)).sort(byPosition).at(-1);
   if (!last) return null;
-  const body = cleanMessage(last.text);
-  const excerpt = last.textTruncated || body.length > 2000 ? body.slice(0, 2000) + '…' : body;
-  return {text: excerpt, at: last.updatedAt};
+  return {text: messageMarkdown(last.text), truncated: Boolean(last.textTruncated), at: last.updatedAt};
 }
 
 // Pagination is anchored at the last visible message before the click. A busy
@@ -161,10 +166,11 @@ export class ChatProgress {
           let last = old?.last;
           const refresh = request || !old || !t.updatedAt || t.updatedAt !== old.updatedAt || this.now() - old.checked >= 60_000;
           if (refresh) {
-            const read = await transport.readThread(project, tid, {client, limit: 5, maxCharsPerItem: 6000});
+            const read = await transport.readThread(project, tid, {client, limit: 5, maxCharsPerItem: 20000});
             if (!eligible(project, policy, read?.thread) || read.thread.threadId !== tid ||
                 !Array.isArray(read.items) || matchesExcludeIds(read, policy.exclude_ids)) continue;
             last = preview(read, tid);
+            if (last && matchesExcludeIds([cleanMessage(last.text), plainMarkdown(last.text)], policy.exclude_ids)) continue;
           }
           if (result && key === policyKey(project, currentPolicy(project, store))) {
             store.finishChatRequest(request.request_id, result.answer ?? null);
@@ -199,21 +205,22 @@ export class ChatProgress {
         const latest = history[0];
         const visible = history
           .filter(r => r.status === 'answered' && !matchesExcludeIds(r.answer, policy.exclude_ids))
-          .map(r => ({...r, answer: cleanMessage(r.answer)}))
-          .filter(r => !matchesExcludeIds(r.answer, policy.exclude_ids));
+          .map(r => ({...r, markdown: messageMarkdown(r.answer), answer: cleanMessage(r.answer)}))
+          .filter(r => !matchesExcludeIds(r.answer, policy.exclude_ids) &&
+            (!policy.exclude_ids.length || !matchesExcludeIds(plainMarkdown(r.markdown), policy.exclude_ids)));
         for (const r of visible) {
           if (r.read_at && !includeRead) continue;
           const [tldr, ...rest] = r.answer.split('\n');
           answers.push({item_id: r.request_id, project_id: p.id, chat_link: link, thread_id: tid,
-            answered_at: r.answered_at, read_at: r.read_at, answer: {title: row.title, tldr, details: rest.join('\n').trim()}});
+            answered_at: r.answered_at, read_at: r.read_at, answer: {title: row.title, markdown: r.markdown, tldr, details: rest.join('\n').trim()}});
         }
         chats.push({
           project_id: p.id, thread_id: tid, title: row.title, link, status: row.status, updated_at: row.updatedAt,
           token: row.token, state: latest?.status ?? 'idle', requested_at: latest?.requested_at,
           blocked: row.blocked,
           can_release: active(latest) && !this.sending.has(latest.request_id) && (latest.status === 'unknown' || this.now() - latest.requested_at >= CHECK_AFTER),
-          request_id: latest?.request_id, preview: row.last?.text, preview_at: row.last?.at,
-          progress: visible[0]?.answer, progress_at: visible[0]?.answered_at,
+          request_id: latest?.request_id, preview: row.last?.text, preview_at: row.last?.at, preview_truncated: row.last?.truncated,
+          progress: visible[0]?.markdown, progress_at: visible[0]?.answered_at,
           unread: visible.some(r => !r.read_at)
         });
       }

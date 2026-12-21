@@ -266,3 +266,34 @@ test('a newly excluded link in an old progress answer stays hidden after it leav
   assert.equal(view.chats.find(c => c.thread_id === 'chat').preview, 'Fresh discussion');
   assert.doesNotMatch(JSON.stringify(view), /Update for ticket/);
 });
+
+test('expanded discussions retain Markdown through the last line, and flag upstream truncation', async t => {
+  const {progress, data} = await fixture(t);
+  const body = ['### Work in progress', '- **`TASK`**: [owner](t3-thread://v2/environment/thread)',
+    '  - [details](https://example.test/report)', 'More findings. '.repeat(176), '### Final checks',
+    'Use `row_id` and \\_escaped\\_ names.'].join('\n');
+  data.items = [msg(2, body)];
+  await progress.refresh();
+  const shown = () => progress.view().chats.find(c => c.thread_id === 'chat');
+  assert.equal(shown().preview, body);
+  assert.equal(shown().preview_truncated, false);
+  data.items[0].textTruncated = true;
+  data.thread.updatedAt = '2026-12-22T00:00:00Z';
+  await progress.refresh();
+  assert.equal(shown().preview_truncated, true);
+});
+
+test('progress answer cards retain the full Markdown while hiding the request marker', async t => {
+  const {progress, project, data, sent} = await fixture(t);
+  await progress.refresh();
+  await progress.ask(project, progress.view().chats.find(c => c.thread_id === 'chat'));
+  const body = '**Done**\n\n### Steps\n- [Evidence](https://example.test/task)';
+  const tag = sent[0].message.split('\n').at(-1);
+  data.items.push(msg(2, sent[0].message, {type: 'user_message', messageId: 'q1'}), msg(3, body + '\n' + tag));
+  data.runs = [{runId: 'progress-run', status: 'completed'}];
+  await progress.refresh();
+  const view = progress.view();
+  assert.equal(view.chats.find(c => c.thread_id === 'chat').progress, body);
+  assert.equal(view.answers[0].answer.markdown, body);
+  assert.equal(view.answers[0].answer.tldr, 'Done');
+});

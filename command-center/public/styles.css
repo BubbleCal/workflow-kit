@@ -24,7 +24,7 @@
   --info-soft: #102e4d;
   --radius: 12px;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", monospace;
 }
 
 body.light {
@@ -2410,3 +2410,94 @@ button.dash-info { color: var(--muted); font-size: 12px; }
 .reply-exchange .answer-lead { margin: 10px 0; font-weight: 650; line-height: 1.6; }
 .reply-body .reply-disclosure { border-top: 1px solid var(--border); }
 .reply-body .sec-text { padding-bottom: 10px; }
+
+/* Readable message bodies. Keep block layout independent of pre-wrap on
+   legacy plain text, and contain wide code and tables on small screens. */
+.md {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 14px;
+  line-height: 1.72;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.md :is(p, ul, ol, pre, blockquote, .md-table) { margin: .8em 0; }
+.md :is(h2, h3, h4, h5, h6) {
+  margin: 1.45em 0 .55em;
+  color: var(--text);
+  line-height: 1.45;
+  font-size: 1.08em;
+  font-weight: 700;
+  letter-spacing: -.015em;
+  text-wrap: pretty;
+}
+.md h2 { font-size: 1.3em; }
+.md h3 { font-size: 1.16em; }
+.md :is(ul, ol) { padding-inline-start: 1.5em; }
+.md li + li { margin-top: .65em; }
+.md li::marker { color: var(--accent); font-weight: 650; }
+.md li > :is(ul, ol) { margin-block: .36em; }
+.md li > p { margin-block: .35em; }
+.md strong { color: var(--text); font-weight: 720; }
+.md :not(pre) > code {
+  font: 500 .89em/1.48 var(--mono);
+  background: var(--surface-2);
+  color: var(--text);
+  padding: .1em .28em;
+  border-radius: 5px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.md code.md-short { display: inline-block; max-width: 100%; vertical-align: baseline; }
+.md strong code { color: var(--accent); font-weight: 680; }
+.md pre {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font: 13px/1.6 var(--mono);
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.md pre code { font: inherit; }
+.md blockquote {
+  border-inline-start: 3px solid var(--accent);
+  color: var(--muted);
+  padding: 3px 14px;
+  border-radius: 0;
+  background: transparent;
+  white-space: normal;
+}
+.md hr { border: 0; border-top: 1px solid var(--border); margin: 1.25em 0; }
+.md a, .chat-more .md a, .progress-reply .md a {
+  font-size: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+  text-underline-offset: .2em;
+}
+.md a:hover { text-decoration-color: currentColor; }
+.md-table { max-width: 100%; overflow: auto; border: 1px solid var(--border); border-radius: 9px; }
+.md-table table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.md-table :is(td, th) { min-width: 7em; padding: 8px 12px; text-align: left; vertical-align: top; }
+.md-table th { background: var(--surface-2); }
+.md-table td { border-top: 1px solid var(--border); }
+.md > :first-child, .md blockquote > :first-child { margin-top: 0; }
+.md > :last-child, .md blockquote > :last-child { margin-bottom: 0; }
+.chat-more { grid-template-columns: minmax(0, 1fr); }
+.chat-more .md, .progress-copy { width: 100%; max-width: 94ch; font-size: 15px; line-height: 1.8; }
+.chat-more .md h3, .progress-copy h3 {
+  border-top: 1px solid var(--border);
+  padding-top: 1em;
+}
+.chat-more .md li + li, .progress-copy li + li { margin-top: 1em; }
+.progress-copy > p:first-child { font-size: 17px; font-weight: 650; }
+.reply-body .md { padding-bottom: 12px; max-width: 82ch; }
+@media (max-width: 700px) {
+  .chat-more .md, .progress-copy { line-height: 1.75; }
+  .md :is(ol, ul) { padding-inline-start: 1.25em; }
+  .md h3 { font-size: 1.1em; }
+}
