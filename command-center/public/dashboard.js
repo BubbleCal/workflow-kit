@@ -43,6 +43,18 @@ export function mobileColumns(columns) {
   });
 }
 
+export function nudgeBlockLabel(reason) {
+  return ({
+    nudge_on_hold: '已明确暂停',
+    nudge_waiting_pin: '等待统一升级',
+    nudge_design_watch: '按计划保留 Draft',
+    nudge_pr_watch: 'PR 监听中，仅可单条核查',
+    nudge_async: '有活动任务或定时器',
+    nudge_waiting: '等待前置或人工处理',
+    nudge_missing_evidence: '需补齐证据'
+  })[reason] || '请先核对线程';
+}
+
 // Only consider the rows in the user's current search and project scope.
 // The server independently revalidates every candidate before dispatch.
 export function nudgeSkipReason(item, project, busy) {
@@ -52,6 +64,10 @@ export function nudgeSkipReason(item, project, busy) {
   if (item.snoozed) return '已静音';
   if (item.direct_send_blocked || item.inbox_decisions?.length ||
       item.wake_sources?.some(s => s.kind === 'waiting_input')) return '等待你处理';
+  if (item.batch_nudge_blocked_reason) return nudgeBlockLabel(item.batch_nudge_blocked_reason);
+  // Snapshots from before the first upgraded scan have no reason codes.
+  if (item.wake_sources?.some(s => s.kind === 'pr_watch') ||
+      item.prs?.some(p => p.state === 'open' && p.watching)) return nudgeBlockLabel('nudge_pr_watch');
   if (busy || ['sending','reserved'].includes(item.latest_action?.status)) return '操作中';
   if (item.latest_action?.status === 'unknown') return '需人工核对';
   if (['completed','reconciled_manual'].includes(item.latest_action?.status) &&

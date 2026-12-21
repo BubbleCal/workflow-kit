@@ -1,4 +1,4 @@
-import {noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from './dashboard.js';
+import {nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from './dashboard.js';
 
 const state = {
   csrfToken: null,
@@ -582,14 +582,15 @@ function renderNudgeBar(visible, projects) {
       el('small', {text: label}),
       skipped ? el('small', {text: skipped}) : null
     ]),
-    el('button', {class: 'btn primary wake-all', type: 'button', disabled,
+    targets.length ? el('button', {class: 'btn primary wake-all', type: 'button', disabled,
       text: `一键唤醒全部 · ${targets.length}`, title: '逐条核对后发送核查指令，仅限当前筛选中的疑似死等',
-      onclick: () => nudgeVisible(targets, label)})
+      onclick: () => nudgeVisible(targets, label)}) : null
   ]));
   return bar;
 }
 
 function humanizeWaitingActionError(err) {
+  if (err.message?.startsWith('nudge_')) return nudgeBlockLabel(err.message);
   if (err.message === 'stuck_evidence_changed') return '状态或唤醒源已变化，或证据不全，已跳过';
   if (err.message === 'stuck_already_handled') return '已处理，未重复发送';
   const code = String(err?.message || '');
@@ -2052,7 +2053,7 @@ function renderWaitingCard(item) {
       }
     }));
   } else {
-    actionBtns.push(el('button', {
+    if (!item.nudge_blocked_reason && item.category !== 'paused_hold') actionBtns.push(el('button', {
       type: 'button',
       class: `btn small ${item.category === 'stuck_dead_wait' ? 'primary' : ''}`,
       disabled: isBusy || isUnknownLock,
@@ -2231,6 +2232,8 @@ function renderWaitingCard(item) {
     el('h3', {class: 'card-title', text: item.title}),
     el('div', {class: 'waiting-reason-box'}, [
       el('div', {class: 'waiting-reason-text', text: item.waiting_for}),
+      item.category === 'stuck_dead_wait' && item.batch_nudge_blocked_reason
+        ? el('small', {class: 'wake-chip tone-warning', text: nudgeBlockLabel(item.batch_nudge_blocked_reason)}) : null,
       isExpanded ? el('div', {class: 'waiting-wake-row'}, wakeChips) : null
     ]),
 

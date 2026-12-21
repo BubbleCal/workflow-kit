@@ -454,20 +454,64 @@ function analyzeBackgroundAndPrs(thread) {
   };
 }
 
+// The same three fetched messages drive both the scan and the live guard.
+// Store the signals, not extra user text. An older excerpt cannot establish
+// that no hold exists merely because its display preview ends at 180 chars.
+const WAIT_EVIDENCE_VERSION = 2;
+
+function hasCurrentEvidence(cached, updatedAt) {
+  return Boolean(cached && cached.thread_updated_at === updatedAt && cached.cached_at > 0 &&
+    (cached.excerpt?.excluded === true || cached.excerpt?.wait_evidence_version === WAIT_EVIDENCE_VERSION));
+}
+
+function waitSignals(latest, userTexts) {
+  const user = userTexts.at(-1) || '';
+  // The common excerpt cleaner handles web links; project-local Markdown
+  // links can also separate the design title from its completion statement.
+  const evidence = [latest, user].map(s => cleanExcerpt(s, Infinity).replace(/\]\([^\n)]*\)/g, ']'));
+  const matches = pattern => [latest, user, ...evidence].some(s => pattern.test(s));
+  const held = matches(PAUSED_HOLD_RE) || userTexts.slice(0, -1).some(s =>
+    PAUSED_HOLD_RE.test(s) || PAUSED_HOLD_RE.test(cleanExcerpt(s, Infinity)));
+  const waitsForPin = evidence.some(s =>
+    /(?:等待|待上游|仍待|等到|waiting (?:on|for))[^。；\n]{0,80}(?:统一升级|统一(?:的)?\s*pin|共享\s*pin|对齐\s*pin|(?:shared|aligned) (?:re)?pin)/i.test(s) &&
+    /\b(?:re)?pin\b|发布传播|release train/i.test(s));
+  // A bare "保持 Draft" is not evidence of a planned continuation.
+  const designOnly = evidence.some(s => /(?:仅|只)授权(?:做)?设计|design[- ]only/i.test(s)) ||
+    (/(?:方案|设计)[^。\n]{0,40}已完成/.test(evidence[0]) &&
+     /已确认收件|已交付/.test(evidence[0]) && /未修改代码|未执行代码修改/.test(evidence[0]));
+  const deliberateWatch = designOnly && evidence.some(s =>
+    /(?:保持|保留|维持|keep)\s*(?:PR\s*)?Draft[^。；\n]{0,32}(?:监听|监控|watch)/i.test(s));
+  return {
+    held, waitsForPin, deliberateWatch,
+    prerequisite: matches(PREREQUISITE_RE),
+    draft: matches(DRAFT_HOLD_RE),
+    external: matches(EXTERNAL_WAIT_RE)
+  };
+}
+
+function nudgeBlocker(signals) {
+  if (signals.held) return 'nudge_on_hold';
+  if (signals.waitsForPin) return 'nudge_waiting_pin';
+  if (signals.deliberateWatch) return 'nudge_design_watch';
+  return null;
+}
+
 export function extractThreadReadExcerpt(readResp) {
   const thread = readResp?.thread ?? {};
   const items = Array.isArray(readResp?.items) ? readResp.items : [];
   let lastAssistant = null;
-  let lastUser = null;
+  const users = [];
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     if (!it || typeof it.text !== 'string' || !it.text.trim()) continue;
     if (!lastAssistant && (it.type === 'assistant_message' || it.role === 'assistant')) lastAssistant = it;
-    if (!lastUser && (it.type === 'user_message' || it.role === 'user')) lastUser = it;
-    if (lastAssistant && lastUser) break;
+    if (it.type === 'user_message' || it.role === 'user') users.unshift(it);
   }
+  const lastUser = users.at(-1);
   const fullText = lastAssistant?.text?.trim() || lastUser?.text?.trim() || '';
   return {
+    wait_evidence_version: WAIT_EVIDENCE_VERSION,
+    wait_signals: waitSignals(fullText, users.map(it => it.text)),
     branch: typeof thread.branch === 'string' ? thread.branch : null,
     pending_request_count: Number(thread.pendingRequestCount ?? 0) || 0,
     latest_run_status: Array.isArray(readResp?.recentRuns) && readResp.recentRuns[0]?.status
@@ -532,12 +576,9 @@ export function classifyWaitingThread(thread, {
   const blockedOnThreadWait = thread.blockedOnThreadWait === true;
   const snoozed = Boolean(thread.snoozed && (!thread.snoozedUntil || (parseIsoMs(thread.snoozedUntil) ?? 0) > nowMs));
 
-  const textEvidence = `${excerpt?.last_message_full ?? ''} ${excerpt?.last_user_excerpt ?? ''}`;
-  const isPausedText = PAUSED_HOLD_RE.test(textEvidence);
-  const isPrerequisiteText = PREREQUISITE_RE.test(textEvidence);
-  const isExternalWaitText = EXTERNAL_WAIT_RE.test(textEvidence);
-  const isDraftHold = DRAFT_HOLD_RE.test(textEvidence);
-
+  const signals = excerpt?.wait_signals ??
+    waitSignals(excerpt?.last_message_full || '', [excerpt?.last_user_excerpt || '']);
+  const blocked = nudgeBlocker(signals);
   const completeEvidence = Boolean(schedulesAvailable && readVerified && bgEvidenceAvailable);
   const missingReasons = [];
   if (!schedulesAvailable) missingReasons.push('定时任务列表未就绪');
@@ -603,7 +644,15 @@ export function classifyWaitingThread(thread, {
       waitingFor = `已设定时巡检唤醒（${activeTimers[0].title}）`;
       suggestedAction = '等待定时触发，无需介入';
     }
-  } else if (blockedOnThreadWait || isPrerequisiteText) {
+  } else if (signals.held) {
+    category = 'paused_hold';
+    waitingFor = `已明确暂停或暂缓推进，已静置 ${ageLabel}`;
+    suggestedAction = '请先核对暂停范围，需要恢复时明确发出新指令';
+  } else if (signals.waitsForPin) {
+    category = 'waiting_prerequisite';
+    waitingFor = '等待共享依赖版本（pin）统一升级后再验收';
+    suggestedAction = '先确认发布进度，再安排后续验收';
+  } else if (blockedOnThreadWait || signals.prerequisite) {
     // Step 4: Explicit prerequisite / upstream dependency
     category = 'waiting_prerequisite';
     const refPrs = openPrs.filter(p => p.source !== 'created');
@@ -613,11 +662,10 @@ export function classifyWaitingThread(thread, {
       : `等待前置任务或上游 PR 完成${prHint}`;
     suggestedAction = '如需提速可去推进前置项，或点「发指令」让 Owner 调整依赖策略';
     if (ageHours >= 48) stalledWarning = true;
-  } else if (isPausedText) {
-    // Step 5: Explicit execution pause/hold in text (distinct from native attention snooze!)
-    category = 'paused_hold';
-    waitingFor = `已按指令暂停/暂缓推进（已静置 ${ageLabel}）`;
-    suggestedAction = '需要恢复时点「发指令」重启，或确认放弃后「结案」';
+  } else if (signals.deliberateWatch && watchedOpenPrs.length) {
+    category = 'waiting_external';
+    waitingFor = `设计阶段保留 Draft 和 PR 监听：${watchedOpenPrs.map(shortPrLabel).join(' / ')}`;
+    suggestedAction = '等待进一步授权或 PR 更新，保留现有监听';
   } else if (
     status === 'waiting' &&
     watchedOpenPrs.length === 0 &&
@@ -646,12 +694,12 @@ export function classifyWaitingThread(thread, {
       waitingFor = `处于 waiting 状态，但部分唤醒证据未补齐（${missingReasons.join('、')}）`;
       suggestedAction = '点「立即扫描」或「打开线程」核对';
     }
-  } else if (status === 'waiting' && isDraftHold && watchedOpenPrs.length > 0 && ageHours >= 6) {
+  } else if (status === 'waiting' && signals.draft && watchedOpenPrs.length > 0 && ageHours >= 6) {
     // Step 6c: Draft/stopped candidate hanging in waiting for >= 6h
     if (completeEvidence) {
       category = 'stuck_dead_wait';
-      waitingFor = `候选已停在 Draft/停止推进，却仍挂着 waiting 监控 ${ageLabel}（${watchedOpenPrs.map(shortPrLabel).join(', ')}）`;
-      suggestedAction = '确认是否直接「结案」释放监控，或「发指令」继续修复';
+      waitingFor = `Draft 已停留 ${ageLabel}，仍有 PR 监听，但未发现明确的下一步（${watchedOpenPrs.map(shortPrLabel).join(', ')}）`;
+      suggestedAction = 'PR 监听仍在，未发现明确的下一步。请单条核查，不参与批量唤醒';
     } else {
       category = 'waiting_external';
       evidenceIncomplete = true;
@@ -694,7 +742,7 @@ export function classifyWaitingThread(thread, {
       waitingFor = `线程停在 ${status}（${ageLabel}），但证据待补齐（${missingReasons.join('、')}）`;
       suggestedAction = '等待补齐最新回复与定时任务状态后再判定';
     }
-  } else if (openPrs.length > 0 || isExternalWaitText) {
+  } else if (openPrs.length > 0 || signals.external) {
     // Step 7b: Explicit external wait text or freshly completed with open PR
     category = 'waiting_external';
     const prNames = openPrs.map(shortPrLabel).join(' / ');
@@ -709,6 +757,15 @@ export function classifyWaitingThread(thread, {
     suggestedAction = '刚完成一轮，可稍后观察或直接结案';
   }
 
+  // Live verification can still reject a changed thread. Do not advertise
+  // a bulk action which is already known to be ineligible at scan time.
+  let batchBlocker = blocked;
+  if (!batchBlocker && watchedOpenPrs.length) batchBlocker = 'nudge_pr_watch';
+  if (!batchBlocker && (activeNonMonitorBg.length || activeTimers.length)) batchBlocker = 'nudge_async';
+  if (!batchBlocker && (waitingForInput || blockedOnThreadWait || inboxDecisions.length)) batchBlocker = 'nudge_waiting';
+  if (!batchBlocker && (!completeEvidence || !Array.isArray(thread.pullRequests) ||
+      !Array.isArray(thread.pendingBackgroundTasks))) batchBlocker = 'nudge_missing_evidence';
+  if (blocked && category === 'stuck_dead_wait') suggestedAction = '有明确的暂停或等待安排，请先核对原指令';
   const meta = CATEGORY_META[category] ?? CATEGORY_META.waiting_external;
   const threadLink = project?.environment_id && thread.threadId
     ? `t3-thread://v2/${project.environment_id}/${thread.threadId}`
@@ -730,6 +787,8 @@ export function classifyWaitingThread(thread, {
     suggested_action: suggestedAction,
     stalled_warning: stalledWarning,
     evidence_incomplete: evidenceIncomplete,
+    nudge_blocked_reason: blocked,
+    batch_nudge_blocked_reason: batchBlocker,
     is_readonly_review: isReadonlyReview,
     snoozed,
     snoozed_until: snoozed ? (thread.snoozedUntil ?? null) : null,
@@ -1044,7 +1103,7 @@ export async function syncProjectWaitingThreads(project, store, transport, {
     for (const thread of candidateThreads) {
       const cached = cacheMap.get(thread.threadId);
       const up = String(thread.updatedAt ?? '');
-      const cacheFresh = Boolean(cached && cached.thread_updated_at === up && cached.cached_at > 0);
+      const cacheFresh = hasCurrentEvidence(cached, up);
       if (cacheFresh) continue;
       // Backoff on repeatedly failing reads so one broken thread never starves healthy threads
       const fails = cached?.fail_count ?? 0;
@@ -1168,7 +1227,7 @@ export async function syncProjectWaitingThreads(project, store, transport, {
       if (confidentialDropIds.has(thread.threadId)) continue;
       const cached = cacheMap.get(thread.threadId);
       const up = String(thread.updatedAt ?? '');
-      const readVerified = Boolean(cached && cached.thread_updated_at === up && cached.cached_at > 0);
+      const readVerified = hasCurrentEvidence(cached, up);
       const excerpt = readVerified ? cached.excerpt : null;
 
       if (excerpt?.excluded === true) {
@@ -1188,16 +1247,21 @@ export async function syncProjectWaitingThreads(project, store, transport, {
         }
       }
 
-      // Reconcile list metadata with fresher live_thread state from readThread!
+      // A fresh list can change monitors without changing updatedAt. Only
+      // let this scan's live read override those fields, never an old cache.
       const effectiveThread = excerpt?.live_thread
         ? reconcileThreadWithLive(thread, excerpt.live_thread)
         : thread;
+      if (excerpt?.live_thread && fetchedById.has(thread.threadId) && !pickedIds.has(thread.threadId)) {
+        effectiveThread.pendingBackgroundTasks = thread.pendingBackgroundTasks;
+        effectiveThread.pullRequests = thread.pullRequests;
+      }
       const liveElig = isBusinessThreadEligible(effectiveThread, effectivePolicy, project);
       if (!liveElig.eligible) continue;
       const effSt = String(effectiveThread.status ?? '').toLowerCase();
       if (ACTIVE_RUN_STATES.has(effSt) && effectiveThread.waitingForInput !== true) continue;
 
-      const item = classifyWaitingThread(effectiveThread, {
+      const evidence = {
         project,
         excerpt,
         readVerified,
@@ -1206,7 +1270,14 @@ export async function syncProjectWaitingThreads(project, store, transport, {
         inboxDecisions: inboxGuard.protectedByThread.get(thread.threadId) ?? [],
         latestAction: latestActions.get(thread.threadId) ?? null,
         nowMs
-      });
+      };
+      const item = classifyWaitingThread(effectiveThread, evidence);
+      if (item.category === 'stuck_dead_wait' && !item.batch_nudge_blocked_reason) {
+        // Dispatch requires BOTH list and read to agree, including live
+        // watches present on only one of the two responses.
+        const fromList = classifyWaitingThread(thread, evidence);
+        item.batch_nudge_blocked_reason = fromList.batch_nudge_blocked_reason;
+      }
 
       if (excludeIds.length > 0 && matchesExcludeIds(item, excludeIds)) {
         confidentialDropIds.add(thread.threadId);
@@ -1414,28 +1485,22 @@ async function readWakeEvidence(project, transport, client, tid, now) {
   return null;
 }
 
-function stillStuck(project, store, policy, listed, read, expected, nowMs) {
+function stillStuck(project, store, policy, listed, read, excerpt, expected, nowMs) {
   const tid = read.thread.threadId;
   const snap = store.getWaitingSnapshot(project.id);
   if (!snap?.synced_at || snap.sync_error || snap.policy_error || snap.policy_hash !== policy.policy_hash) return false;
   const seen = snap.payload?.items?.find(it => it.thread_id === tid);
   if (seen?.category !== 'stuck_dead_wait' || seen.updated_at !== expected ||
-      seen.snoozed || seen.direct_send_blocked || seen.evidence_incomplete) return false;
+      seen.snoozed || seen.direct_send_blocked || seen.evidence_incomplete || seen.batch_nudge_blocked_reason) return false;
   if (!listed || read.thread.updatedAt !== expected || !Array.isArray(read.items) || !isBusinessThreadEligible(listed, policy, project).eligible ||
       matchesExcludeIds(listed, policy.exclude_ids)) return false;
-  const excerpt = extractThreadReadExcerpt(read);
-  if (PAUSED_HOLD_RE.test(excerpt.last_message_full + ' ' + excerpt.last_user_excerpt)) return false;
-  if (read.items.some(it => (it?.role === 'user' || it?.type === 'user_message') &&
-      PAUSED_HOLD_RE.test(it.text || ''))) return false;
   const reconciled = reconcileThreadWithLive(listed, extractLiveThreadState(read.thread));
   for (const t of [listed, reconciled]) {
     if (t.projectId !== project.project_id || t.updatedAt !== expected || t.status !== seen.status ||
         t.snoozed || t.waitingForInput || t.pendingRequestCount > 0 || t.blockedOnThreadWait ||
         !Array.isArray(t.pendingBackgroundTasks) || !Array.isArray(t.pullRequests)) return false;
-    const sources = analyzeBackgroundAndPrs(t);
-    if (sources.activeNonMonitorBg.length || sources.watchedOpenPrs.length) return false;
     const current = classifyWaitingThread(t, {project, excerpt, readVerified: true, schedulesAvailable: true, nowMs});
-    if (current.category !== 'stuck_dead_wait') return false;
+    if (current.category !== 'stuck_dead_wait' || current.batch_nudge_blocked_reason) return false;
   }
   return true;
 }
@@ -1684,8 +1749,14 @@ export async function executeWaitingAction(project, store, transport, {
         return {status: 409, body: {error: 'thread_confidential_excluded'}};
       }
     }
-    if (stuckOnly && !stillStuck(project, store, policy, listed, liveRead, expectedStuckAt, now())) {
-      return {status: 409, body: {error: 'stuck_evidence_changed'}};
+    if (action === 'nudge') {
+      if (!Array.isArray(liveRead.items)) return {status: 409, body: {error: 'nudge_missing_evidence'}};
+      const excerpt = extractThreadReadExcerpt(liveRead);
+      const blocked = nudgeBlocker(excerpt.wait_signals);
+      if (blocked) return {status: 409, body: {error: blocked}};
+      if (stuckOnly && !stillStuck(project, store, policy, listed, liveRead, excerpt, expectedStuckAt, now())) {
+        return {status: 409, body: {error: 'stuck_evidence_changed'}};
+      }
     }
     return null;
   };
