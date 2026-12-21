@@ -2501,3 +2501,5 @@ button.dash-info { color: var(--muted); font-size: 12px; }
   .md :is(ol, ul) { padding-inline-start: 1.25em; }
   .md h3 { font-size: 1.1em; }
 }
+.md.md-plain { white-space: pre-wrap; }
+#boot-status .btn { display: flex; align-items: center; justify-content: center; min-height: 46px; font-size: 15px; text-decoration: none; }

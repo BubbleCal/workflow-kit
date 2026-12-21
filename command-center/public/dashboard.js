@@ -95,3 +95,42 @@ export function noteIsQuestion(note, mode) {
   return /[?？]|为什么|为何|为啥|啥意思|有啥|能不能|可不可以|想问|问一下|告诉我|怎么|怎样|如何|是否|能否|可否|有没有|是不是|什么|多少|哪[个些里种一]|谁|请问|我想知道|想了解|解释一下|说[明清]一下|没看懂|[吗么呢][。！!\s]*$/u.test(value) ||
     /^(?:why|how|what|which|when|where|who|is|are|does|did|should|could|would|can you explain|could you clarify|please explain)\b/i.test(value);
 }
+
+// Authentication and decision controls must work even when the optional
+// Markdown module or its dependencies cannot load. Never interpret raw HTML.
+export const textRenderer = {
+  blocks: source => String(source ?? ''),
+  plainMarkdown: source => String(source ?? ''),
+  replySections: source => [{body: source}],
+  markdown(source, className = '') {
+    const node = document.createElement('div');
+    node.className = ('md md-plain ' + className).trim();
+    node.textContent = String(source ?? '');
+    return node;
+  }
+};
+
+// Keep session discovery independent of login, polling and mutations. Bound
+// both the request and reading its body. A late response has no side effects.
+export async function initialSession(request, timeoutMs = 10000) {
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('session_timeout'));
+      controller.abort();
+    }, timeoutMs);
+  });
+  async function read() {
+    const response = await request('/api/auth/me', {method: 'GET', credentials: 'same-origin', signal: controller.signal});
+    if (!response.ok) throw new Error('session_unavailable');
+    const me = await response.json();
+    if (typeof me?.authenticated !== 'boolean') throw new Error('session_unavailable');
+    return me;
+  }
+  try {
+    return await Promise.race([read(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

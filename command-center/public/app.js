@@ -1,5 +1,14 @@
-import {nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from './dashboard.js';
-import {blocks, markdown, plainMarkdown, replySections} from './markdown.js';
+import {nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer} from './dashboard.js';
+
+// Upgrade only visible message text when Markdown arrives after the first render.
+let {blocks, markdown, plainMarkdown, replySections} = textRenderer;
+import('./markdown.js').then(renderer => {
+  ({blocks, markdown, plainMarkdown, replySections} = renderer);
+  for (const node of document.querySelectorAll('.md-plain')) {
+    const classes = [...node.classList].filter(c => c !== 'md' && c !== 'md-plain');
+    node.replaceWith(markdown(node.textContent, classes.join(' ')));
+  }
+}).catch(() => { /* Remain in plain text mode. */ });
 
 const state = {
   csrfToken: null,
@@ -187,7 +196,9 @@ function syncThemeColor() {
 
 function toggleTheme() {
   document.body.classList.toggle('light');
-  localStorage.setItem('cc-theme', document.body.classList.contains('light') ? 'light' : 'dark');
+  try {
+    localStorage.setItem('cc-theme', document.body.classList.contains('light') ? 'light' : 'dark');
+  } catch { /* Storage is optional. */ }
   syncThemeColor();
 }
 
@@ -230,6 +241,7 @@ function closeMobileSidebar() {
 }
 
 function showAuthGate() {
+  $('boot-status').classList.add('hidden');
   overviewSeq++;
   clearProgress();
   stopNudges();
@@ -246,6 +258,7 @@ function showAuthGate() {
 }
 
 function showAppShell() {
+  $('boot-status').classList.add('hidden');
   $('auth-gate').classList.add('hidden');
   $('app-shell').classList.remove('hidden');
 }
@@ -3238,11 +3251,21 @@ if (typeof window !== 'undefined' && window.matchMedia) {
 }
 
 // --- Boot ---
-if (localStorage.getItem('cc-theme') === 'light') document.body.classList.add('light');
+try {
+  if (localStorage.getItem('cc-theme') === 'light') document.body.classList.add('light');
+} catch { /* Some mobile browsing contexts deny access to storage. */ }
 syncThemeColor();
 (async () => {
+  $('boot-stage').textContent = '正在检查登录状态';
+  let me;
   try {
-    const me = await api('/api/auth/me');
+    me = await initialSession(window.fetch.bind(window));
+  } catch (error) {
+    $('boot-stage').textContent = error.message === 'session_timeout' ? '登录状态检查超时' : '无法检查登录状态';
+    $('boot-help').textContent = '请确认手机和 Mac mini 在同一局域网，再试一次。';
+    return;
+  }
+  try {
     if (me.authenticated) {
       state.csrfToken = me.csrf_token;
       // Restore selections preserved across OAuth redirect (loadOverview will prune any stale digest).
