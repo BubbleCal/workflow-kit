@@ -1,3 +1,4 @@
+import {checkWebCards} from '../t3/web-card-intake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -937,6 +938,29 @@ test('Command Center server enforces fail-closed HTTPS on LAN, IP allowlist, fix
 
   // Oversized note or edited_draft MUST be rejected (400), NEVER silently truncated!
   const validCard = ov.all_decisions.find(c => c.event_key === 'oss-1:pr-approval');
+  const snapshot = store.getProjectSnapshot('oss');
+  const queued = {...card, event_key: 'updated', web_card: {
+    title: 'Approve publication?', tldr: 'The audience is limited.',
+    sections: [{label: 'Audience', text: 'Reviewers only.'}]
+  }};
+  const next = structuredClone(snapshot.inbox);
+  next.open_decisions.push(queued);
+  const prepared = checkWebCards(snapshot.inbox, next).candidate;
+  const shown = prepared.open_decisions.at(-1);
+  const previousDigest = classifyWebCard(shown).presentation_digest;
+  shown.summary = 'The audience has changed.';
+  store.saveProjectSnapshot('oss', {inbox: prepared});
+  const staleResponse = await fetch(`${base}/api/submissions`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', Cookie: cookie, Origin: base, 'X-CC-CSRF': csrf_token},
+    body: JSON.stringify({selections: [{project_id: 'oss', event_key: shown.event_key,
+      presentation_digest: previousDigest, choice_num: '1'}]})
+  });
+  assert.equal(staleResponse.status, 422);
+  assert.equal((await staleResponse.json()).details[0].reason, 'read_only_card:stale_web_card');
+  assert.equal(sentCalls.length, 0);
+  store.saveProjectSnapshot('oss', {inbox: snapshot.inbox});
+
   const oversizedNoteResp = await fetch(`${base}/api/submissions`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', Cookie: cookie, Origin: base, 'X-CC-CSRF': csrf_token},
@@ -3338,4 +3362,26 @@ test('Gate 2 Step 2A R3 regressions: omitted SSH instance_dir fails closed, seri
   await syncAllProjects([projB], storeB);
   assert.equal(buildWaitingOverviewPayload([projB], storeB).items.length, 0, 'must NOT expose Project A cached excerpt after rebinding alias to Project B');
   assert.equal(buildCompactWaitingSummary([projB], storeB).total_count, 0, 'must NOT expose Project A summary count after rebinding alias to Project B');
+});
+
+test('a queued handoff edit invalidates an existing web selection before claim', t => {
+  const {instanceRoot, kp} = makeTempInstance(t);
+  const queue = {open_decisions: [], pending_completions: []};
+  const proposed = {...queue, open_decisions: [{
+    event_key: 'stale-copy', kind: 'decision', owner_thread_id: 'owner', title: 'Enable feature?',
+    options: [{num: 1, label: 'Approve', action: 'activate'}],
+    web_card: {title: 'Enable feature?', tldr: 'Only new tables are affected.',
+      sections: [{label: 'Scope', text: 'Default for new tables.'}]}
+  }]};
+  const {candidate} = checkWebCards(queue, proposed);
+  const current = candidate.open_decisions[0];
+  const selection = makeSignedEnvelope(kp, {items: [{
+    item_id: 'prior-choice', event_key: current.event_key, owner_thread_id: 'owner',
+    presentation_digest: classifyWebCard(current).presentation_digest, choice_num: '1', choice_label: 'Approve'
+  }]});
+  current.options[0].action = 'activate_existing_too';
+  writeFileSync(join(instanceRoot, 'decision-inbox.json'), JSON.stringify(candidate));
+  const result = claimWebBatch(instanceRoot, selection);
+  assert.equal(result.claimed.length, 0);
+  assert.equal(result.rejected[0].reason, 'read_only_card:stale_web_card');
 });

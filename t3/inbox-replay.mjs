@@ -1,3 +1,4 @@
+import {overlayDraftMatches} from './card-copy.mjs';
 import {hasZeroChoice} from '../guards/handoff-preflight.mjs';
 import {isDeepStrictEqual} from 'node:util';
 
@@ -53,6 +54,7 @@ function replaySingle(activeRef, queues) {
   const hasPresentation = snapshot || Object.keys(frozen).length > 0;
   if (hasPresentation) {
     if (!frozen.options) return verify('incomplete snapshot');
+    if (!overlayDraftMatches(card, frozen, drafts)) return verify('web draft missing or changed');
     if (drafts.some(k => card[k] != null) && !drafts.some(k => frozen[k]))
       return verify('missing presented draft');
     for (const key of ['audience', 'scope', 'numbered_items', 'bundled_members', 'menu']) {

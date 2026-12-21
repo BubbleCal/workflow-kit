@@ -1,5 +1,6 @@
 import {existsSync, readFileSync, statSync} from 'node:fs';
 import {extname, isAbsolute} from 'node:path';
+import {briefCopy, paragraphs} from './card-copy.mjs';
 import {hasZeroChoice} from '../guards/handoff-preflight.mjs';
 
 export const DEFAULT_BATCH_SIZE = 3;
@@ -380,7 +381,9 @@ function renderSection(sec) {
   const label = esc(sec.label ?? sec.title ?? '');
   if (label) parts.push(`<div class="sec-label">${label}</div>`);
   const bodyText = sec.text ?? sec.body;
-  if (bodyText) parts.push(`<div class="sec-text">${esc(bodyText)}</div>`);
+  if (bodyText) for (const line of paragraphs(String(bodyText))) {
+    parts.push(`<div class="sec-text">${esc(line)}</div>`);
+  }
   if (Array.isArray(sec.bullets) && sec.bullets.length > 0) {
     const items = sec.bullets
       .map(b => String(b ?? '').trim())
@@ -414,7 +417,10 @@ function renderCard(card, idx, t, {reserveReplay}) {
   const meta = esc(card.meta ?? '');
   const metaHtml = meta ? `<span class="meta-text">${meta}</span>` : '';
   const title = esc(card.title || t.untitled);
-  const tldr = esc(card.tldr ?? card.summary ?? '');
+  const copy = briefCopy(card.tldr || card.summary || card.question);
+  const tldr = copy.original_lines.length
+    ? copy.original_lines.map(line => `<div class="source-line">${esc(line)}</div>`).join('')
+    : esc(copy.tldr);
 
   const optButtons = options.map(opt => {
     const recTag = opt.recommended ? `<span class="rec-tag">${esc(t.recommended)}</span>` : '';
@@ -625,6 +631,7 @@ export function renderBatchCardsHtml(payload, {lang = 'auto', reserveReplay = tr
   .meta-text { font-size: 11.5px; color: var(--muted-foreground, #71717a); font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); overflow-wrap: anywhere; }
   .expand-chip { font-size: 11.5px; color: var(--muted-foreground, #71717a); white-space: nowrap; padding: 2px 6px; border-radius: 6px; background: var(--secondary, rgba(127,127,127,0.1)); }
   .card-title { font-size: 14.5px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; overflow-wrap: anywhere; }
+  .source-line { max-width: 72ch; white-space: pre-wrap; margin-block: 6px; }
   .card-tldr { font-size: 13px; color: var(--muted-foreground, #52525b); line-height: 1.5; overflow-wrap: anywhere; }
   .card-details { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border, rgba(127,127,127,0.25)); display: flex; flex-direction: column; gap: 10px; }
   .card-details[hidden] { display: none; }

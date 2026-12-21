@@ -2179,3 +2179,53 @@ button.dash-info { color: var(--muted); font-size: 12px; }
   .waiting-active .card-controls { gap: 5px; }
   .wake-desk.running { top: var(--top-height, 80px); }
 }
+
+/* Decisions use a bounded reading column even on a wide project dashboard. */
+.decision-card {
+  width: 100%;
+  max-width: 1060px;
+  align-self: center;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.decision-card .card-title { font-size: 17px; line-height: 1.5; }
+.decision-card .card-tldr {
+  color: var(--text);
+  padding: 10px 14px;
+  background: var(--accent-soft);
+  border-inline-start: 3px solid var(--primary);
+  border-radius: 0 9px 9px 0;
+  font-size: 15px;
+  line-height: 1.65;
+}
+.decision-card .card-options { display: grid; grid-template-columns: minmax(0, 1fr); }
+.decision-card .opt-btn { line-height: 1.55; text-align: left; min-height: 44px; }
+.decision-card :is(.rec-tag, .submitted-tag) { margin-left: auto; flex: none; }
+.decision-card .opt-num { flex: none; }
+.decision-card .card-controls { flex-wrap: wrap; }
+.decision-card .card-links { min-width: 0; }
+.decision-card .card-links a { max-width: 100%; overflow-wrap: anywhere; }
+.decision-card .card-details { gap: 18px; }
+.decision-section { min-width: 0; }
+.decision-section h4 { margin: 0 0 5px; font-size: 14px; }
+.decision-card :is(.sec-text, .sec-list) { max-width: 78ch; font-size: 14px; line-height: 1.68; }
+.decision-card .sec-text { margin: 0; }
+.decision-card .sec-text + .sec-text { margin-top: 8px; }
+.decision-card .sec-list { gap: 6px; }
+.decision-card .visual-box { min-width: 0; }
+.decision-card .data-table { font-variant-numeric: tabular-nums; }
+.decision-card .data-table :is(th, td) { overflow-wrap: normal; }
+.legacy-brief { padding: 10px 0 14px; }
+.source-caption { display: block; color: var(--warning); font-size: 12px; margin-bottom: 6px; }
+.decision-source { border-top: 1px solid var(--border); }
+.decision-source summary { cursor: pointer; padding: 12px 0; font-size: 13px; color: var(--accent); }
+.decision-source .decision-section + .decision-section { margin-top: 16px; }
+@media (max-width: 768px) {
+  .decision-card .card-title { font-size: 16px; }
+  .decision-card .card-tldr { font-size: 14px; }
+  .decision-card .data-table.mobile-cards tbody tr:not(.group-row) td { overflow-wrap: anywhere; }
+  .decision-card .data-table.mobile-cards tbody tr:not(.group-row) td:first-child::before {
+    display: block;
+    max-width: 100%;
+  }
+}

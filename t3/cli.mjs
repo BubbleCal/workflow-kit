@@ -39,6 +39,19 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     }
     output(result);return;
   }
+  if(command==='inbox-check-web-cards'){
+    const instance=option('instance'),file=option('file'),out=option('out');
+    if(!instance || (out && !file))throw Error('Use t3 inbox-check-web-cards --instance <root> [--file <proposed.json> --out <new-file>]');
+    const {checkWebCards}=await import('./web-card-intake.mjs');
+    const live=JSON.parse(readFileSync(join(resolve(instance),'decision-inbox.json'),'utf8'));
+    const proposed=file?JSON.parse(readFileSync(resolve(file),'utf8')):null;
+    if(file && !proposed)throw Error('Expected a proposed inbox');
+    const {report,candidate}=checkWebCards(live,proposed,{backfill:args.includes('--backfill')});
+    if(out && report.ok)writeFileSync(resolve(out),JSON.stringify(candidate,null,2)+'\n',{flag:'wx',mode:0o600});
+    output(report);
+    if(!report.ok)process.exitCode=1;
+    return;
+  }
   if(command==='inbox-render-batch'){
     const file=option('file'),out=option('out'),lang=option('lang')??'auto';
     if(!file)throw Error('Use t3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]');
@@ -84,10 +97,11 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     const {planBatchTopUp,DEFAULT_BATCH_SIZE}=await import('./inbox-batch-cards.mjs');
     const root=resolve(instance);
     const inbox=JSON.parse(readFileSync(join(root,'decision-inbox.json'),'utf8'));
-    let enabled=true,batchSize=DEFAULT_BATCH_SIZE,autoTopUp=true;
+    let enabled=true,batchSize=DEFAULT_BATCH_SIZE,autoTopUp=true,webEnabled=false;
     const wfPath=join(root,'t3-workflow.json');
     if(existsSync(wfPath)){
       const cfg=JSON.parse(readFileSync(wfPath,'utf8'));
+      webEnabled=cfg?.authority?.web_command_center?.enabled===true;
       const bc=cfg?.features?.hub_inbox_batch_cards;
       if(bc&&typeof bc==='object'){
         if(bc.enabled===false)enabled=false;
@@ -98,7 +112,14 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     if(batchSizeRaw!==undefined){
       batchSize=Number(batchSizeRaw);
     }
-    output(planBatchTopUp(inbox,{enabled,batchSize,autoTopUp}));return;
+    const plan=planBatchTopUp(inbox,{enabled,batchSize,autoTopUp});
+    // A full chat batch must not bypass the web intake check. Keep the
+    // slot plan and zero-reply replay independent of the presentation audit.
+    if(webEnabled){
+      const {checkWebCards}=await import('./web-card-intake.mjs');
+      plan.web_card_check=checkWebCards(inbox).report;
+    }
+    output(plan);return;
   }
   if(command==='web-batch-claim'){
     const instance=option('instance'),file=option('file');
@@ -476,6 +497,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 init --instance <root> --file <spec.json>',
     't3 init-general --instance <root> --file <spec.json>',
     't3 inbox-replay --instance <root> [--render-out <cards.html>] [--lang auto|zh|en]',
+    't3 inbox-check-web-cards --instance <root> [--file <proposed.json> --out <new-file> [--backfill]]',
     't3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]',
     't3 inbox-top-up-plan --instance <root> [--batch-size <1..5>]',
     't3 web-batch-claim --instance <root> --file <batch.json>',

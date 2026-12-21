@@ -286,11 +286,42 @@ in `t3-workflow.json` with `enabled: true` and an Ed25519 `public_key_pem`), the
 Unified Hub remains the **single writer** to `decision-inbox.json` and follows
 two lightweight rules:
 
-1. **Pre-translate queued cards on intake (`web_card`)**: whenever a new eligible
-   card enters `open_decisions` or `pending_completions`, populate `item.web_card`
-   with the plain-language translated `title`, `tldr`, `sections`, `charts`,
-   `tables`, `draft`, `links`, and `options` so the Command Center can display
-   all pending cards cleanly without waiting for the top-3 chat batch slot.
+1. **Prepare every decision and completion at intake.** The Hub owns the only
+   inbox write. Do this even when A/B/C are full. Rebuild the presentation on
+   every material update and before first presentation. Keep the owner's
+   evidence intact and put the reader-facing version in `web_card`. Use the
+   same verified copy for chat. Never modify an existing frozen presentation.
+   - Give a short title and a one-line `tldr` of at most 95 Unicode characters.
+     State the actual choice or result, who is affected and the largest material
+     downside alongside the benefit. Do not bury a regression in details.
+   - Use titled `sections` with `text` paragraphs up to 120 characters per line
+     or `bullets` up to 90 characters each. Include applicability, alternatives,
+     uncertainty and evidence. Use `tables: [{title, headers, rows}]` or supported
+     charts for quantitative comparisons. Show scenario, baseline, result,
+     units and direction. Distinguish measured regressions from hypotheses.
+   - Keep each option within 95 characters. Inherit options where possible.
+     When shortening a label keep the exact choice order, number, recommendation,
+     effect, conditions, recipient and scope. Never change action fields.
+     Inherit links, drafts and routing from the canonical item. Do not place a
+     different draft in the overlay. At first presentation freeze any legacy
+     web-only draft (including an object's `text`) verbatim as `presented_draft`.
+     After source drift, inherit the current options. No invented approvals.
+   - Before committing a new or updated item, check the complete proposed
+     inbox against the current one using
+     `node workflow.mjs t3 inbox-check-web-cards --instance <root> --file <candidate.json> --out <new-private-file>`.
+     On failure correct the reported rows. Only use the successful output
+     with its generated source markers. Recheck that the original inbox
+     has not changed, then atomically install the output as the sole writer.
+     If the source moved, rebase and check again. Never stamp a stale copy.
+     The CLI only writes a new file, never the live inbox.
+   - Audit with `node workflow.mjs t3 inbox-check-web-cards --instance <root>`.
+     Also inspect `web_card_check` from `inbox-top-up-plan`, including silent
+     queueing. Repair missing or stale queued copy in the same intake turn.
+     For a presentation-only backlog repair pass `--backfill` with the proposed
+     full inbox. This enforces identical order, non-display content and frozen
+     rows, including frozen items outside active slots. Warnings on historical
+     snapshots do not permit rewriting them. Never trigger a decision or
+     external delivery as a side effect of a readability repair.
 2. **Silent, verified `[WEB_DECISION_BATCH]` execution**:
    - Save the incoming JSON envelope to a temporary file and run
      `node workflow.mjs t3 web-batch-claim --instance <root> --file <tmp.json>`

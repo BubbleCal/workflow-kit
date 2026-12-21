@@ -29,6 +29,7 @@ const state = {
   noteEdits: new Map(),
   pendingRenderMain: false,
   expandedCards: new Set(),
+  openSources: new Set(),
   oauthConfigured: false,
   serverTime: null,
   // Cross-Project Blocking & Waiting Monitor state
@@ -156,6 +157,7 @@ function readOnlyLabel(reason) {
     native_upgrade_proof_required: '工作流升级卡 · 需在 T3 原生回复授权',
     upgrade_missing_target_commit: '升级卡缺少目标版本 commit · 仅预览',
     missing_owner: '缺少规范 owner · 仅预览',
+    stale_web_card: '来源已更新，等待 Hub 重新整理后再提交',
     invalid_card: '卡片格式不完整 · 仅预览',
     not_in_open_queues: '卡片已不在待决队列 · 仅预览'
   };
@@ -918,9 +920,23 @@ function renderTable(tbl) {
   return wrap;
 }
 
+function decisionSection(sec) {
+  const lines = sec.lines || [sec.text ?? sec.body].filter(Boolean);
+  return el('section', {class: 'decision-section'}, [
+    sec.label || sec.title ? el('h4', {text: sec.label || sec.title}) : null,
+    ...lines.map(line => el('p', {class: 'sec-text', text: line})),
+    Array.isArray(sec.bullets) && sec.bullets.length
+      ? el('ul', {class: 'sec-list'}, sec.bullets.map(b => el('li', {text: String(b)}))) : null,
+    sec.table ? renderTable(sec.table) : null,
+    sec.chart ? renderChart(sec.chart) : null
+  ]);
+}
+
 function renderDecisionCard(card) {
   const key = cardKey(card);
   const rawSel = state.selections.get(key) ?? null;
+  const legacy = card.original_lines?.length > 0;
+  const sourceKey = key + '::' + card.presentation_digest;
   const sel = (rawSel && rawSel.presentation_digest === card.presentation_digest) ? rawSel : null;
   const sub = card.submission;
   const isLocked = sub && ['reserved', 'sending', 'dispatched', 'unknown'].includes(sub.status);
@@ -1045,7 +1061,7 @@ function renderDecisionCard(card) {
   if (card.owner_link) links.push(el('a', {href: card.owner_link, text: '原任务线程 ↗'}));
   if (card.side_chat_link) links.push(el('a', {href: card.side_chat_link, text: '自由对话讨论 ↗'}));
   for (const l of card.links || []) {
-    links.push(el('a', {href: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.label}));
+    links.push(el('a', {href: l.url, title: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.label}));
   }
 
   const toggleExpand = () => {
@@ -1058,7 +1074,9 @@ function renderDecisionCard(card) {
     el('button', {
       type: 'button',
       class: 'btn ghost small',
-      text: isExpanded ? '收起详情 ▴' : '展开详情 / 图表 / 草稿 ▾',
+      'aria-expanded': String(isExpanded),
+      text: isExpanded ? '收起详情 ↑' : ['查看详情', card.tables?.length ? `${card.tables.length} 张表` : '',
+        card.charts?.length ? `${card.charts.length} 张图` : '', card.draft || card.draft_preview ? '草稿' : ''].filter(Boolean).join(' · ') + ' ↓',
       onclick: e => {
         e.stopPropagation();
         toggleExpand();
@@ -1082,7 +1100,7 @@ function renderDecisionCard(card) {
     ? (sub.status === 'unknown' ? 'submitted-unknown' : 'submitted')
     : (isConflict ? 'submitted-conflict' : '');
   const cardNode = el('article', {
-    class: `card ${sel ? 'selected' : ''} ${cardStatusCls}`,
+    class: `card decision-card ${sel ? 'selected' : ''} ${cardStatusCls}`,
     onclick: e => {
       if (e.target.closest('button, a, input, textarea, select, label, .card-details')) return;
       if (window.getSelection?.()?.toString().trim()) return;
@@ -1094,10 +1112,13 @@ function renderDecisionCard(card) {
       el('div', {style: 'flex:1;min-width:0'}, [
         el('div', {class: 'card-badges'}, badges),
         el('h3', {class: 'card-title', text: card.title}),
-        card.meta ? el('div', {style: 'font-size:12px;color:var(--muted);margin-bottom:6px', text: card.meta}) : null
+        card.meta && !card.title?.includes(card.meta) ? el('div', {style: 'font-size:12px;color:var(--muted);margin-bottom:6px', text: card.meta}) : null
       ])
     ]),
-    card.tldr ? el('p', {class: 'card-tldr', text: card.tldr}) : null,
+    legacy ? el('div', {class: 'legacy-brief'}, [
+      el('span', {class: 'source-caption', text: '原始说明 · 请核对完整条件'}),
+      ...card.original_lines.map(line => el('p', {class: 'sec-text', text: line}))
+    ]) : card.tldr ? el('p', {class: 'card-tldr', text: card.tldr}) : null,
     el('div', {class: 'card-options'}, optNodes),
     canPick ? (() => {
       const savedNote = state.noteEdits.get(key);
@@ -1169,19 +1190,24 @@ function renderDecisionCard(card) {
 
   if (isExpanded) {
     const details = el('div', {class: 'card-details'});
-    for (const sec of card.sections || []) {
-      const sBox = el('div');
-      const secTitle = sec.label ?? sec.title ?? '';
-      if (secTitle) sBox.appendChild(el('div', {class: 'sec-label', text: secTitle}));
-      const secText = sec.text ?? sec.body ?? '';
-      if (secText) sBox.appendChild(el('div', {class: 'sec-text', text: secText}));
-      if (Array.isArray(sec.bullets) && sec.bullets.length > 0) {
-        sBox.appendChild(el('ul', {class: 'sec-list'}, sec.bullets.map(b => el('li', {text: String(b)}))));
-      }
-      details.appendChild(sBox);
-    }
+    for (const sec of card.sections || []) details.appendChild(decisionSection(sec));
     for (const ch of card.charts || []) details.appendChild(renderChart(ch));
     for (const tbl of card.tables || []) details.appendChild(renderTable(tbl));
+    if (card.draft_preview) {
+      details.appendChild(decisionSection({label: card.draft_preview.label || '草稿原文', text: card.draft_preview.text}));
+    }
+    if (card.source?.length) {
+      const original = el('details', {class: 'decision-source', open: state.openSources.has(sourceKey)}, [
+        el('summary', {text: '核对原始材料'}),
+        ...card.source.map(decisionSection)
+      ]);
+      original.addEventListener('toggle', () => {
+        if (!original.isConnected) return;
+        if (original.open) state.openSources.add(sourceKey);
+        else state.openSources.delete(sourceKey);
+      });
+      details.appendChild(original);
+    }
     if (card.draft) {
       const draftWrap = el('div');
       draftWrap.appendChild(el('div', {class: 'sec-label', text: canPick ? '拟发草稿（可直接编辑后提交）' : '拟发草稿（只读）'}));
@@ -2230,7 +2256,8 @@ function renderMain() {
     else if (state.decisionFilter === 'in_flight') list = list.filter(c => c.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(c.submission.status));
     if (state.search.trim()) {
       const q = state.search.trim().toLowerCase();
-      list = list.filter(c => `${c.title} ${c.tldr} ${c.task_id ?? ''} ${c.event_key}`.toLowerCase().includes(q));
+      list = list.filter(c => [c.title, c.tldr, c.task_id, c.event_key, c.sections, c.tables, c.source, c.options]
+        .some(field => JSON.stringify(field ?? '').toLowerCase().includes(q)));
     }
 
     if (list.length === 0) {

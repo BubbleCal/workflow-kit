@@ -12,6 +12,7 @@ import {
   signWebBatch
 } from '../t3/web-decision-batch.mjs';
 import {sanitizeUrl} from './dashboard-schema.mjs';
+import {briefCopy, paragraphs} from '../t3/card-copy.mjs';
 import {syncAllProjects} from './sync.mjs';
 import {
   buildCompactWaitingSummary,
@@ -135,7 +136,18 @@ export function comparePendingCards(a, b) {
   return String(a.received_at ?? '').localeCompare(String(b.received_at ?? ''));
 }
 
-function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
+function linkCaption(url) {
+  try {
+    const {hostname, pathname} = new URL(url);
+    const pr = pathname.match(/^\/([^/]+)\/([^/]+)\/(pull|issues)\/(\d+)\/?$/);
+    if (hostname === 'github.com' && pr) return `${pr[1]}/${pr[2]} #${pr[4]}`;
+    const ticket = pathname.match(/\/issue\/([A-Z]+-\d+)(?:\/|$)/);
+    if (hostname === 'linear.app' && ticket) return `Linear · ${ticket[1]}`;
+  } catch {}
+  return url;
+}
+
+export function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
   const inbox = snapshot?.inbox;
   if (!inbox) return [];
   const activeBatchMap = new Map();
@@ -160,17 +172,30 @@ function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
         .map(l => {
           if (typeof l === 'string') {
             const url = sanitizeUrl(l);
-            return url ? {label: url.slice(0, 80), url} : null;
+            return url ? {label: linkCaption(url), url} : null;
           }
           if (l && typeof l === 'object') {
             const url = sanitizeUrl(l.url ?? l.href);
-            return url ? {label: String(l.label ?? l.title ?? url).slice(0, 100), url} : null;
+            const label = String(l.label ?? l.title ?? url);
+            return url ? {label: label === url ? linkCaption(url) : label, url} : null;
           }
           return null;
         })
         .filter(Boolean);
 
       // Strip any local image paths from charts/images to guarantee zero arbitrary file exposure.
+      const brief = briefCopy(disp?.tldr ?? raw.tldr ?? raw.summary ?? '');
+      const sections = (disp?.sections || []).map(s => {
+        const sec = typeof s === 'string' ? {text: s} : s;
+        return {label: sec?.label ?? sec?.title, text: sec?.text ?? sec?.body, lines: paragraphs(sec?.text ?? sec?.body),
+          bullets: Array.isArray(sec?.bullets) ? sec.bullets : [],
+          table: sec?.table, chart: ['bar', 'grouped_bar', 'line'].includes(sec?.chart?.type) ? sec.chart : null};
+      });
+      const shown = new Set([disp?.tldr, ...(disp?.sections || []).map(s => s?.text ?? s?.body)]);
+      const source = [['原始摘要', disp?.summary], ['原始背景', disp?.background], ['原始影响说明', disp?.prod_impact]]
+        .filter(([, value]) => typeof value === 'string' && value && !shown.has(value))
+        .map(([label, value]) => ({label, lines: paragraphs(value)}));
+      const preview = Object.values(disp?.drafts ?? {}).find(v => typeof v?.text === 'string');
       const safeCharts = (Array.isArray(disp?.charts) ? disp.charts : []).filter(
         c => c && typeof c === 'object' && (c.type === 'bar' || c.type === 'grouped_bar' || c.type === 'line')
       );
@@ -201,11 +226,15 @@ function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
         read_only_reason: classified.read_only_reason,
         presentation_digest: classified.presentation_digest,
         title: disp?.title ?? raw.title ?? raw.task_id ?? raw.event_key,
-        tldr: disp?.tldr ?? raw.tldr ?? raw.summary ?? '',
+        // Preserve complete text for tabs opened before the server upgrade.
+        tldr: brief.tldr || brief.original_lines.join(''),
+        original_lines: brief.original_lines,
+        source,
+        draft_preview: preview ? {label: preview.label, text: preview.text} : null,
         badge: disp?.badge ?? raw.badge ?? null,
         badge_tone: disp?.badge_tone ?? raw.badge_tone ?? 'neutral',
         meta: disp?.meta ?? raw.meta ?? raw.task_id ?? null,
-        sections: disp?.sections ?? [],
+        sections,
         charts: safeCharts,
         tables: Array.isArray(disp?.tables) ? disp.tables : [],
         draft: disp?.primary_draft ?? null,

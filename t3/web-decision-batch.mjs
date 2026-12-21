@@ -3,6 +3,7 @@ import {closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, st
 import {dirname, join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {parseBundleReply} from '../guards/blocked-tasks.mjs';
+import {overlayDraftMatches} from './card-copy.mjs';
 import {hasZeroChoice} from '../guards/handoff-preflight.mjs';
 
 export const MAX_BATCH_LIFETIME_MS = 15 * 60 * 1000; // 15 minutes max signed payload lifetime
@@ -39,6 +40,13 @@ export function canonicalJson(value) {
 
 export function sha256Hex(input) {
   return createHash('sha256').update(input).digest('hex');
+}
+
+// Keep queued copy tied to its source, independently of the signed display.
+// Queue timestamps, priority and other bookkeeping do not change the source.
+export function webCardSourceId(item) {
+  const fields = ['event_key', 'owner_thread_id', 'latest_revision_ids', ...VERSION_FIELDS, ...EFFECTIVE_DISPLAY_FIELDS];
+  return sha256Hex(canonicalJson(Object.fromEntries(fields.map(k => [k, item[k]]))));
 }
 
 export function normalizeCommitSha(value) {
@@ -240,6 +248,9 @@ export function buildEffectiveCardView(item) {
   const hasPresentation = Boolean(snapshot) || Object.keys(frozen).length > 0;
   if (hasPresentation) {
     if (!frozen.options) return {ok: false, reason: 'incomplete snapshot: missing presented_options'};
+    if (!overlayDraftMatches(item, frozen, DRAFT_ALIASES)) {
+      return {ok: false, reason: 'incomplete snapshot: web draft missing or changed'};
+    }
     if (DRAFT_ALIASES.some(k => item[k] != null) && !DRAFT_ALIASES.some(k => frozen[k])) {
       return {ok: false, reason: 'incomplete snapshot: missing presented draft'};
     }
@@ -261,9 +272,11 @@ export function buildEffectiveCardView(item) {
   }
 
   const optRes = normalizeRichOptions(view.options, {reserveReplay: true});
-  if (!optRes.ok) {
-    return {ok: false, reason: optRes.reason, view};
-  }
+  // An informational completion can have no choices. Resolve its prose
+  // normally but never issue an actionable display or digest for it.
+  const informational = !optRes.ok && (view.options == null ||
+    (Array.isArray(view.options) && view.options.length === 0));
+  if (!optRes.ok && !informational) return {ok: false, reason: optRes.reason, view};
 
   const effectiveTitle = text(view.title)
     ? view.title
@@ -329,7 +342,7 @@ export function buildEffectiveCardView(item) {
     links: Array.isArray(view.links) ? view.links : [],
     drafts: draftsObj,
     primary_draft: primaryDraft,
-    options: optRes.options,
+    options: optRes.options ?? [],
     menu: view.menu ?? null,
     audience: view.audience ?? null,
     scope: view.scope ?? null,
@@ -340,6 +353,7 @@ export function buildEffectiveCardView(item) {
     impacted_threads: Array.isArray(view.impacted_threads) ? view.impacted_threads : []
   };
 
+  if (informational) return {ok: false, reason: optRes.reason, view, display_only: effectiveDisplay};
   const versions = {};
   for (const vk of VERSION_FIELDS) {
     if (item[vk] !== undefined) {
@@ -534,8 +548,12 @@ export function classifyWebCard(item, {inbox = null} = {}) {
     }
   }
 
-  const viewRes = buildEffectiveCardView(effectiveItem);
-  const baseDisplay = viewRes.ok ? viewRes.effective_display : null;
+  const frozen = effectiveItem.presented_snapshot != null ||
+    EFFECTIVE_DISPLAY_FIELDS.some(k => ('presented_' + k) in effectiveItem);
+  const staleCopy = !frozen && effectiveItem.web_card_source != null &&
+    (!record(effectiveItem.web_card) || effectiveItem.web_card_source !== webCardSourceId(effectiveItem));
+  const viewRes = buildEffectiveCardView(staleCopy ? {...effectiveItem, web_card: null} : effectiveItem);
+  const baseDisplay = viewRes.ok ? viewRes.effective_display : (viewRes.display_only ?? null);
   const baseOptions = viewRes.ok ? viewRes.options : [];
   const digest = viewRes.ok ? viewRes.presentation_digest : null;
   const ownerThreadId = text(effectiveItem.owner_thread_id) ? effectiveItem.owner_thread_id.trim() : null;
@@ -559,6 +577,7 @@ export function classifyWebCard(item, {inbox = null} = {}) {
   });
 
   if (activeConflict) return ro(activeConflict);
+  if (staleCopy) return ro('stale_web_card');
   if (!ownerThreadId) return ro('missing_owner');
   if (!viewRes.ok) {
     return ro(`invalid_presentation:${viewRes.reason}`);
