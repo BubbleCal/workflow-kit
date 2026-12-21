@@ -965,7 +965,8 @@ export class CommandCenterStore {
     snoozedUntil = null,
     snoozeHours = null,
     expectedPolicyHash = null,
-    expectedSyncSeq = null
+    expectedSyncSeq = null,
+    rejectActionsSince = null
   }) {
     const t = this.now();
     const clientRequestId = `cc-wait:${actionId}`;
@@ -998,6 +999,14 @@ export class CommandCenterStore {
         };
       }
 
+      // Do not fan out another nudge after a newer standalone action.
+      if (rejectActionsSince !== null && this.db.prepare(`
+        SELECT 1 FROM waiting_actions WHERE project_id = ? AND thread_id = ?
+          AND status IN ('completed', 'reconciled_manual') AND updated_at >= ? LIMIT 1
+      `).get(projectId, threadId, rejectActionsSince)) {
+        this.db.exec('ROLLBACK');
+        return {ok: false, conflict: true, reason: 'stuck_already_handled'};
+      }
       if (expectedSyncSeq !== null && expectedSyncSeq !== undefined) {
         const ps = this.db.prepare('SELECT applied_sync_seq FROM project_snapshots WHERE project_id = ?').get(projectId);
         if (!ps || ps.applied_sync_seq !== expectedSyncSeq) {

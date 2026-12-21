@@ -42,3 +42,29 @@ export function mobileColumns(columns) {
     return !hasStatus && i <= 3 ? 'row-stat' : 'row-field';
   });
 }
+
+// Only consider the rows in the user's current search and project scope.
+// The server independently revalidates every candidate before dispatch.
+export function nudgeSkipReason(item, project, busy) {
+  if (item.category !== 'stuck_dead_wait') return '非疑似死等';
+  if (!project?.synced_at || project.sync_error || item.evidence_incomplete ||
+      !Number.isFinite(Date.parse(item.updated_at))) return '需重新扫描';
+  if (item.snoozed) return '已静音';
+  if (item.direct_send_blocked || item.inbox_decisions?.length ||
+      item.wake_sources?.some(s => s.kind === 'waiting_input')) return '等待你处理';
+  if (busy || ['sending','reserved'].includes(item.latest_action?.status)) return '操作中';
+  if (item.latest_action?.status === 'unknown') return '需人工核对';
+  if (['completed','reconciled_manual'].includes(item.latest_action?.status) &&
+      item.latest_action.updated_at >= Date.parse(item.updated_at)) return '已处理';
+  return '';
+}
+
+// Transport error codes may be numeric. The dispatch receipt, when present,
+// determines whether a send could already have reached the owner.
+export function nudgeErrorStatus(err) {
+  if (!err.status || err.data?.status === 'unknown' ||
+      ['action_outcome_unknown_ack_required', 'action_dispatch_outcome_unknown'].includes(err.message)) {
+    return 'check';
+  }
+  return err.status === 409 ? 'skipped' : 'failed';
+}

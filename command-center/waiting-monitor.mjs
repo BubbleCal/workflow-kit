@@ -1395,6 +1395,51 @@ export function buildCompactWaitingSummary(projects, store) {
   return {stuck_count, attention_count, total_count, by_project};
 }
 
+// A timer or PR watch can change without changing a thread's updatedAt.
+// Read both list-only fields and current schedules for each independent nudge.
+async function readWakeEvidence(project, transport, client, tid, now) {
+  let cursor;
+  for (let page = 0; page < 25; page++) {
+    const result = await transport.listThreads(project, {cursor, limit: 100, settled: false, client});
+    const listed = result.threads.find(t => t.threadId === tid);
+    if (listed) {
+      const tasks = await transport.listScheduledTasks(project, {client});
+      const schedules = indexActiveSchedulesByThread(tasks, now());
+      if (!schedules.available || schedules.byThread.has(tid)) return null;
+      return listed;
+    }
+    cursor = normalizeCursorValue(result.nextCursor);
+    if (cursor === null) break;
+  }
+  return null;
+}
+
+function stillStuck(project, store, policy, listed, read, expected, nowMs) {
+  const tid = read.thread.threadId;
+  const snap = store.getWaitingSnapshot(project.id);
+  if (!snap?.synced_at || snap.sync_error || snap.policy_error || snap.policy_hash !== policy.policy_hash) return false;
+  const seen = snap.payload?.items?.find(it => it.thread_id === tid);
+  if (seen?.category !== 'stuck_dead_wait' || seen.updated_at !== expected ||
+      seen.snoozed || seen.direct_send_blocked || seen.evidence_incomplete) return false;
+  if (!listed || read.thread.updatedAt !== expected || !Array.isArray(read.items) || !isBusinessThreadEligible(listed, policy, project).eligible ||
+      matchesExcludeIds(listed, policy.exclude_ids)) return false;
+  const excerpt = extractThreadReadExcerpt(read);
+  if (PAUSED_HOLD_RE.test(excerpt.last_message_full + ' ' + excerpt.last_user_excerpt)) return false;
+  if (read.items.some(it => (it?.role === 'user' || it?.type === 'user_message') &&
+      PAUSED_HOLD_RE.test(it.text || ''))) return false;
+  const reconciled = reconcileThreadWithLive(listed, extractLiveThreadState(read.thread));
+  for (const t of [listed, reconciled]) {
+    if (t.projectId !== project.project_id || t.updatedAt !== expected || t.status !== seen.status ||
+        t.snoozed || t.waitingForInput || t.pendingRequestCount > 0 || t.blockedOnThreadWait ||
+        !Array.isArray(t.pendingBackgroundTasks) || !Array.isArray(t.pullRequests)) return false;
+    const sources = analyzeBackgroundAndPrs(t);
+    if (sources.activeNonMonitorBg.length || sources.watchedOpenPrs.length) return false;
+    const current = classifyWaitingThread(t, {project, excerpt, readVerified: true, schedulesAvailable: true, nowMs});
+    if (current.category !== 'stuck_dead_wait') return false;
+  }
+  return true;
+}
+
 function formatNudgeMessage(note) {
   const lines = [
     '[COMMAND_CENTER_NUDGE]',
@@ -1423,6 +1468,7 @@ export async function executeWaitingAction(project, store, transport, {
   note = null,
   snoozeHours = 24,
   clientActionId = null,
+  expectedStuckAt = null,
   runSsh,
   now = () => Date.now()
 }) {
@@ -1452,6 +1498,15 @@ export async function executeWaitingAction(project, store, transport, {
     return {status: 503, body: {error: 'transport_not_configured'}};
   }
 
+  const stuckOnly = expectedStuckAt !== null;
+  if (stuckOnly) {
+    if (action !== 'nudge' || cleanNote || parseIsoMs(expectedStuckAt) === null) {
+      return {status: 400, body: {error: 'invalid_stuck_version'}};
+    }
+    // The receipt is already scoped by project and thread. Share it across
+    // browser tabs, interrupted batches and retries of this exact version.
+    clientActionId = 'stuck:' + parseIsoMs(expectedStuckAt);
+  }
   const effectiveClientActionId = typeof clientActionId === 'string' && clientActionId.trim()
     ? clientActionId.trim().slice(0, 128)
     : randomUUID();
@@ -1599,6 +1654,7 @@ export async function executeWaitingAction(project, store, transport, {
     return verifySyncResultAndPersist(syncRes, syncSeq);
   });
 
+  let listed;
   const validateLiveNativeRead = (liveRead, policy, extraReadForExcl = null) => {
     const liveThread = liveRead?.thread;
     if (!liveThread || liveThread.threadId !== tid) {
@@ -1628,11 +1684,18 @@ export async function executeWaitingAction(project, store, transport, {
         return {status: 409, body: {error: 'thread_confidential_excluded'}};
       }
     }
+    if (stuckOnly && !stillStuck(project, store, policy, listed, liveRead, expectedStuckAt, now())) {
+      return {status: 409, body: {error: 'stuck_evidence_changed'}};
+    }
     return null;
   };
 
   const client = transport.createClient(project, {allowWrites: true});
   const actionId = randomUUID();
+  const prepareNudge = async () => {
+    listed = await readWakeEvidence(project, transport, client, tid, now).catch(() => null);
+    return listed && listed.updatedAt === expectedStuckAt;
+  };
   let resv;
 
   if (project.host !== 'ssh') {
@@ -1640,6 +1703,7 @@ export async function executeWaitingAction(project, store, transport, {
     // 1) Fast-fail synchronous local policy + Hub guard BEFORE touching T3 MCP
     const auth1 = runLocalAuthSync();
     if (!auth1.ok) return {status: auth1.status, body: auth1.body};
+    if (stuckOnly && !await prepareNudge()) return {status: 409, body: {error: 'stuck_evidence_changed'}};
 
     // 2) Single live native thread read (3-message window)
     let liveRead;
@@ -1670,6 +1734,7 @@ export async function executeWaitingAction(project, store, transport, {
       snoozedUntil,
       snoozeHours: normalizedSnoozeHours,
       expectedPolicyHash: auth2.policy.policy_hash,
+      rejectActionsSince: stuckOnly ? parseIsoMs(expectedStuckAt) : null,
       expectedSyncSeq: auth2.appliedSyncSeq
     });
   } else {
@@ -1677,6 +1742,7 @@ export async function executeWaitingAction(project, store, transport, {
     // 1) Initial live remote policy + Hub Decision Guard check BEFORE native read
     const auth1 = await fetchSshAuth();
     if (!auth1.ok) return {status: auth1.status, body: auth1.body};
+    if (stuckOnly && !await prepareNudge()) return {status: 409, body: {error: 'stuck_evidence_changed'}};
 
     // 2) Live pre-mutation native `readThread` verification (3-message window)
     let liveRead1;
@@ -1732,6 +1798,7 @@ export async function executeWaitingAction(project, store, transport, {
       snoozedUntil,
       snoozeHours: normalizedSnoozeHours,
       expectedPolicyHash: freshPolicy.policy_hash,
+      rejectActionsSince: stuckOnly ? parseIsoMs(expectedStuckAt) : null,
       expectedSyncSeq: auth2.appliedSyncSeq
     });
   }

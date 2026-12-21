@@ -1,4 +1,4 @@
-import {mobileColumns, projectSnapshot, queueScope, queueTotal} from './dashboard.js';
+import {nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from './dashboard.js';
 
 const state = {
   csrfToken: null,
@@ -45,6 +45,9 @@ const state = {
   waitingActionIds: new Map(),
   waitingConfirmSettle: new Set(),
   waitingBusy: new Set(),
+  batch: null,
+  foldedLanes: new Set(),
+  expandedRows: new Set(),
   waitingRequestSeq: 0,
   waitingLoading: false,
   waitingRefreshing: false,
@@ -216,6 +219,8 @@ function closeMobileSidebar() {
 }
 
 function showAuthGate() {
+  stopNudges();
+  state.batch = null;
   closeMobileSidebar();
   closeDrawer();
   document.body.classList.remove('has-submit-bar');
@@ -457,7 +462,123 @@ async function loadWaiting({refresh = false} = {}) {
   }
 }
 
+function stopNudges() {
+  if (state.batch) state.batch.stop = true;
+}
+
+function paintNudges() {
+  if (state.activeTab !== 'waiting') return;
+  if ($('content').contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') {
+    state.pendingRenderMain = true;
+    return;
+  }
+  renderMain();
+}
+
+async function nudgeVisible(targets, scope) {
+  if (!targets.length || state.batch?.running || state.waitingRefreshing || state.waitingError) return;
+  const batch = {running: true, scope, total: targets.length, results: new Map(), stop: false};
+  state.batch = batch;
+  // Reserve all targets locally before the first await. No later filter change,
+  // scan or navigation can add a target to this click.
+  for (const item of targets) state.waitingBusy.add(waitingKey(item));
+  paintNudges();
+  try {
+    for (const item of targets) {
+      if (batch.stop || state.batch !== batch) break;
+      let status, reason;
+      try {
+        const result = await api('/api/waiting/nudge-stuck', {
+          method: 'POST',
+          body: {project_id: item.project_id, thread_id: item.thread_id, expected_stuck_at: item.updated_at}
+        });
+        if (result.ok === true && result.status === 'completed') {
+          status = result.replayed ? 'skipped' : 'sent';
+          reason = result.replayed ? '此前已发送' : '已发唤醒核查';
+        } else {
+          status = 'check';
+          reason = '投递中，请核对';
+        }
+      } catch (err) {
+        status = nudgeErrorStatus(err);
+        reason = status === 'check' ? '结果不确定，请核对线程' : humanizeWaitingActionError(err);
+        if (err.status === 401 || err.status === 403 || !err.status) batch.stop = true;
+      }
+      batch.results.set(waitingKey(item), {status, reason, version: item.updated_at});
+      paintNudges();
+    }
+  } finally {
+    for (const item of targets) state.waitingBusy.delete(waitingKey(item));
+    batch.running = false;
+    if (state.batch === batch) {
+      paintNudges();
+      if (state.activeTab === 'waiting') await loadWaiting();
+      await loadOverview().catch(() => {});
+    }
+  }
+}
+
+function renderNudgeBar(visible, projects) {
+  const batch = state.batch;
+  const candidates = visible.filter(it => it.category === 'stuck_dead_wait' &&
+    (state.selectedProject === 'all' || it.project_id === state.selectedProject));
+  const byProject = new Map(projects.map(p => [p.project_id, p]));
+  const targets = [];
+  const skips = new Map();
+  for (const item of candidates) {
+    const key = waitingKey(item);
+    const result = batch?.results.get(key);
+    const handled = result?.version === item.updated_at && result.status === 'sent';
+    const reason = handled ? '已处理' : nudgeSkipReason(item, byProject.get(item.project_id), state.waitingBusy.has(key));
+    if (reason) skips.set(reason, (skips.get(reason) || 0) + 1);
+    else targets.push(item);
+  }
+  const scope = state.projects.find(p => p.id === state.selectedProject)?.name || '全部项目';
+  const label = [scope, state.waitingHideReadonly ? '不含只读审查' : '含只读审查',
+    state.search.trim() ? '当前搜索结果' : null].filter(Boolean).join(' · ');
+  const bar = el('section', {class: 'wake-desk' + (batch?.running ? ' running' : ''), 'aria-label': '批量唤醒'}, [ribbon()]);
+  if (batch) {
+    const n = status => [...batch.results.values()].filter(r => r.status === status).length;
+    const done = batch.results.size;
+    const stopped = !batch.running && done < batch.total;
+    const summary = [`已发 ${n('sent')}`, `跳过 ${n('skipped')}`, `失败 ${n('failed')}`, `待核对 ${n('check')}`];
+    if (stopped) summary.push(`未发 ${batch.total - done}`);
+    bar.appendChild(el('div', {class: 'wake-run'}, [
+      el('div', {'aria-live': 'polite'}, [
+        el('strong', {text: `${batch.running ? '逐项核查' : stopped ? '已停止' : '核查结束'}  ${done} / ${batch.total}`}),
+        el('small', {text: batch.scope}),
+        el('span', {text: summary.join(' · ')})
+      ]),
+      el('button', {class: 'btn ghost', type: 'button', disabled: batch.running && batch.stop,
+        text: batch.running ? batch.stop ? '停止中…' : '停止后续' : '收起结果',
+        onclick: () => {
+          if (batch.running) stopNudges();
+          else state.batch = null;
+          paintNudges();
+        }}),
+      el('progress', {max: batch.total, value: done, 'aria-label': '已核查'})
+    ]));
+    if (batch.running || (candidates.length && !targets.length)) return bar;
+  }
+  if (!candidates.length) return batch ? bar : null;
+  const disabled = !targets.length || state.waitingRefreshing || Boolean(state.waitingError);
+  const skipped = [...skips].map(([why, count]) => `${why} ${count}`).join(' · ');
+  bar.appendChild(el('div', {class: 'wake-start'}, [
+    el('div', {}, [
+      el('strong', {text: `${candidates.length} 项疑似死等`}),
+      el('small', {text: label}),
+      skipped ? el('small', {text: skipped}) : null
+    ]),
+    el('button', {class: 'btn primary wake-all', type: 'button', disabled,
+      text: `一键唤醒全部 · ${targets.length}`, title: '逐条核对后发送核查指令，仅限当前筛选中的疑似死等',
+      onclick: () => nudgeVisible(targets, label)})
+  ]));
+  return bar;
+}
+
 function humanizeWaitingActionError(err) {
+  if (err.message === 'stuck_evidence_changed') return '状态或唤醒源已变化，或证据不全，已跳过';
+  if (err.message === 'stuck_already_handled') return '已处理，未重复发送';
   const code = String(err?.message || '');
   if (code === 'pending_hub_decision_use_inbox') return '该线程有待你拍板的 Hub 决策卡，请点击「去待决中心」走签名决策通道';
   if (code === 'pending_hub_decision_unresolved') return '该项目存在未解析的 Hub 待决卡，为避免越过 Hub 授权已拒绝直发，请先在待决中心或 Hub 核对';
@@ -579,6 +700,12 @@ function selectProject(projectId, {scrollTop = true, skipIfSame = false} = {}) {
   state.waitingDataScope = null;
   state.waitingError = null;
   if (reselect && projectId !== 'all' && state.activeTab === 'dashboard') {
+    for (const key of state.foldedLanes) {
+      if (JSON.parse(key)[0].startsWith(projectId + '::')) state.foldedLanes.delete(key);
+    }
+    for (const key of state.expandedRows) {
+      if (JSON.parse(key)[0].startsWith(projectId + '::')) state.expandedRows.delete(key);
+    }
     state.dashboardViews.delete(projectId);
     for (const map of [state.boardStages, state.boardLayouts, state.expandedFilters]) {
       for (const key of map.keys()) if (key.startsWith(projectId + '::')) map.delete(key);
@@ -613,9 +740,10 @@ async function switchTab(tabName) {
   closeMobileSidebar();
   // Render immediately from preloaded cache (0ms), then refresh quietly in background!
   renderMain();
-  if (isMobileViewport() || tabName === 'dashboard') {
-    window.scrollTo({top: 0, behavior: 'instant'});
+  if (state.selectedProject === 'all') {
+    $('mobile-project-strip').scrollLeft = 0;
   }
+  window.scrollTo({top: 0, behavior: 'instant'});
   if (state.activeTab === 'waiting') {
     loadWaiting({refresh: false}).catch(() => {});
   } else if (state.activeTab === 'dashboard') {
@@ -692,7 +820,7 @@ function renderNav() {
       const activeChip = strip.querySelector('.proj-chip.active');
       if (activeChip && strip.scrollWidth > strip.clientWidth) {
         const targetLeft = Math.max(0, activeChip.offsetLeft - (strip.clientWidth - activeChip.offsetWidth) / 2);
-        strip.scrollTo({left: targetLeft, behavior: 'smooth'});
+        strip.scrollLeft = targetLeft;
       }
     } else {
       strip.scrollLeft = prevStripScrollLeft;
@@ -1186,7 +1314,7 @@ function queueLinks(snapshots, project = null) {
   return el('div', {class: project ? 'queue-links' : 'queue-totals'}, queues.map(([kind, label, tone]) => {
     const {count, covered} = queueTotal(snapshots, kind);
     const n = count ?? '—';
-    const coverage = !project && covered < snapshots.length ? `仅 ${covered}/${snapshots.length} 个项目` : '';
+    const coverage = !project && covered < snapshots.length ? `覆盖 ${covered}/${snapshots.length}` : '';
     return el('button', {
       type: 'button', class: `queue-link tone-${n > 0 ? tone : 'neutral'}`,
       'aria-label': `${project?.name || '全部项目'} · ${label} ${n} ${coverage}`,
@@ -1199,14 +1327,54 @@ function queueLinks(snapshots, project = null) {
   }));
 }
 
+// A folded ribbon drawn in the header only. No network assets or animation.
+function ribbon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 480 180');
+  svg.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'ribbon');
+  for (let i = 0; i < 38; i++) {
+    const path = document.createElementNS(ns, 'path');
+    const t = i / 37;
+    path.setAttribute('d', `M -20 ${185 - t * 96} C 150 ${190 - t * 48} 175 ${-83 + t * 340} 300 ${36 + t * 80} S 462 ${270 - t * 380} 524 ${55 - t * 110}`);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', i < 17 ? '#aabcff' : '#f1c8ff');
+    path.setAttribute('stroke-width', i % 7 ? '0.8' : '1.5');
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+function sectionLabel(name, count) {
+  return el('div', {class: 'section-label'}, [
+    el('h2', {text: name}), el('span', {text: String(count).padStart(2, '0')})
+  ]);
+}
+
 function renderPortfolio(content) {
   const snapshots = state.projects.map(p => projectSnapshot(p, state.waitingSummary));
   if (!snapshots.length) {
     content.appendChild(el('div', {class: 'empty-state', text: '暂无项目'}));
     return;
   }
-  content.appendChild(queueLinks(snapshots));
-  content.appendChild(el('div', {class: 'portfolio-caption', text: '疑似死等含只读审查 · 需关注仅统计业务任务 · 数字可点开查看'}));
+  const total = queueTotal(snapshots, 'stuck');
+  content.appendChild(el('section', {class: 'overview-cover'}, [
+    ribbon(),
+    el('div', {class: 'cover-top'}, [
+      el('strong', {text: '项目总览'}),
+      el('span', {text: `${snapshots.length} PROJECTS  /  ${dashboardTime(state.serverTime || Date.now())}`})
+    ]),
+    queueLinks(snapshots)
+  ]));
+  content.appendChild(el('div', {class: 'portfolio-caption', text: '疑似死等含只读审查，需关注仅统计业务任务'}));
+  const projectHead = sectionLabel('我的项目', snapshots.length);
+  if (total.count > 0) projectHead.appendChild(el('button', {
+    type: 'button', class: 'stuck-link', text: `处理 ${total.count} 项疑似死等 ↗`,
+    onclick: () => openQueue('all', 'stuck')
+  }));
+  content.appendChild(projectHead);
   const grid = el('div', {class: 'portfolio-grid'});
   for (const snapshot of snapshots) {
     const {project: p, scannedAt} = snapshot;
@@ -1251,7 +1419,7 @@ function renderDashboardBlock(block, blockKey = 'b0') {
   if (block.type === 'kpi_strip') {
     return el('div', {class: 'dashboard-kpis'}, [
       block.title ? el('div', {class: 'sec-label', style: 'margin-bottom:8px', text: block.title}) : null,
-      el('div', {class: 'kpi-strip', 'data-scroll-key': blockKey}, (block.items || []).map(it => el('button', {
+      el('div', {class: 'kpi-strip' + (block.items.length <= 4 ? ' fits' : ''), 'data-scroll-key': blockKey}, (block.items || []).map(it => el('button', {
         type: 'button', class: `kpi-card tone-${it.tone || 'neutral'}`,
         onclick: () => openDrawer(it.label, it.sub || '', [], String(it.value))
       }, [
@@ -1299,7 +1467,10 @@ function renderDashboardBlock(block, blockKey = 'b0') {
       class: 'filter-select stage-select', 'aria-label': '查看阶段',
       onchange: e => {
         const column = lanes[Number(e.target.value)];
-        if (column) state.boardStages.set(blockKey, {id: column.id, index: Number(e.target.value)});
+        if (column) {
+          state.boardStages.set(blockKey, {id: column.id, index: Number(e.target.value)});
+          state.foldedLanes.delete(JSON.stringify([blockKey, column.id, Number(e.target.value)]));
+        }
         else state.boardStages.delete(blockKey);
         renderMain();
       }
@@ -1333,40 +1504,90 @@ function renderDashboardBlock(block, blockKey = 'b0') {
       wrap.appendChild(el('div', {class: 'filter-pills'}, pills));
     }
 
-    const board = el('div', {class: `kanban-board${list || selected >= 0 ? ' as-list' : ''}`, 'data-scroll-key': `${blockKey}::kanban-board`});
+    const asList = list || selected >= 0;
+    const board = el('div', {class: `kanban-board${asList ? ' as-list' : ''}`, 'data-scroll-key': `${blockKey}::kanban-board`});
+    const lanesOnScreen = [];
+    const foldAll = el('button', {type: 'button', class: 'fold-all'});
+    function syncFoldAll() {
+      const folded = lanesOnScreen.every(lane => lane.folded());
+      foldAll.textContent = folded ? '全部展开' : '全部折叠';
+      foldAll.onclick = () => {
+        for (const lane of lanesOnScreen) lane.setFolded(!folded);
+        syncFoldAll();
+      };
+    }
     lanes.forEach((col, colIdx) => {
       if (selected >= 0 && selected !== colIdx) return;
+      const laneKey = JSON.stringify([blockKey, col.id, colIdx]);
       const visibleItems = col.items;
-      const itemsNode = visibleItems.length === 0
-        ? el('div', {class: 'kanban-empty', text: '当前筛选下无条目'})
-        : el('div', {class: 'kanban-items', 'data-scroll-key': `${blockKey}::kanban-col::${colIdx}`}, visibleItems.map(it => el('div', {
-            class: 'kanban-item',
-            onclick: () => openDrawer(it.title, it.details || it.subtitle, it.links || [], it.meta || it.badge || '')
-          }, [
-            (it.badge || it.meta) ? el('div', {class: 'kanban-item-top'}, [
-              it.badge ? el('span', {class: `badge tone-${it.tone}`, text: it.badge}) : null,
-              it.meta ? el('span', {class: 'kanban-item-meta', text: it.meta}) : null
-            ]) : null,
-            el('button', {type: 'button', class: 'kanban-item-title', text: it.title || '查看详情'}),
-            it.subtitle ? el('div', {class: 'kanban-item-sub', text: it.subtitle}) : null,
-            it.metrics?.length ? el('div', {class: 'kanban-metrics'}, it.metrics.map(m => el('span', {class: 'metric-chip', text: `${m.label}: ${m.value}`}))) : null,
-            it.links?.length ? el('div', {class: 'kanban-links'}, it.links.slice(0, 2).map(l => el('a', {
-              class: 'direct-link',
-              href: l.url,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              text: `${l.label} ↗`,
-              onclick: e => e.stopPropagation()
-            }))) : null
-          ])));
-      board.appendChild(el('div', {class: `kanban-col tone-${col.tone || 'neutral'}`}, [
-        el('div', {class: 'kanban-col-head'}, [
-          el('span', {text: col.title}),
-          el('span', {class: 'count-pill', text: visibleItems.length})
-        ]),
-        itemsNode
-      ]));
+      const itemsNode = el('div', {class: 'kanban-items', 'data-scroll-key': laneKey});
+      const head = el('button', {type: 'button', class: 'kanban-col-head'}, [
+        el('span', {class: 'lane-index', text: String(colIdx + 1).padStart(2, '0')}),
+        el('span', {text: col.title}),
+        el('span', {class: 'count-pill', text: visibleItems.length}),
+        el('span', {class: 'fold-indicator', 'aria-hidden': 'true'})
+      ]);
+      const section = el('section', {class: `kanban-col tone-${col.tone || 'neutral'}`}, [head, itemsNode]);
+      const folded = () => itemsNode.classList.contains('hidden');
+      const setFolded = (closed, save = true) => {
+        if (save) {
+          if (closed) state.foldedLanes.add(laneKey);
+          else state.foldedLanes.delete(laneKey);
+        }
+        itemsNode.classList.toggle('hidden', closed);
+        head.setAttribute('aria-expanded', String(!closed));
+      };
+      head.onclick = () => {
+        const pinned = section.getBoundingClientRect().top < head.getBoundingClientRect().top - 5;
+        setFolded(!folded());
+        syncFoldAll();
+        if (pinned) section.scrollIntoView({block: 'start'});
+      };
+      setFolded(!q && state.foldedLanes.has(laneKey), false);
+      lanesOnScreen.push({folded, setFolded});
+      if (!visibleItems.length) itemsNode.appendChild(el('div', {class: 'kanban-empty', text: '暂无匹配项'}));
+      for (const it of visibleItems) {
+        const rowKey = JSON.stringify([blockKey, col.id, colIdx, it.id || it.title, it.badge]);
+        const showDetails = () => openDrawer(it.title, it.details || it.subtitle, it.links || [], it.meta || it.badge || '');
+        const row = el('article', {class: 'kanban-item'}, [
+          (it.badge || it.meta) ? el('div', {class: 'kanban-item-top'}, [
+            it.badge ? el('span', {class: `badge tone-${it.tone}`, text: it.badge}) : null,
+            it.meta ? el('span', {class: 'kanban-item-meta', text: it.meta}) : null
+          ]) : null,
+          el('button', {type: 'button', class: 'kanban-item-title', text: it.title || '查看详情', onclick: showDetails}),
+          it.subtitle ? el('div', {class: 'kanban-item-sub', text: it.subtitle}) : null,
+          it.metrics?.length ? el('div', {class: 'kanban-metrics'}, it.metrics.map(m =>
+            el('span', {class: 'metric-chip', text: `${m.label}: ${m.value}`}))) : null,
+          it.links?.length ? el('div', {class: 'kanban-links'}, it.links.slice(0, 2).map(l =>
+            el('a', {class: 'direct-link', href: l.url, target: '_blank', rel: 'noopener noreferrer', text: `${l.label} ↗`}))) : null
+        ]);
+        row.onclick = e => {
+          if (!e.target.closest('a, button') && !window.getSelection()?.toString().trim()) showDetails();
+        };
+        if (asList && (it.subtitle || it.metrics?.length || it.title?.length > 36)) {
+          const toggle = el('button', {type: 'button', class: 'row-fold',
+            'aria-label': `展开或收起 ${it.title}`}, [el('span', {class: 'fold-indicator', 'aria-hidden': 'true'})]);
+          const update = () => {
+            const expanded = state.expandedRows.has(rowKey);
+            row.classList.toggle('compact', !expanded);
+            toggle.setAttribute('aria-expanded', String(expanded));
+          };
+          toggle.onclick = () => {
+            if (state.expandedRows.has(rowKey)) state.expandedRows.delete(rowKey);
+            else state.expandedRows.add(rowKey);
+            update();
+          };
+          row.prepend(toggle);
+          update();
+        }
+        itemsNode.appendChild(row);
+      }
+      board.appendChild(section);
     });
+    if (lanesOnScreen.length > 1) {
+      syncFoldAll();
+      wrap.querySelector('.board-tools').appendChild(foldAll);
+    }
     wrap.appendChild(board);
     return wrap;
   }
@@ -1595,6 +1816,7 @@ function renderWaitingCard(item) {
   const isExpanded = state.waitingExpanded.has(key);
   const isComposerOpen = state.waitingComposerOpen.has(key);
   const isBusy = state.waitingBusy.has(key);
+  const outcome = state.batch?.results.get(key);
   const confirmSettle = state.waitingConfirmSettle.has(key);
   const la = item.latest_action;
   const isUnknownLock = la && la.status === 'unknown';
@@ -1678,7 +1900,7 @@ function renderWaitingCard(item) {
     actionBtns.push(el('button', {
       type: 'button',
       class: 'btn primary small',
-      text: `📋 去待决中心 (${item.inbox_decisions?.length || 1})`,
+      text: `去待决中心 (${item.inbox_decisions?.length || 1})`,
       onclick: e => {
         e.stopPropagation();
         state.selectedProject = item.project_id;
@@ -1701,7 +1923,7 @@ function renderWaitingCard(item) {
       type: 'button',
       class: `btn small ${item.category === 'stuck_dead_wait' ? 'primary' : ''}`,
       disabled: isBusy || isUnknownLock,
-      text: isBusy ? '处理中...' : '⚡️ 一键唤醒核查',
+      text: isBusy ? '处理中...' : '唤醒核查',
       title: '向该线程发送非越权核查指令，让 Owner 立即检查最新 PR/CI/依赖状态',
       onclick: e => {
         e.stopPropagation();
@@ -1712,7 +1934,7 @@ function renderWaitingCard(item) {
       type: 'button',
       class: `btn ghost small ${isComposerOpen ? 'active' : ''}`,
       disabled: isBusy || isUnknownLock,
-      text: isComposerOpen ? '收起指令框' : '💬 发指令',
+      text: isComposerOpen ? '收起指令框' : '发指令',
       onclick: e => {
         e.stopPropagation();
         if (state.waitingComposerOpen.has(key)) state.waitingComposerOpen.delete(key);
@@ -1748,7 +1970,7 @@ function renderWaitingCard(item) {
       type: 'button',
       class: 'btn ghost small',
       disabled: isBusy || isUnknownLock,
-      text: '✓ 结案',
+      text: '结案',
       title: '将该线程标记为 Settled（已收尾）',
       onclick: e => {
         e.stopPropagation();
@@ -1762,7 +1984,7 @@ function renderWaitingCard(item) {
     type: 'button',
     class: 'btn ghost small',
     disabled: isBusy || isUnknownLock,
-    text: item.snoozed ? '▶ 取消静音' : '⏸ 静音 24h',
+    text: item.snoozed ? '取消静音' : '静音 24h',
     title: item.snoozed ? '取消线程静音提醒' : '将该线程静音 24 小时（仅静音提醒，不会暂停后台执行）',
     onclick: e => {
       e.stopPropagation();
@@ -1773,7 +1995,7 @@ function renderWaitingCard(item) {
   actionBtns.push(el('button', {
     type: 'button',
     class: 'btn ghost small',
-    text: isExpanded ? '收起 ▴' : '详情 ▾',
+    text: isExpanded ? '收起 ↑' : '详情与操作 ↓',
     onclick: e => {
       e.stopPropagation();
       if (state.waitingExpanded.has(key)) state.waitingExpanded.delete(key);
@@ -1869,18 +2091,20 @@ function renderWaitingCard(item) {
       renderMain();
     }
   }, [
+    outcome && outcome.version === item.updated_at
+      ? el('div', {class: 'wake-outcome ' + outcome.status, text: outcome.reason}) : null,
     actionBanner,
     el('div', {class: 'card-badges'}, badges),
     el('h3', {class: 'card-title', text: item.title}),
     el('div', {class: 'waiting-reason-box'}, [
-      el('div', {class: 'waiting-reason-label', text: '正在等什么'}),
       el('div', {class: 'waiting-reason-text', text: item.waiting_for}),
-      el('div', {class: 'waiting-wake-row'}, wakeChips)
+      isExpanded ? el('div', {class: 'waiting-wake-row'}, wakeChips) : null
     ]),
-    item.last_message_excerpt ? el('p', {class: 'waiting-excerpt', text: `最新进展：${item.last_message_excerpt}`}) : null,
+
     el('div', {class: 'card-controls'}, [
       el('div', {class: 'card-links'}, links),
-      el('div', {class: 'waiting-actions'}, actionBtns)
+      el('div', {class: 'waiting-actions'}, isExpanded || confirmSettle || isComposerOpen
+        ? actionBtns : [actionBtns[0], actionBtns.at(-1)])
     ]),
     composerNode,
     detailsNode
@@ -1892,9 +2116,10 @@ function renderMain() {
   const proj = state.projects.find(p => p.id === state.selectedProject) ?? null;
   const dashboardTab = state.activeTab === 'dashboard';
   const portfolio = dashboardTab && state.selectedProject === 'all';
+  $('app-shell').classList.toggle('waiting-active', state.activeTab === 'waiting');
   $('app-shell').classList.toggle('dashboard-active', dashboardTab);
   $('app-shell').classList.toggle('portfolio-active', portfolio);
-  $('view-title').textContent = proj ? proj.name : portfolio ? '项目总览' : '全部项目';
+  $('view-title').textContent = proj ? proj.name : '全部项目';
 
   const meta = $('view-meta');
   const toolbar = $('toolbar');
@@ -2037,23 +2262,17 @@ function renderMain() {
     }
     const attentionCount = scopedItems.filter(it => it.category !== 'healthy_async').length;
 
-    // Toolbar: category pills + readonly toggle + sort + search + scan button
     const filterOpts = [
-      ['attention', `需关注 (${attentionCount})`],
-      ['stuck_dead_wait', `疑似死等 (${countByCat.stuck_dead_wait})`],
-      ['waiting_user', `等你拍板 (${countByCat.waiting_user})`],
-      ['waiting_prerequisite', `等前置 (${countByCat.waiting_prerequisite})`],
-      ['waiting_external', `等别人/PR (${countByCat.waiting_external})`],
-      ['paused_hold', `已暂停 (${countByCat.paused_hold})`],
-      ['healthy_async', `正常异步 (${countByCat.healthy_async})`],
-      ['all', `全部 (${scopedItems.length})`]
+      ['attention', '需关注', attentionCount], ['stuck_dead_wait', '疑似死等', countByCat.stuck_dead_wait],
+      ['waiting_user', '等你拍板', countByCat.waiting_user], ['waiting_prerequisite', '等前置', countByCat.waiting_prerequisite],
+      ['waiting_external', '等外部', countByCat.waiting_external], ['paused_hold', '已暂停', countByCat.paused_hold],
+      ['healthy_async', '正常异步', countByCat.healthy_async], ['all', '全部', scopedItems.length]
     ];
-    toolbar.appendChild(el('div', {class: 'filter-pills'}, filterOpts.map(([id, label]) => el('button', {
-      type: 'button',
-      class: `pill ${state.waitingFilter === id ? 'active' : ''}`,
-      text: label,
+    toolbar.appendChild(el('div', {class: 'triage-rail'}, filterOpts.map(([id, label, count]) => el('button', {
+      type: 'button', class: 'triage-filter ' + id,
+      'aria-pressed': String(state.waitingFilter === id),
       onclick: () => { state.waitingFilter = id; renderMain(); }
-    }))));
+    }, [el('strong', {text: wd ? count : '–'}), el('span', {text: label})]))));
 
     const toggleCb = el('input', {
       type: 'checkbox',
@@ -2069,23 +2288,29 @@ function renderMain() {
       'aria-label': '排序方式',
       onchange: e => { state.waitingSort = e.target.value; renderMain(); }
     }, [
-      el('option', {value: 'urgency', text: '按紧急度排序', selected: state.waitingSort === 'urgency'}),
-      el('option', {value: 'oldest', text: '按滞留时长（最久优先）', selected: state.waitingSort === 'oldest'}),
-      el('option', {value: 'recent', text: '按最近活跃排序', selected: state.waitingSort === 'recent'})
+      el('option', {value: 'urgency', text: '按紧急度', selected: state.waitingSort === 'urgency'}),
+      el('option', {value: 'oldest', text: '等待最久', selected: state.waitingSort === 'oldest'}),
+      el('option', {value: 'recent', text: '最近活跃', selected: state.waitingSort === 'recent'})
     ]);
 
     toolbar.appendChild(el('div', {class: 'waiting-toolbar-right'}, [
       el('label', {class: 'waiting-toggle', title: '隐藏日常只读 PR/PMC 审查观察线程，聚焦你主导的业务任务'}, [
         toggleCb,
-        el('span', {text: `隐藏只读 PR/PMC 审查${hiddenReadonlyCount > 0 ? ` (${hiddenReadonlyCount})` : ''}`})
+        el('span', {text: `隐藏只读审查${hiddenReadonlyCount > 0 ? ` (${hiddenReadonlyCount})` : ''}`})
       ]),
       sortSel,
       el('input', {
         class: 'search-input',
         type: 'search',
         value: state.search,
-        placeholder: '搜索任务 / PR / 阻塞原因...',
-        oninput: e => { state.search = e.target.value; renderMain(); }
+        placeholder: '搜索任务、PR、原因',
+        'aria-label': '筛选等待任务',
+        oninput: e => {
+          state.search = e.target.value;
+          if (!e.isComposing) renderMain();
+        },
+        oncompositionstart: e => { e.target.dataset.composing = 'true'; },
+        oncompositionend: e => { delete e.target.dataset.composing; state.search = e.target.value; renderMain(); }
       }),
       el('button', {
         type: 'button',
@@ -2096,6 +2321,7 @@ function renderMain() {
       })
     ]));
 
+    if (!wd && state.batch?.running) content.appendChild(renderNudgeBar([], []));
     if (!wd && state.waitingLoading) {
       content.appendChild(el('div', {class: 'empty-state', text: '正在加载各项目等待与阻塞任务...'}));
       return;
@@ -2113,26 +2339,8 @@ function renderMain() {
       return;
     }
 
-    // 6-tile clickable KPI summary strip
-    const kpiDefs = [
-      {id: 'stuck_dead_wait', label: '疑似死等 / 异常', val: countByCat.stuck_dead_wait, tone: countByCat.stuck_dead_wait > 0 ? 'danger' : 'neutral', sub: '无唤醒源或异常中断'},
-      {id: 'waiting_user', label: '等你拍板 / 输入', val: countByCat.waiting_user, tone: countByCat.waiting_user > 0 ? 'warning' : 'neutral', sub: '点击直达待决中心'},
-      {id: 'waiting_prerequisite', label: '等前置 / 上游依赖', val: countByCat.waiting_prerequisite, tone: 'accent', sub: '等待前置任务或上游 PR'},
-      {id: 'waiting_external', label: '等别人 / PR 与 CI', val: countByCat.waiting_external, tone: 'info', sub: '等待审批、回复或 CI'},
-      {id: 'paused_hold', label: '已暂停 / 主动暂缓', val: countByCat.paused_hold, tone: 'neutral', sub: '明确暂缓但尚未结案'},
-      {id: 'healthy_async', label: '后台运行 / 定时中', val: countByCat.healthy_async, tone: 'success', sub: '有活跃后台任务或定时器'}
-    ];
-    content.appendChild(el('div', {class: 'kpi-strip waiting-kpis'}, kpiDefs.map(k => el('div', {
-      class: `kpi-card clickable tone-${k.tone} ${state.waitingFilter === k.id ? 'active' : ''}`,
-      onclick: () => {
-        state.waitingFilter = state.waitingFilter === k.id ? 'attention' : k.id;
-        renderMain();
-      }
-    }, [
-      el('div', {class: 'kpi-label', text: k.label}),
-      el('div', {class: 'kpi-val', text: k.val}),
-      el('div', {class: 'kpi-sub', text: k.sub})
-    ]))));
+    if (state.waitingError) content.appendChild(el('div', {class: 'waiting-banner tone-warning',
+      text: '列表刷新失败，当前显示缓存。请重新扫描后再批量唤醒。'}));
 
     // Diagnostic banners (partial coverage, confidential withheld, schedules unavailable, project sync errors)
     const pStatuses = Array.isArray(wd?.projects) ? wd.projects : [];
@@ -2182,6 +2390,11 @@ function renderMain() {
       return (b.age_hours ?? 0) - (a.age_hours ?? 0);
     });
 
+    const nudgeBar = renderNudgeBar(visible, pStatuses);
+    if (nudgeBar && (wd || !state.batch?.running)) content.appendChild(nudgeBar);
+    if (visible.length > 0 && (!nudgeBar || state.waitingFilter !== 'stuck_dead_wait')) {
+      content.appendChild(sectionLabel(filterOpts.find(([id]) => id === state.waitingFilter)?.[1] || '等待', visible.length));
+    }
     if (visible.length === 0) {
       const emptyMsg = allItems.length === 0
         ? '当前范围下暂无等待或阻塞中的业务线程（若刚启动服务，点击右上角「立即扫描」即可拉取最新状态）。'
@@ -2259,9 +2472,27 @@ function renderMain() {
       rail.scrollLeft = active.offsetLeft - rail.offsetLeft - 8;
     }
     const activeView = dash.views[state.activeDashViewIdx] ?? dash.views[0];
+    const jump = el('nav', {class: 'block-jump', 'data-scroll-key': 'block-jump', 'aria-label': '跳转到看板区块'});
+    const blocks = activeView.blocks.filter(b => ['kanban', 'grouped_table', 'chart_panel'].includes(b.type));
+    let jumpAdded = false;
     (activeView.blocks || []).forEach((block, bIdx) => {
       const node = renderDashboardBlock(block, `${proj.id}::${activeView.id}::${bIdx}`);
-      if (node) content.appendChild(node);
+      if (!node) return;
+      if (blocks.length > 1 && blocks.includes(block)) {
+        if (!jumpAdded) {
+          content.appendChild(jump);
+          jumpAdded = true;
+        }
+        const title = (block.title || block.chart?.title || '明细').split('（')[0];
+        const focus = () => {
+          node.scrollIntoView({block: 'start'});
+          node.focus({preventScroll: true});
+        };
+        node.setAttribute('tabindex', '-1');
+        node.classList.add('jump-target');
+        jump.appendChild(el('button', {type: 'button', text: title, onclick: focus}));
+      }
+      content.appendChild(node);
     });
     return;
   }
@@ -2438,6 +2669,13 @@ function stopRefreshTimer() {
   }
 }
 
+// Sticky section headers follow the actual top bar, including safe areas.
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(([entry]) => {
+    document.documentElement.style.setProperty('--top-height', entry.target.offsetHeight + 'px');
+  }).observe(document.querySelector('.topbar'));
+}
+
 // --- Event Wiring ---
 $('login-form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -2514,6 +2752,7 @@ $('sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
 
 $('btn-logout').addEventListener('click', async () => {
   closeMobileSidebar();
+  stopNudges();
   stopRefreshTimer();
   await api('/api/auth/logout', {method: 'POST'}).catch(() => {});
   state.csrfToken = null;

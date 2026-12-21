@@ -2437,6 +2437,56 @@ test('Command Center HTTP API serves /api/overview waiting_summary, /api/waiting
   const ovData = await ovResp.json();
   assert.equal(ovData.waiting_summary.stuck_count, 1);
   assert.equal(ovData.waiting_summary.by_project['p-http'].stuck_count, 1);
+  // A bulk click must only wake the exact stuck version seen by the user.
+  const wake = (updatedAt = refData.items[0].updated_at, token = csrf) =>
+    fetch(`${base}/api/waiting/nudge-stuck`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Origin: base, Cookie: cookie, 'X-CC-CSRF': token},
+      body: JSON.stringify({project_id: project.id, thread_id: 'th-http-1', expected_stuck_at: updatedAt})
+    });
+  let writes = 0;
+  mockTransport.sendThreadMessage = async () => { writes++; return {ok: true}; };
+  const read = mockTransport.readThread;
+  const list = mockTransport.listThreads;
+  const schedules = mockTransport.listScheduledTasks;
+  const version = refData.items[0].updated_at;
+  const live = async () => (await list()).threads[0];
+  mockTransport.readThread = async () => ({thread: await live(), items: []});
+  assert.equal((await wake(version, 'invalid')).status, 403);
+  assert.equal((await wake(null)).status, 400);
+  assert.equal((await wake('2026-12-19T00:00:00Z')).status, 409);
+  mockTransport.listScheduledTasks = async () => ({tasks: [
+    {boundThreadId: 'th-http-1', nextRunAt: '2026-12-21T13:00:00Z'}
+  ]});
+  assert.equal((await wake()).status, 409);
+  mockTransport.listScheduledTasks = async () => ({});
+  assert.equal((await wake()).status, 409);
+  mockTransport.listScheduledTasks = schedules;
+  for (const change of [
+    {snoozed: true}, {waitingForInput: true}, {pendingRequestCount: 1}, {status: 'running'},
+    {updatedAt: '2026-12-21T10:01:00Z'},
+    {pendingBackgroundTasks: [{kind: 'command', status: 'running'}]},
+    {pullRequests: [{repository: 'example/repo', number: 88, state: 'open', watching: true}]}
+  ]) {
+    mockTransport.readThread = async () => ({thread: {...await live(), ...change}, items: []});
+    assert.equal((await wake()).status, 409, JSON.stringify(change));
+  }
+  mockTransport.readThread = async () => ({thread: await live(), items: [{role: 'user', text: '暂缓推进'}]});
+  assert.equal((await wake()).status, 409);
+  mockTransport.readThread = async () => ({thread: await live(), items: []});
+  const inboxPath = join(instanceDir, 'decision-inbox.json');
+  const originalInbox = readFileSync(inboxPath);
+  writeFileSync(inboxPath, JSON.stringify({schema_version: 2, open_decisions: [
+    {owner_thread_id: 'th-http-1', event_key: 'needs-input', options: [{num: 1, label: 'go'}]}
+  ], pending_completions: []}));
+  assert.equal((await wake()).status, 409);
+  writeFileSync(inboxPath, originalInbox);
+  assert.equal(writes, 0);
+  assert.equal((await wake()).status, 200);
+  assert.equal((await (await wake()).json()).replayed, true);
+  assert.equal(writes, 1);
+  mockTransport.readThread = read;
+
 
   // Nudge action over HTTP succeeds with 200
   const actResp = await fetch(`${base}/api/waiting/action`, {

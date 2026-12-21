@@ -556,7 +556,8 @@ export function createCommandCenterServer({
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/api/waiting/action') {
+    const stuckNudge = pathname === '/api/waiting/nudge-stuck';
+    if (req.method === 'POST' && (pathname === '/api/waiting/action' || stuckNudge)) {
       let body;
       try { body = await readJsonBody(req); } catch (e) { sendJson(res, e.statusCode ?? 400, {error: e.message}); return; }
       const pid = typeof body?.project_id === 'string' ? body.project_id.trim() : '';
@@ -567,8 +568,9 @@ export function createCommandCenterServer({
       }
       const actionRes = await executeWaitingAction(p, store, transport, {
         threadId: body?.thread_id,
-        action: body?.action,
-        note: body?.note ?? null,
+        action: stuckNudge ? 'nudge' : body?.action,
+        expectedStuckAt: stuckNudge ? (body?.expected_stuck_at ?? '') : null,
+        note: stuckNudge ? null : body?.note ?? null,
         snoozeHours: body?.snooze_hours ?? 24,
         clientActionId: body?.client_action_id ?? null,
         runSsh,

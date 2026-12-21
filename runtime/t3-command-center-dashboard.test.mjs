@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mobileColumns, projectSnapshot, queueScope, queueTotal} from '../command-center/public/dashboard.js';
+import {nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal} from '../command-center/public/dashboard.js';
 import {computeWaitingSummary} from '../command-center/waiting-monitor.mjs';
 
 test('portfolio counts distinguish known zero from unavailable snapshots per source', () => {
@@ -46,4 +46,25 @@ test('compact rows retain ticket titles and states, and label numeric rollups', 
   const columns = keys => mobileColumns(keys.map(key => ({key})));
   assert.deepEqual(columns(['ticket', 'title', 'state', 'owner']), ['identifier', 'row-headline', 'row-status', 'row-field']);
   assert.deepEqual(columns(['project', 'active', 'done']), ['identifier', 'row-stat', 'row-stat']);
+});
+
+test('bulk wake eligibility excludes protected, stale and already handled rows', () => {
+  const item = {category: 'stuck_dead_wait', updated_at: '2026-01-01T00:00:00Z'};
+  const scan = {synced_at: 1};
+  assert.equal(nudgeSkipReason(item, scan, false), '');
+  for (const patch of [
+    {category: 'paused_hold'}, {snoozed: true}, {updated_at: null}, {direct_send_blocked: true},
+    {wake_sources: [{kind: 'waiting_input'}]}, {latest_action: {status: 'unknown'}},
+    {latest_action: {status: 'completed', updated_at: Date.parse(item.updated_at)}}
+  ]) assert.ok(nudgeSkipReason({...item, ...patch}, scan, false));
+  assert.ok(nudgeSkipReason(item, scan, true));
+  assert.ok(nudgeSkipReason(item, {...scan, sync_error: 'unavailable'}, false));
+});
+
+test('a timeout receipt requires verification even when the error code is numeric', () => {
+  assert.equal(nudgeErrorStatus({status: 502, message: '23', data: {status: 'unknown', error: 23}}), 'check');
+  assert.equal(nudgeErrorStatus({status: 409, message: 'action_outcome_unknown_ack_required'}), 'check');
+  assert.equal(nudgeErrorStatus(new Error('network unavailable')), 'check');
+  assert.equal(nudgeErrorStatus({status: 409, message: 'stuck_evidence_changed'}), 'skipped');
+  assert.equal(nudgeErrorStatus({status: 502, message: 'live_thread_read_failed'}), 'failed');
 });
