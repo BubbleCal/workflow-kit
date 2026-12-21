@@ -38,7 +38,9 @@ const state = {
   waitingRequestSeq: 0,
   waitingLoading: false,
   waitingRefreshing: false,
-  refreshTimer: null
+  refreshTimer: null,
+  lastStripProject: null,
+  lastRenderScope: null
 };
 
 function safeHref(raw) {
@@ -153,7 +155,60 @@ function readOnlyLabel(reason) {
   return map[reason] || `仅预览 (${reason || 'read_only'})`;
 }
 
+function syncThemeColor() {
+  const meta = $('meta-theme-color');
+  if (!meta) return;
+  meta.setAttribute('content', document.body.classList.contains('light') ? '#f5f7fb' : '#0f1117');
+}
+
+function toggleTheme() {
+  document.body.classList.toggle('light');
+  localStorage.setItem('cc-theme', document.body.classList.contains('light') ? 'light' : 'dark');
+  syncThemeColor();
+}
+
+function isMobileViewport() {
+  return typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width: 900px)').matches;
+}
+
+function syncMobileScrollLock() {
+  const sidebarOpen = Boolean($('sidebar')?.classList.contains('open'));
+  const drawerOpen = Boolean($('detail-drawer') && !$('detail-drawer').classList.contains('hidden'));
+  const locked = sidebarOpen || drawerOpen;
+  document.documentElement.classList.toggle('mobile-scroll-lock', locked);
+  document.body.classList.toggle('mobile-scroll-lock', locked);
+}
+
+function openMobileSidebar() {
+  const sb = $('sidebar');
+  const bd = $('sidebar-backdrop');
+  const btn = $('btn-mobile-menu');
+  if (sb) sb.classList.add('open');
+  if (bd) {
+    bd.classList.remove('hidden');
+    bd.setAttribute('aria-hidden', 'false');
+  }
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+  syncMobileScrollLock();
+}
+
+function closeMobileSidebar() {
+  const sb = $('sidebar');
+  const bd = $('sidebar-backdrop');
+  const btn = $('btn-mobile-menu');
+  if (sb) sb.classList.remove('open');
+  if (bd) {
+    bd.classList.add('hidden');
+    bd.setAttribute('aria-hidden', 'true');
+  }
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  syncMobileScrollLock();
+}
+
 function showAuthGate() {
+  closeMobileSidebar();
+  closeDrawer();
+  document.body.classList.remove('has-submit-bar');
   $('app-shell').classList.add('hidden');
   $('auth-gate').classList.remove('hidden');
   $('login-password').focus();
@@ -171,10 +226,11 @@ async function loadOverview() {
   state.waitingSummary = data.waiting_summary ?? null;
   state.oauthConfigured = Boolean(data.oauth_configured);
   state.serverTime = data.server_time;
+  updateDecisionsBadge();
   updateWaitingBadge();
   const anyTransportMissing = state.projects.some(p => !p.transport_ready);
-  const connectBtn = $('btn-connect-t3');
-  if (connectBtn) {
+  for (const connectBtn of [$('btn-connect-t3'), $('btn-mobile-connect-t3')]) {
+    if (!connectBtn) continue;
     if (anyTransportMissing && state.oauthConfigured) connectBtn.classList.remove('hidden');
     else connectBtn.classList.add('hidden');
   }
@@ -247,12 +303,31 @@ function preloadDashboards() {
   }
 }
 
+function formatBadgeCount(n) {
+  return n > 99 ? '99+' : String(n);
+}
+
+function updateDecisionsBadge() {
+  const mBadge = $('mobile-decisions-badge');
+  if (!mBadge) return;
+  const count = state.selectedProject === 'all'
+    ? state.allDecisions.length
+    : state.allDecisions.filter(c => c.project_id === state.selectedProject).length;
+  if (count > 0) {
+    mBadge.textContent = formatBadgeCount(count);
+    mBadge.className = 'mobile-tab-badge';
+  } else {
+    mBadge.className = 'mobile-tab-badge hidden';
+  }
+}
+
 function updateWaitingBadge() {
   const badge = $('waiting-tab-badge');
-  if (!badge) return;
+  const mBadge = $('mobile-waiting-badge');
   const ws = state.waitingSummary;
   if (!ws) {
-    badge.classList.add('hidden');
+    if (badge) badge.classList.add('hidden');
+    if (mBadge) mBadge.className = 'mobile-tab-badge hidden';
     return;
   }
   const scoped = state.selectedProject !== 'all' && ws.by_project?.[state.selectedProject]
@@ -261,15 +336,28 @@ function updateWaitingBadge() {
   const stuck = Number(scoped?.stuck_count ?? 0);
   const attn = Number(scoped?.attention_count ?? 0);
   if (stuck > 0) {
-    badge.textContent = String(stuck);
-    badge.className = 'tab-badge hot';
-    badge.title = `${stuck} 个任务疑似死等 / 异常停滞`;
+    if (badge) {
+      badge.textContent = String(stuck);
+      badge.className = 'tab-badge hot';
+      badge.title = `${stuck} 个任务疑似死等 / 异常停滞`;
+    }
+    if (mBadge) {
+      mBadge.textContent = formatBadgeCount(stuck);
+      mBadge.className = 'mobile-tab-badge hot';
+    }
   } else if (attn > 0) {
-    badge.textContent = String(attn);
-    badge.className = 'tab-badge';
-    badge.title = `${attn} 个任务处于等待/阻塞状态`;
+    if (badge) {
+      badge.textContent = String(attn);
+      badge.className = 'tab-badge';
+      badge.title = `${attn} 个任务处于等待/阻塞状态`;
+    }
+    if (mBadge) {
+      mBadge.textContent = formatBadgeCount(attn);
+      mBadge.className = 'mobile-tab-badge';
+    }
   } else {
-    badge.classList.add('hidden');
+    if (badge) badge.classList.add('hidden');
+    if (mBadge) mBadge.className = 'mobile-tab-badge hidden';
   }
 }
 
@@ -441,6 +529,68 @@ async function loadSubmissions() {
   state.submissions = data.submissions || [];
 }
 
+function selectProject(projectId, {scrollTop = true, skipIfSame = false} = {}) {
+  if (skipIfSame && projectId === state.selectedProject) {
+    closeMobileSidebar();
+    return;
+  }
+  state.selectedProject = projectId;
+  state.search = '';
+  state.waitingData = null;
+  state.waitingDataScope = null;
+  state.waitingError = null;
+  if (projectId === 'all') {
+    if (state.activeTab === 'dashboard') state.activeTab = 'decisions';
+  } else {
+    state.activeDashViewIdx = 0;
+    state.kanbanFilters = {};
+    state.tableFilters = {};
+    state.tableGroupBy = {};
+  }
+  closeMobileSidebar();
+  updateDecisionsBadge();
+  updateWaitingBadge();
+  renderNav();
+  renderMain();
+  if (scrollTop && isMobileViewport()) {
+    window.scrollTo({top: 0, behavior: 'instant'});
+  }
+  if (state.activeTab === 'dashboard' && projectId !== 'all') {
+    loadDashboard(projectId).catch(() => {});
+  } else if (state.activeTab === 'waiting') {
+    loadWaiting({refresh: false}).catch(() => {});
+  }
+}
+
+async function switchTab(tabName) {
+  if (tabName === 'dashboard' && state.selectedProject === 'all') {
+    const target = state.projects.find(p => p.has_dashboard) || state.projects[0];
+    if (!target) {
+      showToast('暂无可查看的项目看板');
+      return;
+    }
+    state.activeTab = 'dashboard';
+    selectProject(target.id);
+    return;
+  }
+  state.activeTab = tabName;
+  state.search = '';
+  closeMobileSidebar();
+  // Render immediately from preloaded cache (0ms), then refresh quietly in background!
+  renderMain();
+  if (isMobileViewport()) {
+    window.scrollTo({top: 0, behavior: 'instant'});
+  }
+  if (state.activeTab === 'waiting') {
+    loadWaiting({refresh: false}).catch(() => {});
+  } else if (state.activeTab === 'dashboard' && state.selectedProject !== 'all') {
+    loadDashboard(state.selectedProject).catch(() => {});
+  } else if (state.activeTab === 'submissions') {
+    await loadSubmissions();
+    renderMain();
+  }
+}
+
 function renderNav() {
   const nav = $('project-nav');
   nav.innerHTML = '';
@@ -448,18 +598,7 @@ function renderNav() {
   nav.appendChild(el('button', {
     type: 'button',
     class: `nav-item ${state.selectedProject === 'all' ? 'active' : ''}`,
-    onclick: () => {
-      state.selectedProject = 'all';
-      state.search = '';
-      state.waitingData = null;
-      state.waitingDataScope = null;
-      state.waitingError = null;
-      if (state.activeTab === 'dashboard') state.activeTab = 'decisions';
-      updateWaitingBadge();
-      renderNav();
-      renderMain();
-      if (state.activeTab === 'waiting') loadWaiting({refresh: false}).catch(() => {});
-    }
+    onclick: () => selectProject('all')
   }, [
     el('span', {class: 'nav-left'}, [el('span', {class: 'dot'}), el('span', {class: 'nav-name', text: '全部待决'})]),
     el('span', {class: `count-pill ${totalPending > 0 ? 'hot' : ''}`, text: totalPending})
@@ -471,29 +610,58 @@ function renderNav() {
     nav.appendChild(el('button', {
       type: 'button',
       class: `nav-item ${state.selectedProject === p.id ? 'active' : ''}`,
-      onclick: () => {
-        state.selectedProject = p.id;
-        state.search = '';
-        state.activeDashViewIdx = 0;
-        state.kanbanFilters = {};
-        state.tableFilters = {};
-        state.tableGroupBy = {};
-        state.waitingData = null;
-        state.waitingDataScope = null;
-        state.waitingError = null;
-        updateWaitingBadge();
-        renderNav();
-        renderMain();
-        if (state.activeTab === 'dashboard') {
-          loadDashboard(p.id).catch(() => {});
-        } else if (state.activeTab === 'waiting') {
-          loadWaiting({refresh: false}).catch(() => {});
-        }
-      }
+      onclick: () => selectProject(p.id)
     }, [
       el('span', {class: 'nav-left'}, [el('span', {class: dotClass}), el('span', {class: 'nav-name', text: p.name})]),
       el('span', {class: `count-pill ${p.pending_count > 0 ? 'hot' : ''}`, text: p.pending_count})
     ]));
+  }
+
+  // Mobile Topbar active project indicator
+  const activeProj = state.projects.find(p => p.id === state.selectedProject) ?? null;
+  const mLabel = $('mobile-project-label');
+  const mDot = $('mobile-project-dot');
+  if (mLabel) mLabel.textContent = activeProj ? activeProj.name : '全部待决';
+  if (mDot) {
+    mDot.className = activeProj
+      ? (activeProj.sync_error ? 'dot err' : (activeProj.stale ? 'dot stale' : 'dot'))
+      : 'dot';
+  }
+
+  // Mobile 1-tap horizontal project quick-switcher strip
+  const strip = $('mobile-project-strip');
+  if (strip) {
+    const prevStripScrollLeft = strip.scrollLeft;
+    strip.innerHTML = '';
+    const mkChip = (id, label, count, dotCls) => {
+      const isActive = state.selectedProject === id;
+      return el('button', {
+        type: 'button',
+        role: 'tab',
+        'aria-selected': isActive ? 'true' : 'false',
+        class: `proj-chip ${isActive ? 'active' : ''}`,
+        onclick: () => selectProject(id, {skipIfSame: true})
+      }, [
+        dotCls ? el('span', {class: dotCls}) : null,
+        el('span', {text: label}),
+        count > 0 ? el('span', {class: `chip-cnt ${isActive ? '' : 'hot'}`, text: formatBadgeCount(count)}) : null
+      ]);
+    };
+    strip.appendChild(mkChip('all', '全部', totalPending, null));
+    for (const p of state.projects) {
+      const dotCls = p.sync_error ? 'dot err' : (p.stale ? 'dot stale' : 'dot');
+      strip.appendChild(mkChip(p.id, p.name, p.pending_count, dotCls));
+    }
+    if (state.lastStripProject !== state.selectedProject) {
+      state.lastStripProject = state.selectedProject;
+      const activeChip = strip.querySelector('.proj-chip.active');
+      if (activeChip && strip.scrollWidth > strip.clientWidth) {
+        const targetLeft = Math.max(0, activeChip.offsetLeft - (strip.clientWidth - activeChip.offsetWidth) / 2);
+        strip.scrollTo({left: targetLeft, behavior: 'smooth'});
+      }
+    } else {
+      strip.scrollLeft = prevStripScrollLeft;
+    }
   }
 }
 
@@ -568,14 +736,18 @@ function renderTable(tbl) {
   const wrap = el('div', {class: 'visual-box'});
   if (tbl.title) wrap.appendChild(el('div', {class: 'chart-title', text: tbl.title}));
   const tWrap = el('div', {class: 'table-wrap'});
-  const table = el('table', {class: 'data-table'});
-  if (Array.isArray(tbl.headers) && tbl.headers.length > 0) {
-    table.appendChild(el('thead', {}, [el('tr', {}, tbl.headers.map(h => el('th', {text: h})))]));
+  const table = el('table', {class: 'data-table mobile-cards'});
+  const headers = Array.isArray(tbl.headers) ? tbl.headers : [];
+  if (headers.length > 0) {
+    table.appendChild(el('thead', {}, [el('tr', {}, headers.map(h => el('th', {text: h})))]));
   }
   const tbody = el('tbody');
   for (const r of Array.isArray(tbl.rows) ? tbl.rows : []) {
     const cells = Array.isArray(r) ? r : [r];
-    tbody.appendChild(el('tr', {}, cells.map(c => el('td', {text: String(c ?? '')}))));
+    tbody.appendChild(el('tr', {}, cells.map((c, idx) => el('td', {
+      'data-label': headers[idx] ?? '',
+      text: String(c ?? '')
+    }))));
   }
   table.appendChild(tbody);
   tWrap.appendChild(table);
@@ -887,6 +1059,7 @@ function renderDecisionCard(card) {
 }
 
 function openDrawer(title, detailsText, links = [], metaText = '') {
+  closeMobileSidebar();
   $('drawer-title').textContent = title || '详情';
   const body = $('drawer-body');
   body.innerHTML = '';
@@ -897,12 +1070,18 @@ function openDrawer(title, detailsText, links = [], metaText = '') {
     body.appendChild(el('div', {class: 'card-links'}, links.map(l => el('a', {href: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.label}))));
   }
   $('drawer-backdrop').classList.remove('hidden');
-  $('detail-drawer').classList.remove('hidden');
+  const drawer = $('detail-drawer');
+  drawer.classList.remove('hidden');
+  drawer.setAttribute('aria-hidden', 'false');
+  syncMobileScrollLock();
 }
 
 function closeDrawer() {
   $('drawer-backdrop').classList.add('hidden');
-  $('detail-drawer').classList.add('hidden');
+  const drawer = $('detail-drawer');
+  drawer.classList.add('hidden');
+  drawer.setAttribute('aria-hidden', 'true');
+  syncMobileScrollLock();
 }
 
 function tagMatches(tags, key, wanted) {
@@ -982,12 +1161,12 @@ function renderDashboardBlock(block, blockKey = 'b0') {
       wrap.appendChild(el('div', {class: 'filter-pills'}, pills));
     }
 
-    const board = el('div', {class: 'kanban-board'});
-    for (const col of block.columns || []) {
+    const board = el('div', {class: 'kanban-board', 'data-scroll-key': `${blockKey}::kanban-board`});
+    (block.columns || []).forEach((col, colIdx) => {
       const visibleItems = (col.items || []).filter(it => matchesOtherFilters(it));
       const itemsNode = visibleItems.length === 0
         ? el('div', {class: 'kanban-empty', text: '当前筛选下无条目'})
-        : el('div', {class: 'kanban-items'}, visibleItems.map(it => el('div', {
+        : el('div', {class: 'kanban-items', 'data-scroll-key': `${blockKey}::kanban-col::${colIdx}`}, visibleItems.map(it => el('div', {
             class: 'kanban-item',
             onclick: () => openDrawer(it.title, it.details || it.subtitle, it.links || [], it.meta || it.badge || '')
           }, [
@@ -1014,7 +1193,7 @@ function renderDashboardBlock(block, blockKey = 'b0') {
         ]),
         itemsNode
       ]));
-    }
+    });
     wrap.appendChild(board);
     return wrap;
   }
@@ -1147,7 +1326,7 @@ function renderDashboardBlock(block, blockKey = 'b0') {
       groups.get(g).push(r);
     }
     const tWrap = el('div', {class: 'table-wrap'});
-    const table = el('table', {class: 'data-table'});
+    const table = el('table', {class: 'data-table mobile-cards'});
     table.appendChild(el('thead', {}, [el('tr', {}, (block.columns || []).map(c => el('th', {text: c.label})))]));
     const tbody = el('tbody');
     if (rows.length === 0) {
@@ -1166,9 +1345,10 @@ function renderDashboardBlock(block, blockKey = 'b0') {
             class: 'clickable',
             onclick: () => openDrawer(r.title, r.details, r.links || [], curGroupKey ? rowGroupValue(r, curGroupKey, activeFilters) : (r.group || ''))
           }, (block.columns || []).map((c, idx) => {
-            const val = r.cells?.[c.key] ?? '';
+            const rawVal = r.cells?.[c.key];
+            const val = rawVal === null || rawVal === undefined ? '' : String(rawVal);
             if (idx === 0 && r.links?.length > 0) {
-              return el('td', {}, [el('div', {class: 'cell-with-link'}, [
+              return el('td', {'data-label': c.label}, [el('div', {class: 'cell-with-link'}, [
                 el('span', {text: val}),
                 el('a', {
                   class: 'row-link-chip',
@@ -1182,9 +1362,10 @@ function renderDashboardBlock(block, blockKey = 'b0') {
               ])]);
             }
             if (c.key === 'state' || c.key === 'status' || c.key === 'disposition') {
-              return el('td', {}, [el('span', {class: `badge tone-${r.tone || 'neutral'}`, text: val})]);
+              if (!val.trim()) return el('td', {'data-label': c.label});
+              return el('td', {'data-label': c.label}, [el('span', {class: `badge tone-${r.tone || 'neutral'}`, text: val})]);
             }
-            return el('td', {text: val});
+            return el('td', {'data-label': c.label, text: val});
           })));
         }
       }
@@ -1296,9 +1477,14 @@ function renderWaitingCard(item) {
         state.activeTab = 'decisions';
         state.decisionFilter = 'all';
         state.search = '';
+        closeMobileSidebar();
+        updateDecisionsBadge();
         updateWaitingBadge();
         renderNav();
         renderMain();
+        if (isMobileViewport()) {
+          window.scrollTo({top: 0, behavior: 'instant'});
+        }
       }
     }));
   } else {
@@ -1497,6 +1683,28 @@ function renderMain() {
   $('view-title').textContent = proj ? proj.name : '全部待决（跨项目）';
 
   const meta = $('view-meta');
+  const toolbar = $('toolbar');
+  const content = $('content');
+  const renderScope = `${state.selectedProject}::${state.activeTab}::${state.activeDashViewIdx}`;
+  const sameScope = state.lastRenderScope === renderScope;
+  const savedMetaScrollLeft = sameScope ? meta.scrollLeft : 0;
+  const savedKeyedScrolls = new Map();
+  const savedToolbarPillScrolls = [];
+  const savedContentPillScrolls = [];
+  if (sameScope) {
+    for (const node of content.querySelectorAll('[data-scroll-key]')) {
+      const k = node.getAttribute('data-scroll-key');
+      if (k) savedKeyedScrolls.set(k, {left: node.scrollLeft, top: node.scrollTop});
+    }
+    for (const node of toolbar.querySelectorAll('.filter-pills')) {
+      savedToolbarPillScrolls.push(node.scrollLeft);
+    }
+    for (const node of content.querySelectorAll('.filter-pills')) {
+      savedContentPillScrolls.push(node.scrollLeft);
+    }
+  }
+  state.lastRenderScope = renderScope;
+
   meta.innerHTML = '';
   if (proj) {
     meta.appendChild(el('span', {text: `同步: ${fmtTime(proj.synced_at)}`}));
@@ -1513,15 +1721,39 @@ function renderMain() {
     btn.classList.toggle('active', tabName === state.activeTab);
     if (tabName === 'dashboard') btn.classList.toggle('hidden', !proj);
   }
+  const mTabbar = $('mobile-tabbar');
+  if (mTabbar) {
+    for (const btn of mTabbar.querySelectorAll('.mobile-tab')) {
+      const tabName = btn.getAttribute('data-tab');
+      const isAct = tabName === state.activeTab;
+      btn.classList.toggle('active', isAct);
+      if (isAct) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    }
+  }
 
-  const toolbar = $('toolbar');
-  const content = $('content');
   const prevSearchFocused = document.activeElement && toolbar.contains(document.activeElement) && document.activeElement.classList.contains('search-input');
   const prevSelStart = prevSearchFocused ? document.activeElement.selectionStart : null;
   const prevSelEnd = prevSearchFocused ? document.activeElement.selectionEnd : null;
   toolbar.innerHTML = '';
   content.innerHTML = '';
-  const restoreSearchFocus = () => {
+  const restoreViewState = () => {
+    if (sameScope) {
+      meta.scrollLeft = savedMetaScrollLeft;
+      for (const node of content.querySelectorAll('[data-scroll-key]')) {
+        const saved = savedKeyedScrolls.get(node.getAttribute('data-scroll-key'));
+        if (saved) {
+          node.scrollLeft = saved.left;
+          node.scrollTop = saved.top;
+        }
+      }
+      toolbar.querySelectorAll('.filter-pills').forEach((node, idx) => {
+        if (idx < savedToolbarPillScrolls.length) node.scrollLeft = savedToolbarPillScrolls[idx];
+      });
+      content.querySelectorAll('.filter-pills').forEach((node, idx) => {
+        if (idx < savedContentPillScrolls.length) node.scrollLeft = savedContentPillScrolls[idx];
+      });
+    }
     if (!prevSearchFocused) return;
     const inp = toolbar.querySelector('.search-input');
     if (inp) {
@@ -1529,6 +1761,8 @@ function renderMain() {
       try { if (prevSelStart !== null) inp.setSelectionRange(prevSelStart, prevSelEnd ?? prevSelStart); } catch {}
     }
   };
+
+  try {
 
   if (state.activeTab === 'decisions') {
     let list = proj ? state.allDecisions.filter(c => c.project_id === proj.id) : state.allDecisions;
@@ -1565,7 +1799,6 @@ function renderMain() {
     } else {
       for (const c of list) content.appendChild(renderDecisionCard(c));
     }
-    restoreSearchFocus();
     return;
   }
 
@@ -1651,7 +1884,6 @@ function renderMain() {
 
     if (!wd && state.waitingLoading) {
       content.appendChild(el('div', {class: 'empty-state', text: '正在加载各项目等待与阻塞任务...'}));
-      restoreSearchFocus();
       return;
     }
     if (!wd && state.waitingError) {
@@ -1664,7 +1896,6 @@ function renderMain() {
           onclick: () => loadWaiting({refresh: false})
         })
       ]));
-      restoreSearchFocus();
       return;
     }
 
@@ -1677,7 +1908,7 @@ function renderMain() {
       {id: 'paused_hold', label: '已暂停 / 主动暂缓', val: countByCat.paused_hold, tone: 'neutral', sub: '明确暂缓但尚未结案'},
       {id: 'healthy_async', label: '后台运行 / 定时中', val: countByCat.healthy_async, tone: 'success', sub: '有活跃后台任务或定时器'}
     ];
-    content.appendChild(el('div', {class: 'kpi-strip'}, kpiDefs.map(k => el('div', {
+    content.appendChild(el('div', {class: 'kpi-strip waiting-kpis'}, kpiDefs.map(k => el('div', {
       class: `kpi-card clickable tone-${k.tone} ${state.waitingFilter === k.id ? 'active' : ''}`,
       onclick: () => {
         state.waitingFilter = state.waitingFilter === k.id ? 'attention' : k.id;
@@ -1745,7 +1976,6 @@ function renderMain() {
     } else {
       for (const it of visible) content.appendChild(renderWaitingCard(it));
     }
-    restoreSearchFocus();
     return;
   }
 
@@ -1781,7 +2011,6 @@ function renderMain() {
       const node = renderDashboardBlock(block, `${proj.id}::${activeView.id}::${bIdx}`);
       if (node) content.appendChild(node);
     });
-    restoreSearchFocus();
     return;
   }
 
@@ -1803,6 +2032,9 @@ function renderMain() {
         })))
       ]));
     }
+  }
+  } finally {
+    restoreViewState();
   }
 }
 
@@ -1837,7 +2069,7 @@ function humanizeSubmitError(err) {
 }
 
 async function startT3OAuth() {
-  const btns = [$('btn-connect-t3'), $('btn-connect-t3-bar')].filter(Boolean);
+  const btns = [$('btn-connect-t3'), $('btn-mobile-connect-t3'), $('btn-connect-t3-bar')].filter(Boolean);
   for (const b of btns) {
     b.disabled = true;
     b.dataset.origText = b.textContent;
@@ -1864,6 +2096,7 @@ async function startT3OAuth() {
 function renderSubmitBar() {
   const bar = $('submit-bar');
   const count = state.selections.size;
+  document.body.classList.toggle('has-submit-bar', count > 0);
   if (count === 0) {
     bar.classList.add('hidden');
     return;
@@ -1975,24 +2208,16 @@ $('login-form').addEventListener('submit', async e => {
   }
 });
 
-for (const btn of $('main-tabs').querySelectorAll('.tab')) {
-  btn.addEventListener('click', async () => {
-    state.activeTab = btn.getAttribute('data-tab');
-    state.search = '';
-    // Render immediately from preloaded cache (0ms), then refresh quietly in background!
-    renderMain();
-    if (state.activeTab === 'waiting') {
-      loadWaiting({refresh: false}).catch(() => {});
-    } else if (state.activeTab === 'dashboard' && state.selectedProject !== 'all') {
-      loadDashboard(state.selectedProject).catch(() => {});
-    } else if (state.activeTab === 'submissions') {
-      await loadSubmissions();
-      renderMain();
-    }
-  });
-}
-
-$('btn-sync').addEventListener('click', async () => {
+async function runManualSync() {
+  const syncBtn = $('btn-sync');
+  const mSyncBtn = $('btn-mobile-sync');
+  if (syncBtn?.disabled || mSyncBtn?.disabled) return;
+  closeMobileSidebar();
+  if (syncBtn) syncBtn.disabled = true;
+  if (mSyncBtn) {
+    mSyncBtn.disabled = true;
+    mSyncBtn.classList.add('spinning');
+  }
   try {
     await api('/api/sync', {method: 'POST'});
     if (state.activeTab === 'waiting') await loadWaiting({refresh: true});
@@ -2002,15 +2227,42 @@ $('btn-sync').addEventListener('click', async () => {
     showToast('已刷新全部项目状态');
   } catch (err) {
     showToast(`刷新失败: ${err.message}`);
+  } finally {
+    if (syncBtn) syncBtn.disabled = false;
+    if (mSyncBtn) {
+      mSyncBtn.disabled = false;
+      mSyncBtn.classList.remove('spinning');
+    }
   }
-});
+}
+
+for (const btn of $('main-tabs').querySelectorAll('.tab')) {
+  btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+}
+if ($('mobile-tabbar')) {
+  for (const btn of $('mobile-tabbar').querySelectorAll('.mobile-tab')) {
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+  }
+}
+
+$('btn-sync').addEventListener('click', runManualSync);
+$('btn-mobile-sync')?.addEventListener('click', runManualSync);
 
 $('btn-theme').addEventListener('click', () => {
-  document.body.classList.toggle('light');
-  localStorage.setItem('cc-theme', document.body.classList.contains('light') ? 'light' : 'dark');
+  toggleTheme();
+  closeMobileSidebar();
 });
+$('btn-mobile-theme')?.addEventListener('click', toggleTheme);
+
+$('btn-mobile-menu')?.addEventListener('click', () => {
+  if ($('sidebar')?.classList.contains('open')) closeMobileSidebar();
+  else openMobileSidebar();
+});
+$('btn-sidebar-close')?.addEventListener('click', closeMobileSidebar);
+$('sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
 
 $('btn-logout').addEventListener('click', async () => {
+  closeMobileSidebar();
   stopRefreshTimer();
   await api('/api/auth/logout', {method: 'POST'}).catch(() => {});
   state.csrfToken = null;
@@ -2029,12 +2281,26 @@ $('btn-clear-sel').addEventListener('click', () => {
 
 $('btn-submit-sel').addEventListener('click', submitSelections);
 $('btn-connect-t3').addEventListener('click', startT3OAuth);
+$('btn-mobile-connect-t3')?.addEventListener('click', startT3OAuth);
 $('btn-connect-t3-bar').addEventListener('click', startT3OAuth);
 $('drawer-close').addEventListener('click', closeDrawer);
 $('drawer-backdrop').addEventListener('click', closeDrawer);
 
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    closeDrawer();
+    closeMobileSidebar();
+  }
+});
+if (typeof window !== 'undefined' && window.matchMedia) {
+  const desktopMq = window.matchMedia('(min-width: 901px)');
+  const onDesktopChange = e => { if (e.matches) closeMobileSidebar(); };
+  if (typeof desktopMq.addEventListener === 'function') desktopMq.addEventListener('change', onDesktopChange);
+}
+
 // --- Boot ---
 if (localStorage.getItem('cc-theme') === 'light') document.body.classList.add('light');
+syncThemeColor();
 (async () => {
   try {
     const me = await api('/api/auth/me');
