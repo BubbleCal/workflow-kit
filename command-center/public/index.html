@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f1117" id="meta-theme-color" />
+  <meta name="theme-color" content="#101519" id="meta-theme-color" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Workflow Command Center</title>
@@ -30,7 +30,7 @@
       <div class="sidebar-header">
         <div>
           <div class="logo">Command Center</div>
-          <div class="logo-sub">跨项目决策总台 · Mac mini</div>
+          <div class="logo-sub">项目与决策工作台</div>
         </div>
         <button id="btn-sidebar-close" class="btn ghost small mobile-only" type="button" aria-label="关闭项目菜单">关闭</button>
       </div>
@@ -56,7 +56,7 @@
               <line x1="3" y1="18" x2="21" y2="18" />
             </svg>
             <span id="mobile-project-dot" class="dot"></span>
-            <span id="mobile-project-label" class="mobile-project-label">全部待决</span>
+            <span id="mobile-project-label" class="mobile-project-label">全部项目</span>
             <svg class="ico chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="6 9 12 15 18 9" />
             </svg>
@@ -78,13 +78,13 @@
           </div>
         </div>
         <div class="topbar-left">
-          <h1 id="view-title">全部待决</h1>
+          <h1 id="view-title">全部项目</h1>
           <div id="view-meta" class="view-meta"></div>
         </div>
         <div class="topbar-tabs" id="main-tabs">
           <button class="tab active" data-tab="decisions" type="button">待决中心</button>
           <button class="tab" data-tab="waiting" type="button">阻塞与等待 <span id="waiting-tab-badge" class="tab-badge hidden"></span></button>
-          <button class="tab" data-tab="dashboard" type="button">项目看板</button>
+          <button class="tab" data-tab="dashboard" type="button">看板</button>
           <button class="tab" data-tab="submissions" type="button">提交记录</button>
         </div>
       </header>

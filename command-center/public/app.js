@@ -1,3 +1,5 @@
+import {mobileColumns, projectSnapshot, queueScope, queueTotal} from './dashboard.js';
+
 const state = {
   csrfToken: null,
   selectedProject: 'all', // 'all' or project.id
@@ -7,6 +9,14 @@ const state = {
   projects: [],
   allDecisions: [],
   dashboards: new Map(),
+  dashboardSearchOpen: false,
+  dashboardErrors: new Set(),
+  dashboardSync: new Map(),
+  dashboardViews: new Map(),
+  expandedFilters: new Set(),
+  collapsedGroups: new Set(),
+  boardLayouts: new Map(),
+  boardStages: new Map(),
   submissions: [],
   activeDashViewIdx: 0,
   kanbanFilters: {},
@@ -158,7 +168,7 @@ function readOnlyLabel(reason) {
 function syncThemeColor() {
   const meta = $('meta-theme-color');
   if (!meta) return;
-  meta.setAttribute('content', document.body.classList.contains('light') ? '#f5f7fb' : '#0f1117');
+  meta.setAttribute('content', document.body.classList.contains('light') ? '#f4f6f7' : '#101519');
 }
 
 function toggleTheme() {
@@ -219,9 +229,18 @@ function showAppShell() {
   $('app-shell').classList.remove('hidden');
 }
 
-async function loadOverview() {
+let overviewSeq = 0;
+async function loadOverview({forceDashboards = false} = {}) {
+  const seq = ++overviewSeq;
   const data = await api('/api/overview');
+  if (seq !== overviewSeq) return;
   state.projects = data.projects || [];
+  for (const id of state.dashboards.keys()) {
+    if (!state.projects.some(p => p.id === id && p.has_dashboard)) {
+      state.dashboards.delete(id);
+      state.dashboardSync.delete(id);
+    }
+  }
   state.allDecisions = data.all_decisions || [];
   state.waitingSummary = data.waiting_summary ?? null;
   state.oauthConfigured = Boolean(data.oauth_configured);
@@ -270,37 +289,55 @@ async function loadOverview() {
   renderSubmitBar();
   $('sync-status').textContent = `最近同步 ${fmtTime(Date.now())}`;
   // Warm all project dashboards quietly in the background so switching to「项目看板」is instant!
-  preloadDashboards();
+  const loads = preloadDashboards(forceDashboards);
+  if (forceDashboards) await loads;
 }
 
 const dashInFlight = new Map();
 
-async function loadDashboard(projectId) {
+async function loadDashboard(projectId, force = false) {
   if (!projectId || projectId === 'all') return null;
-  if (dashInFlight.has(projectId)) return await dashInFlight.get(projectId);
+  const sync = state.projects.find(project => project.id === projectId)?.synced_at;
+  const current = dashInFlight.get(projectId);
+  if (!force && current && current.sync === sync) return current.promise;
+  // A manual sync or a new snapshot supersedes any older request, even on failure.
+  const request = {sync};
   const p = api(`/api/projects/${encodeURIComponent(projectId)}/dashboard`)
     .then(data => {
-      const hadPrev = state.dashboards.has(projectId);
-      const prev = state.dashboards.get(projectId);
-      const next = data.dashboard ?? null;
-      state.dashboards.set(projectId, next);
-      if (state.activeTab === 'dashboard' && state.selectedProject === projectId &&
-          (!hadPrev || prev?.updated_at !== next?.updated_at)) {
-        renderMain();
-      }
-      return next;
+      if (dashInFlight.get(projectId) !== request) return null;
+      if (data.project_id !== projectId) throw new Error('dashboard_project_mismatch');
+      if (!state.projects.some(x => x.id === projectId && x.has_dashboard)) return null;
+      state.dashboardErrors.delete(projectId);
+      state.dashboardSync.set(projectId, data.synced_at);
+      state.dashboards.set(projectId, data.dashboard ?? null);
+      return data.dashboard;
     })
-    .finally(() => { dashInFlight.delete(projectId); });
-  dashInFlight.set(projectId, p);
+    .catch(err => {
+      if (dashInFlight.get(projectId) !== request) return null;
+      state.dashboardErrors.add(projectId);
+      state.dashboards.delete(projectId);
+      throw err;
+    })
+    .finally(() => {
+      if (dashInFlight.get(projectId) !== request) return;
+      dashInFlight.delete(projectId);
+      if (state.activeTab === 'dashboard' && ['all', projectId].includes(state.selectedProject)) renderMain();
+    });
+  request.promise = p;
+  dashInFlight.set(projectId, request);
   return await p;
 }
 
-function preloadDashboards() {
+function preloadDashboards(force = false) {
+  const loads = [];
   for (const p of state.projects) {
-    if (p.has_dashboard && !state.dashboards.has(p.id) && !dashInFlight.has(p.id)) {
-      loadDashboard(p.id).catch(() => {});
+    const visible = state.activeTab === 'dashboard' && ['all', p.id].includes(state.selectedProject);
+    const stale = state.dashboardSync.get(p.id) !== p.synced_at;
+    if (p.has_dashboard && (!state.dashboards.has(p.id) || (visible && (force || stale)))) {
+      loads.push(loadDashboard(p.id, force && visible));
     }
   }
+  return Promise.allSettled(loads);
 }
 
 function formatBadgeCount(n) {
@@ -375,19 +412,17 @@ async function loadWaiting({refresh = false} = {}) {
     const data = refresh
       ? await api('/api/waiting/refresh', {method: 'POST', body: pid === 'all' ? {} : {project_id: pid}})
       : await api(pid === 'all' ? '/api/waiting' : `/api/waiting?project_id=${encodeURIComponent(pid)}`);
+    // A scan also syncs the inbox. Refresh both queues from the server's
+    // compact per-project summaries, even if the user left while scanning.
+    const changed = data.projects?.some(p => {
+      const prev = state.waitingSummary?.by_project?.[p.project_id];
+      return p.synced_at !== prev?.synced_at || p.sync_error !== prev?.sync_error;
+    });
+    if (refresh || changed) await loadOverview().catch(() => {});
     if (reqId !== state.waitingRequestSeq) return null; // Drop stale response after project switch
     state.waitingData = data;
     state.waitingDataScope = pid;
     state.waitingError = null;
-    if (data?.summary && state.selectedProject === 'all' && state.waitingSummary) {
-      state.waitingSummary = {
-        ...state.waitingSummary,
-        stuck_count: data.summary.stuck_count,
-        attention_count: data.summary.attention_count,
-        total_count: data.summary.business_total
-      };
-      updateWaitingBadge();
-    }
     const activeEl = document.activeElement;
     const isTypingInContent = activeEl && $('content')?.contains(activeEl) &&
       (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
@@ -534,57 +569,57 @@ function selectProject(projectId, {scrollTop = true, skipIfSame = false} = {}) {
     closeMobileSidebar();
     return;
   }
+  const reselect = state.selectedProject === projectId;
   state.selectedProject = projectId;
+  state.waitingRequestSeq++;
+  state.waitingLoading = state.waitingRefreshing = false;
   state.search = '';
+  state.dashboardSearchOpen = false;
   state.waitingData = null;
   state.waitingDataScope = null;
   state.waitingError = null;
-  if (projectId === 'all') {
-    if (state.activeTab === 'dashboard') state.activeTab = 'decisions';
-  } else {
-    state.activeDashViewIdx = 0;
-    state.kanbanFilters = {};
-    state.tableFilters = {};
-    state.tableGroupBy = {};
+  if (reselect && projectId !== 'all' && state.activeTab === 'dashboard') {
+    state.dashboardViews.delete(projectId);
+    for (const map of [state.boardStages, state.boardLayouts, state.expandedFilters]) {
+      for (const key of map.keys()) if (key.startsWith(projectId + '::')) map.delete(key);
+    }
+    for (const key of state.collapsedGroups) {
+      if (JSON.parse(key)[0].startsWith(projectId + '::')) state.collapsedGroups.delete(key);
+    }
+    for (const filters of [state.kanbanFilters, state.tableFilters, state.tableGroupBy]) {
+      for (const key of Object.keys(filters)) if (key.startsWith(projectId + '::')) delete filters[key];
+    }
   }
+  state.activeDashViewIdx = state.dashboardViews.get(projectId) ?? 0;
   closeMobileSidebar();
   updateDecisionsBadge();
   updateWaitingBadge();
   renderNav();
   renderMain();
-  if (scrollTop && isMobileViewport()) {
+  if (scrollTop) {
     window.scrollTo({top: 0, behavior: 'instant'});
   }
-  if (state.activeTab === 'dashboard' && projectId !== 'all') {
-    loadDashboard(projectId).catch(() => {});
+  if (state.activeTab === 'dashboard') {
+    preloadDashboards(true);
   } else if (state.activeTab === 'waiting') {
     loadWaiting({refresh: false}).catch(() => {});
   }
 }
 
 async function switchTab(tabName) {
-  if (tabName === 'dashboard' && state.selectedProject === 'all') {
-    const target = state.projects.find(p => p.has_dashboard) || state.projects[0];
-    if (!target) {
-      showToast('暂无可查看的项目看板');
-      return;
-    }
-    state.activeTab = 'dashboard';
-    selectProject(target.id);
-    return;
-  }
   state.activeTab = tabName;
+  state.dashboardSearchOpen = false;
   state.search = '';
   closeMobileSidebar();
   // Render immediately from preloaded cache (0ms), then refresh quietly in background!
   renderMain();
-  if (isMobileViewport()) {
+  if (isMobileViewport() || tabName === 'dashboard') {
     window.scrollTo({top: 0, behavior: 'instant'});
   }
   if (state.activeTab === 'waiting') {
     loadWaiting({refresh: false}).catch(() => {});
-  } else if (state.activeTab === 'dashboard' && state.selectedProject !== 'all') {
-    loadDashboard(state.selectedProject).catch(() => {});
+  } else if (state.activeTab === 'dashboard') {
+    preloadDashboards(true);
   } else if (state.activeTab === 'submissions') {
     await loadSubmissions();
     renderMain();
@@ -600,7 +635,7 @@ function renderNav() {
     class: `nav-item ${state.selectedProject === 'all' ? 'active' : ''}`,
     onclick: () => selectProject('all')
   }, [
-    el('span', {class: 'nav-left'}, [el('span', {class: 'dot'}), el('span', {class: 'nav-name', text: '全部待决'})]),
+    el('span', {class: 'nav-left'}, [el('span', {class: 'dot'}), el('span', {class: 'nav-name', text: '全部项目'})]),
     el('span', {class: `count-pill ${totalPending > 0 ? 'hot' : ''}`, text: totalPending})
   ]));
   nav.appendChild(el('div', {class: 'nav-sep'}));
@@ -621,7 +656,7 @@ function renderNav() {
   const activeProj = state.projects.find(p => p.id === state.selectedProject) ?? null;
   const mLabel = $('mobile-project-label');
   const mDot = $('mobile-project-dot');
-  if (mLabel) mLabel.textContent = activeProj ? activeProj.name : '全部待决';
+  if (mLabel) mLabel.textContent = activeProj ? activeProj.name : '全部项目';
   if (mDot) {
     mDot.className = activeProj
       ? (activeProj.sync_error ? 'dot err' : (activeProj.stale ? 'dot stale' : 'dot'))
@@ -1063,6 +1098,7 @@ function openDrawer(title, detailsText, links = [], metaText = '') {
   $('drawer-title').textContent = title || '详情';
   const body = $('drawer-body');
   body.innerHTML = '';
+  body.scrollTop = 0;
   if (metaText) body.appendChild(el('div', {class: 'badge tone-info', text: metaText}));
   if (detailsText) body.appendChild(el('div', {class: 'sec-text', text: detailsText}));
   if (links.length > 0) {
@@ -1073,6 +1109,7 @@ function openDrawer(title, detailsText, links = [], metaText = '') {
   const drawer = $('detail-drawer');
   drawer.classList.remove('hidden');
   drawer.setAttribute('aria-hidden', 'false');
+  $('drawer-close').focus({preventScroll: true});
   syncMobileScrollLock();
 }
 
@@ -1103,21 +1140,130 @@ function rowGroupValue(row, groupKey, activeFilters) {
   return row.cells?.[groupKey] || row.group || '其他';
 }
 
+function dashboardTime(ts) {
+  if (!ts || !Number.isFinite(new Date(ts).getTime())) return '时间未知';
+  const d = new Date(ts);
+  const date = d.toDateString() === new Date().toDateString() ? '' :
+    d.toLocaleDateString('zh-CN', {month: 'numeric', day: 'numeric'}) + ' ';
+  return date + fmtTime(ts).slice(0, 5);
+}
+
+function openQueue(id, kind) {
+  Object.assign(state, queueScope(kind));
+  selectProject(id);
+}
+
+const queues = [
+  ['pending', '待决', 'accent'],
+  ['stuck', '疑似死等', 'danger'],
+  ['attention', '需关注', 'warning']
+];
+
+function dashboardIcon(kind) {
+  const paths = {
+    pending: 'M4 5h16v14H4z M4 14h5l1.5 2h3L15 14h5 M9 9h6',
+    stuck: 'M12 3 2 20h20L12 3Z M12 9v5 M12 17v.1',
+    attention: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 7v5l3 2',
+    search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0 M15 15l6 6',
+    close: 'M6 6l12 12 M18 6 6 18'
+  };
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'queue-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', paths[kind]);
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.7');
+  path.setAttribute('stroke-linejoin', 'round');
+  path.setAttribute('stroke-linecap', 'round');
+  svg.appendChild(path);
+  return svg;
+}
+
+function queueLinks(snapshots, project = null) {
+  return el('div', {class: project ? 'queue-links' : 'queue-totals'}, queues.map(([kind, label, tone]) => {
+    const {count, covered} = queueTotal(snapshots, kind);
+    const n = count ?? '—';
+    const coverage = !project && covered < snapshots.length ? `仅 ${covered}/${snapshots.length} 个项目` : '';
+    return el('button', {
+      type: 'button', class: `queue-link tone-${n > 0 ? tone : 'neutral'}`,
+      'aria-label': `${project?.name || '全部项目'} · ${label} ${n} ${coverage}`,
+      onclick: () => openQueue(project?.id || 'all', kind)
+    }, [
+      el('span', {text: label}), el('strong', {text: n}),
+      project ? null : dashboardIcon(kind),
+      coverage ? el('small', {text: coverage}) : null
+    ]);
+  }));
+}
+
+function renderPortfolio(content) {
+  const snapshots = state.projects.map(p => projectSnapshot(p, state.waitingSummary));
+  if (!snapshots.length) {
+    content.appendChild(el('div', {class: 'empty-state', text: '暂无项目'}));
+    return;
+  }
+  content.appendChild(queueLinks(snapshots));
+  content.appendChild(el('div', {class: 'portfolio-caption', text: '疑似死等含只读审查 · 需关注仅统计业务任务 · 数字可点开查看'}));
+  const grid = el('div', {class: 'portfolio-grid'});
+  for (const snapshot of snapshots) {
+    const {project: p, scannedAt} = snapshot;
+    const waitingTime = scannedAt ? dashboardTime(scannedAt) : '未同步';
+    const dashboard = p.has_dashboard && state.dashboards.get(p.id);
+    const metrics = dashboard?.views?.[0]?.blocks.find(b => b.type === 'kpi_strip')?.items || [];
+    const error = state.dashboardErrors.has(p.id);
+    const note = !p.has_dashboard ? '暂无看板' : error ? '读取失败，点击重试' :
+      dashboard ? `看板更新 ${dashboardTime(dashboard.updated_at)}` :
+      state.dashboards.has(p.id) ? '看板暂无数据' : '加载看板中…';
+    const warnings = [
+      p.sync_error ? '同步异常 · 缓存数据' : !p.synced_at ? '项目未同步' : '',
+      snapshot.stuck == null ? '等待数据不可用' : ''
+    ].filter(Boolean);
+    const name = el('button', {
+      type: 'button', class: 'project-open', disabled: !p.has_dashboard,
+      onclick: () => selectProject(p.id)
+    }, [
+      el('span', {class: 'project-monogram', 'aria-hidden': 'true', text: Array.from(p.name)[0]?.toUpperCase()}),
+      el('span', {class: 'project-heading'}, [
+        el('strong', {text: p.name}),
+        el('small', {text: note})
+      ]),
+      p.has_dashboard ? el('span', {class: 'project-arrow', 'aria-hidden': 'true', text: '→'}) : null
+    ]);
+    grid.appendChild(el('article', {
+      class: 'project-panel',
+      onclick: e => { if (p.has_dashboard && !e.target.closest('button')) selectProject(p.id); }
+    }, [
+      name,
+      warnings.length ? el('div', {class: 'dashboard-alert', text: warnings.join(' · ')}) : null,
+      metrics.length ? el('div', {class: 'project-metrics'}, metrics.slice(0, 3).map(m =>
+        el('div', {}, [el('span', {text: m.label}), el('strong', {text: m.value})]))) : null,
+      queueLinks([snapshot], p),
+      el('div', {class: 'project-times', text: `待决同步 ${dashboardTime(p.synced_at)} · 等待扫描 ${waitingTime}`})
+    ]));
+  }
+  content.appendChild(grid);
+}
+
 function renderDashboardBlock(block, blockKey = 'b0') {
   if (block.type === 'kpi_strip') {
-    return el('div', {}, [
+    return el('div', {class: 'dashboard-kpis'}, [
       block.title ? el('div', {class: 'sec-label', style: 'margin-bottom:8px', text: block.title}) : null,
-      el('div', {class: 'kpi-strip'}, (block.items || []).map(it => el('div', {class: `kpi-card tone-${it.tone || 'neutral'}`}, [
+      el('div', {class: 'kpi-strip', 'data-scroll-key': blockKey}, (block.items || []).map(it => el('button', {
+        type: 'button', class: `kpi-card tone-${it.tone || 'neutral'}`,
+        onclick: () => openDrawer(it.label, it.sub || '', [], String(it.value))
+      }, [
         el('div', {class: 'kpi-label', text: it.label}),
         el('div', {class: 'kpi-val', text: it.value}),
-        it.sub ? el('div', {class: 'kpi-sub', text: it.sub}) : null
+        el('div', {class: 'kpi-sub', text: it.sub || ''})
       ])))
     ]);
   }
 
   if (block.type === 'kanban') {
-    const wrap = el('div', {style: 'display:flex;flex-direction:column;gap:10px'});
-    if (block.title) wrap.appendChild(el('div', {class: 'sec-label', text: block.title}));
+    const wrap = el('div', {class: 'board-section'});
     const activeFilters = {};
     for (const f of block.filters || []) {
       const fKey = `${blockKey}::${f.key}`;
@@ -1143,13 +1289,39 @@ function renderDashboardBlock(block, blockKey = 'b0') {
       return true;
     };
 
-    const allItems = (block.columns || []).flatMap(col => col.items || []);
+    const lanes = block.columns.map(col => ({...col, items: col.items.filter(it => matchesOtherFilters(it))}));
+    const count = lanes.reduce((n, col) => n + col.items.length, 0);
+    const stage = state.boardStages.get(blockKey);
+    const selected = lanes.findIndex((col, idx) => col.id === stage?.id && idx === stage.index);
+    const candidates = selected < 0 ? block.columns.flatMap(col => col.items) : block.columns[selected].items;
+    const list = state.boardLayouts.get(blockKey) ?? isMobileViewport();
+    const picker = el('select', {
+      class: 'filter-select stage-select', 'aria-label': '查看阶段',
+      onchange: e => {
+        const column = lanes[Number(e.target.value)];
+        if (column) state.boardStages.set(blockKey, {id: column.id, index: Number(e.target.value)});
+        else state.boardStages.delete(blockKey);
+        renderMain();
+      }
+    }, [
+      el('option', {value: '-1', text: `全部阶段 (${count})`, selected: selected < 0}),
+      ...lanes.map((col, idx) => el('option', {value: idx, text: `${col.title} (${col.items.length})`, selected: selected === idx}))
+    ]);
+    wrap.appendChild(el('div', {class: 'board-tools'}, [
+      picker,
+      el('div', {class: 'layout-switch'}, ['分栏', '列表'].map((label, idx) => el('button', {
+        type: 'button', text: label, 'aria-pressed': String(list === Boolean(idx)),
+        onclick: () => { state.boardLayouts.set(blockKey, Boolean(idx)); renderMain(); }
+      }))),
+      block.title ? el('button', {type: 'button', class: 'dash-info', text: '说明',
+        onclick: () => openDrawer('看板说明', block.title)}) : null
+    ]));
     for (const f of block.filters || []) {
       const fKey = `${blockKey}::${f.key}`;
       const curVal = activeFilters[f.key];
       const opts = f.include_all === false ? [...(f.values || [])] : ['all', ...(f.values || [])];
       const pills = opts.map(v => {
-        const cnt = allItems.filter(it => matchesOtherFilters(it, f.key) && tagMatches(it.tags, f.key, v)).length;
+        const cnt = candidates.filter(it => matchesOtherFilters(it, f.key) && tagMatches(it.tags, f.key, v)).length;
         const label = v === 'all' ? `${f.label}: 全部 (${cnt})` : `${v} (${cnt})`;
         return el('button', {
           type: 'button',
@@ -1161,9 +1333,10 @@ function renderDashboardBlock(block, blockKey = 'b0') {
       wrap.appendChild(el('div', {class: 'filter-pills'}, pills));
     }
 
-    const board = el('div', {class: 'kanban-board', 'data-scroll-key': `${blockKey}::kanban-board`});
-    (block.columns || []).forEach((col, colIdx) => {
-      const visibleItems = (col.items || []).filter(it => matchesOtherFilters(it));
+    const board = el('div', {class: `kanban-board${list || selected >= 0 ? ' as-list' : ''}`, 'data-scroll-key': `${blockKey}::kanban-board`});
+    lanes.forEach((col, colIdx) => {
+      if (selected >= 0 && selected !== colIdx) return;
+      const visibleItems = col.items;
       const itemsNode = visibleItems.length === 0
         ? el('div', {class: 'kanban-empty', text: '当前筛选下无条目'})
         : el('div', {class: 'kanban-items', 'data-scroll-key': `${blockKey}::kanban-col::${colIdx}`}, visibleItems.map(it => el('div', {
@@ -1174,7 +1347,7 @@ function renderDashboardBlock(block, blockKey = 'b0') {
               it.badge ? el('span', {class: `badge tone-${it.tone}`, text: it.badge}) : null,
               it.meta ? el('span', {class: 'kanban-item-meta', text: it.meta}) : null
             ]) : null,
-            el('div', {class: 'kanban-item-title', text: it.title}),
+            el('button', {type: 'button', class: 'kanban-item-title', text: it.title || '查看详情'}),
             it.subtitle ? el('div', {class: 'kanban-item-sub', text: it.subtitle}) : null,
             it.metrics?.length ? el('div', {class: 'kanban-metrics'}, it.metrics.map(m => el('span', {class: 'metric-chip', text: `${m.label}: ${m.value}`}))) : null,
             it.links?.length ? el('div', {class: 'kanban-links'}, it.links.slice(0, 2).map(l => el('a', {
@@ -1199,7 +1372,7 @@ function renderDashboardBlock(block, blockKey = 'b0') {
   }
 
   if (block.type === 'grouped_table') {
-    const wrap = el('div', {class: 'visual-box'});
+    const wrap = el('div', {class: 'visual-box ledger'});
     const allRows = block.rows || [];
     const activeFilters = {};
     let hasNonDefaultFilter = false;
@@ -1237,13 +1410,44 @@ function renderDashboardBlock(block, blockKey = 'b0') {
     };
 
     const rows = allRows.filter(r => matchesFilters(r));
+    const cellClasses = mobileColumns(block.columns);
 
+    const hasControls = block.filters?.length || groupOpts.length > 1;
+    const expanded = state.expandedFilters.has(blockKey);
+    const groupLabel = groupOpts.find(g => g.key === curGroupKey)?.label;
+    const filters = Object.values(activeFilters).filter(v => v !== 'all');
+    const description = [...filters, groupLabel].filter(Boolean).join(' · ');
+    const reset = () => {
+      state.search = '';
+      for (const f of block.filters || []) delete state.tableFilters[`${blockKey}::${f.key}`];
+      delete state.tableGroupBy[blockKey];
+      renderMain();
+    };
+    const title = block.title || '明细';
+    const heading = title.split('（')[0] || title;
     wrap.appendChild(el('div', {class: 'table-header-row'}, [
-      block.title ? el('div', {class: 'chart-title', text: block.title}) : el('div'),
-      el('div', {class: 'table-count-note', text: `当前显示 ${rows.length} / 共 ${allRows.length} 条`})
+      heading === title ? el('strong', {text: title}) :
+        el('button', {type: 'button', class: 'table-help', text: heading + ' ⓘ',
+          onclick: () => openDrawer(heading, title)}),
+      el('span', {class: 'table-count-note', text: `${rows.length} / ${allRows.length} 条`}),
+      hasControls ? el('button', {
+        type: 'button', class: 'filters-toggle', 'aria-expanded': String(expanded),
+        text: expanded ? '收起筛选 ⌃' : '筛选与分组 ⌄',
+        onclick: () => {
+          if (expanded) state.expandedFilters.delete(blockKey);
+          else state.expandedFilters.add(blockKey);
+          renderMain();
+        }
+      }) : null
     ]));
-
-    if ((block.filters && block.filters.length > 0) || groupOpts.length > 1) {
+    if (hasControls && (description || hasNonDefaultFilter || q)) {
+      wrap.appendChild(el('div', {class: 'filter-summary'}, [
+        el('span', {text: description || '全部'}),
+        hasNonDefaultFilter || q || curGroupKey !== (block.group_by ?? groupOpts[0]?.key ?? null)
+          ? el('button', {type: 'button', text: '重置', onclick: reset}) : null
+      ]));
+    }
+    if (hasControls && expanded) {
       const controls = el('div', {class: 'table-controls'});
       const selectFilters = (block.filters || []).filter(f => f.mode === 'select');
       const pillFilters = (block.filters || []).filter(f => f.mode !== 'select');
@@ -1266,7 +1470,7 @@ function renderDashboardBlock(block, blockKey = 'b0') {
         ]));
       }
 
-      if (selectFilters.length > 0 || hasNonDefaultFilter) {
+      if (selectFilters.length > 0) {
         const selRow = el('div', {class: 'table-filter-row'});
         for (const f of selectFilters) {
           const fKey = `${blockKey}::${f.key}`;
@@ -1287,20 +1491,6 @@ function renderDashboardBlock(block, blockKey = 'b0') {
           }
           selRow.appendChild(el('span', {class: 'filter-label', text: `${f.label}:`}));
           selRow.appendChild(sel);
-        }
-        if (hasNonDefaultFilter) {
-          selRow.appendChild(el('button', {
-            type: 'button',
-            class: 'btn ghost small',
-            text: '重置筛选',
-            onclick: () => {
-              for (const f of block.filters || []) {
-                const fKey = `${blockKey}::${f.key}`;
-                state.tableFilters[fKey] = f.default ?? (f.include_all === false ? (f.values?.[0] ?? 'all') : 'all');
-              }
-              renderMain();
-            }
-          }));
         }
         controls.appendChild(selRow);
       }
@@ -1337,35 +1527,53 @@ function renderDashboardBlock(block, blockKey = 'b0') {
       })]));
     } else {
       for (const [gName, gRows] of groups.entries()) {
+        const groupId = JSON.stringify([blockKey, curGroupKey, gName]);
         if (gName) {
-          tbody.appendChild(el('tr', {class: 'group-row'}, [el('td', {colspan: block.columns.length, text: `${gName} (${gRows.length})`})]));
+          const folded = !q && state.collapsedGroups.has(groupId);
+          tbody.appendChild(el('tr', {class: 'group-row'}, [el('td', {colspan: block.columns.length}, [
+            el('button', {
+              type: 'button', class: 'group-toggle', 'aria-expanded': String(!folded), disabled: Boolean(q),
+              onclick: () => {
+                if (folded) state.collapsedGroups.delete(groupId);
+                else state.collapsedGroups.add(groupId);
+                renderMain();
+              }
+            }, [
+              el('span', {'aria-hidden': 'true', text: q ? '' : folded ? '›' : '⌄'}),
+              el('span', {text: gName}), el('small', {text: gRows.length})
+            ])
+          ])]));
+          if (folded) continue;
         }
         for (const r of gRows) {
+          const showRow = () => {
+            openDrawer(r.title, r.details, r.links || [], gName || r.group);
+            const fields = el('dl', {class: 'row-fields'});
+            for (const c of block.columns) {
+              const value = r.cells[c.key];
+              if (value) fields.append(el('dt', {text: c.label}), el('dd', {text: value}));
+            }
+            $('drawer-body').prepend(fields);
+          };
           tbody.appendChild(el('tr', {
-            class: 'clickable',
-            onclick: () => openDrawer(r.title, r.details, r.links || [], curGroupKey ? rowGroupValue(r, curGroupKey, activeFilters) : (r.group || ''))
+            class: 'clickable', onclick: showRow
           }, (block.columns || []).map((c, idx) => {
             const rawVal = r.cells?.[c.key];
             const val = rawVal === null || rawVal === undefined ? '' : String(rawVal);
-            if (idx === 0 && r.links?.length > 0) {
+            if (idx === 0) {
               return el('td', {'data-label': c.label}, [el('div', {class: 'cell-with-link'}, [
-                el('span', {text: val}),
-                el('a', {
-                  class: 'row-link-chip',
-                  href: r.links[0].url,
-                  target: '_blank',
-                  rel: 'noopener noreferrer',
-                  text: '↗',
-                  title: r.links[0].label,
-                  onclick: e => e.stopPropagation()
-                })
+                el('button', {type: 'button', class: 'row-name', text: val || r.title || '查看详情'}),
+                r.links?.length ? el('a', {
+                  class: 'row-link-chip', href: r.links[0].url, target: '_blank', rel: 'noopener noreferrer',
+                  text: '↗', title: r.links[0].label, 'aria-label': r.links[0].label, onclick: e => e.stopPropagation()
+                }) : null
               ])]);
             }
-            if (c.key === 'state' || c.key === 'status' || c.key === 'disposition') {
+            if (cellClasses[idx] === 'row-status') {
               if (!val.trim()) return el('td', {'data-label': c.label});
-              return el('td', {'data-label': c.label}, [el('span', {class: `badge tone-${r.tone || 'neutral'}`, text: val})]);
+              return el('td', {class: 'row-status', 'data-label': c.label}, [el('span', {class: `badge tone-${r.tone || 'neutral'}`, text: val})]);
             }
-            return el('td', {'data-label': c.label, text: val});
+            return el('td', {class: cellClasses[idx], 'data-label': c.label, text: val});
           })));
         }
       }
@@ -1474,6 +1682,7 @@ function renderWaitingCard(item) {
       onclick: e => {
         e.stopPropagation();
         state.selectedProject = item.project_id;
+        state.activeDashViewIdx = state.dashboardViews.get(item.project_id) ?? 0;
         state.activeTab = 'decisions';
         state.decisionFilter = 'all';
         state.search = '';
@@ -1679,8 +1888,13 @@ function renderWaitingCard(item) {
 }
 
 function renderMain() {
+  if (document.activeElement?.dataset?.composing) return;
   const proj = state.projects.find(p => p.id === state.selectedProject) ?? null;
-  $('view-title').textContent = proj ? proj.name : '全部待决（跨项目）';
+  const dashboardTab = state.activeTab === 'dashboard';
+  const portfolio = dashboardTab && state.selectedProject === 'all';
+  $('app-shell').classList.toggle('dashboard-active', dashboardTab);
+  $('app-shell').classList.toggle('portfolio-active', portfolio);
+  $('view-title').textContent = proj ? proj.name : portfolio ? '项目总览' : '全部项目';
 
   const meta = $('view-meta');
   const toolbar = $('toolbar');
@@ -1719,7 +1933,7 @@ function renderMain() {
   for (const btn of $('main-tabs').querySelectorAll('.tab')) {
     const tabName = btn.getAttribute('data-tab');
     btn.classList.toggle('active', tabName === state.activeTab);
-    if (tabName === 'dashboard') btn.classList.toggle('hidden', !proj);
+    btn.setAttribute('aria-pressed', String(tabName === state.activeTab));
   }
   const mTabbar = $('mobile-tabbar');
   if (mTabbar) {
@@ -1757,7 +1971,7 @@ function renderMain() {
     if (!prevSearchFocused) return;
     const inp = toolbar.querySelector('.search-input');
     if (inp) {
-      inp.focus();
+      inp.focus({preventScroll: true});
       try { if (prevSelStart !== null) inp.setSelectionRange(prevSelStart, prevSelEnd ?? prevSelStart); } catch {}
     }
   };
@@ -1979,32 +2193,70 @@ function renderMain() {
     return;
   }
 
-  if (state.activeTab === 'dashboard' && proj) {
+  if (portfolio) {
+    renderPortfolio(content);
+    return;
+  }
+
+  if (dashboardTab && proj) {
     const hasEntry = state.dashboards.has(proj.id);
     const dash = state.dashboards.get(proj.id);
+    if (proj.has_dashboard && state.dashboardErrors.has(proj.id)) {
+      content.appendChild(el('button', {type: 'button', class: 'btn ghost', text: '看板读取失败 · 重试',
+        onclick: () => loadDashboard(proj.id).catch(() => {})}));
+      return;
+    }
     if (!hasEntry && proj.has_dashboard) {
       content.appendChild(el('div', {class: 'empty-state', text: '正在加载项目看板...'}));
       return;
     }
     if (!dash || !Array.isArray(dash.views) || dash.views.length === 0) {
-      content.appendChild(el('div', {class: 'empty-state', text: '该项目暂无 dashboard.json 看板数据。'}));
+      content.appendChild(el('div', {class: 'empty-state', text: '该项目暂无看板数据。'}));
       return;
     }
-    toolbar.appendChild(el('div', {class: 'filter-pills'}, dash.views.map((v, idx) => el('button', {
+    if (!dash.views[state.activeDashViewIdx]) state.activeDashViewIdx = 0;
+    toolbar.appendChild(el('div', {class: 'dashboard-heading'}, [
+      el('button', {type: 'button', class: 'back-projects', text: '‹ 项目总览', onclick: () => selectProject('all')}),
+      el('button', {type: 'button', class: 'dash-info', text: `更新 ${dashboardTime(dash.updated_at)} · 详情`,
+        onclick: () => openDrawer(proj.name, dash.summary || '暂无摘要', [], `看板更新 ${dashboardTime(dash.updated_at)}`)})
+    ]));
+    toolbar.appendChild(el('div', {class: 'filter-pills dash-views'}, dash.views.map((v, idx) => el('button', {
       type: 'button',
       class: `pill ${state.activeDashViewIdx === idx ? 'active' : ''}`,
-      text: v.title,
-      onclick: () => { state.activeDashViewIdx = idx; state.search = ''; renderMain(); }
+      'aria-pressed': String(state.activeDashViewIdx === idx), title: v.title,
+      text: v.title.replace(/（项目\/客户筛选）$/, ''),
+      onclick: () => {
+        state.activeDashViewIdx = idx;
+        state.dashboardViews.set(proj.id, idx);
+        state.search = '';
+        renderMain();
+      }
     }))));
-    toolbar.appendChild(el('input', {
-      class: 'search-input',
-      type: 'search',
-      value: state.search,
-      placeholder: '搜索表格/卡片/PR/工单...',
-      oninput: e => { state.search = e.target.value; renderMain(); }
-    }));
-    if (dash.summary) {
-      content.appendChild(el('div', {style: 'font-size:13px;color:var(--muted)', text: `${dash.summary}（更新于 ${fmtTime(dash.updated_at)}）`}));
+    const searching = state.dashboardSearchOpen || Boolean(state.search);
+    toolbar.appendChild(el('div', {class: `dashboard-search${searching ? ' search-open' : ''}`}, [
+      el('input', {
+        class: 'search-input', type: 'search', value: state.search,
+        'aria-label': '搜索当前视图', placeholder: '搜索工单、PR 或关键词',
+        oninput: e => {
+          state.search = e.target.value;
+          if (!e.isComposing) renderMain();
+        },
+        oncompositionstart: e => { e.target.dataset.composing = 'true'; },
+        oncompositionend: e => { delete e.target.dataset.composing; state.search = e.target.value; renderMain(); }
+      }),
+      el('button', {type: 'button', 'aria-label': searching ? '关闭并清空搜索' : '搜索',
+        onclick: () => {
+          state.dashboardSearchOpen = !searching;
+          state.search = '';
+          renderMain();
+          if (!searching) toolbar.querySelector('.search-input').focus();
+        }
+      }, [dashboardIcon(searching ? 'close' : 'search')])
+    ]));
+    if (!sameScope) {
+      const rail = toolbar.querySelector('.dash-views');
+      const active = rail.querySelector('.active');
+      rail.scrollLeft = active.offsetLeft - rail.offsetLeft - 8;
     }
     const activeView = dash.views[state.activeDashViewIdx] ?? dash.views[0];
     (activeView.blocks || []).forEach((block, bIdx) => {
@@ -2221,9 +2473,8 @@ async function runManualSync() {
   try {
     await api('/api/sync', {method: 'POST'});
     if (state.activeTab === 'waiting') await loadWaiting({refresh: true});
-    if (state.activeTab === 'dashboard' && state.selectedProject !== 'all') await loadDashboard(state.selectedProject);
     if (state.activeTab === 'submissions') await loadSubmissions();
-    await loadOverview();
+    await loadOverview({forceDashboards: true});
     showToast('已刷新全部项目状态');
   } catch (err) {
     showToast(`刷新失败: ${err.message}`);
