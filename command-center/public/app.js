@@ -168,7 +168,7 @@ function readOnlyLabel(reason) {
 function syncThemeColor() {
   const meta = $('meta-theme-color');
   if (!meta) return;
-  meta.setAttribute('content', document.body.classList.contains('light') ? '#f4f6f7' : '#101519');
+  meta.setAttribute('content', document.body.classList.contains('light') ? '#f5f5fa' : '#090a0f');
 }
 
 function toggleTheme() {
@@ -741,7 +741,7 @@ function renderChart(chart) {
     const vals = chart.series.flatMap(s => s.values || []).map(Number).filter(Number.isFinite);
     const minV = Math.min(...vals, 0), maxV = Math.max(...vals, 1);
     const span = maxV - minV || 1;
-    const colors = ['#3b82f6', '#22c55e', '#f59e0b', '#a855f7'];
+    const colors = ['var(--accent)', 'var(--success)', 'var(--warning)', 'var(--danger)'];
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.style.width = '100%';
