@@ -886,7 +886,7 @@ function normalizeCursorValue(raw) {
   return s;
 }
 
-function resolveStoredPolicyOrFailClosed(project, store) {
+export function resolveStoredPolicyOrFailClosed(project, store) {
   const cfgCheck = validateProjectConfigPolicy(project);
   if (!cfgCheck.ok) return cfgCheck.policy;
   // Refuse to expose cached waiting snapshots from a prior process until this process has

@@ -127,9 +127,6 @@ export function buildProjectPolicy(project, {dashCfgRes = {present: false}, work
   if (typeof project?.hub_thread_id === 'string' && project.hub_thread_id.trim()) {
     standingSet.add(project.hub_thread_id.trim());
   }
-  if (typeof project?.side_chat_thread_id === 'string' && project.side_chat_thread_id.trim()) {
-    standingSet.add(project.side_chat_thread_id.trim());
-  }
   if (Array.isArray(project?.standing_thread_ids)) {
     for (const tid of project.standing_thread_ids) {
       if (typeof tid === 'string' && tid.trim()) standingSet.add(tid.trim());
@@ -146,6 +143,14 @@ export function buildProjectPolicy(project, {dashCfgRes = {present: false}, work
     }
   }
 
+  // The default freeform chat is excluded from worker sweeps but may
+  // participate in progress tracking if it really belongs to Chats.
+  const chat_service_ids = [...standingSet].sort();
+  const rawGroup = workflowCfgRes?.data?.features?.side_chat_group ?? workflowCfgRes?.data?.side_chat_group;
+  const chat_group_id = typeof rawGroup?.id === 'string' ? rawGroup.id.trim() : '';
+  if (typeof project?.side_chat_thread_id === 'string' && project.side_chat_thread_id.trim()) {
+    standingSet.add(project.side_chat_thread_id.trim());
+  }
   const exclude_ids = [...excludeSet].sort();
   const standing_thread_ids = [...standingSet].sort();
   const native_project_id = typeof project?.project_id === 'string' ? project.project_id.trim() : '';
@@ -164,6 +169,8 @@ export function buildProjectPolicy(project, {dashCfgRes = {present: false}, work
     exclude_ids,
     standing_thread_ids,
     policy_hash,
+    chat_group_id,
+    chat_service_ids,
     policy_error: policyError
   };
 }
@@ -436,7 +443,11 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     '        if not isinstance(data, dict):',
     '          rec[k] = None; rec[k + "_err"] = "not_object"; continue',
     '        wk = ("roles", "services", "service_authorizations", "standing_services", "standing_service_thread_ids", "model_policy")',
+    '        features = data.get("features")',
+    '        group = features.get("side_chat_group") if isinstance(features, dict) else None',
+    '        if group is None: group = data.get("side_chat_group")',
     '        data = {x: data.get(x) for x in wk if x in data}',
+    '        if isinstance(group, dict): data["side_chat_group"] = {"id": group.get("id")}',
     '      rec[k] = data',
     '    except Exception:',
     '      rec[k] = None; rec[k + "_err"] = "parse_error"',

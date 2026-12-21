@@ -361,6 +361,28 @@ two lightweight rules:
      `impacted_threads`, bundled Maintenance `routing_targets`, and workflow
      upgrade cards remain read-only in Command Center V1 and are handled in Hub.
 
+### Chat progress in Command Center
+
+The dashboard follows open top-level conversations in each project's
+`features.side_chat_group.id`, including unpinned discussions. A recent reply is
+a preview, not a newly verified report. The standard project sync reads the
+group and checks for answers. It never initiates a status request.
+
+Only **问进展** sends a fixed read-only question to the original conversation
+using T3 queue mode. The chat should check its own project scope and report
+changes, blockers, next steps and any need for help. If the topic is unclear,
+say what is missing. Include the supplied reply marker only at the end of the
+final response. Do not contact the Hub or use this request as authorization
+to implement, deploy, vote, trade, send messages or change a decision.
+
+Command Center matches the request and completed response from the same
+conversation and run. It shows the result on the dashboard and in **待决 →
+回复**. Marking the report read has no effect on the conversation or inbox.
+Moving a chat out of the configured group removes its progress from view.
+If delivery is uncertain, check the original chat before releasing the
+pending request. Releasing stops collection for that request and does not
+cancel the original run or send a replacement.
+
 ### Maintenance feedback
 
 On every enabled Maintenance pass, review the new Hub dialogue since the

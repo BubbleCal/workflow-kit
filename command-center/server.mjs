@@ -15,6 +15,7 @@ import {sanitizeUrl} from './dashboard-schema.mjs';
 import {briefCopy, paragraphs} from '../t3/card-copy.mjs';
 import {noteIsQuestion} from './public/dashboard.js';
 import {syncAllProjects} from './sync.mjs';
+import {ChatProgress} from './chat-progress.mjs';
 import {
   buildCompactWaitingSummary,
   buildWaitingOverviewPayload,
@@ -287,6 +288,7 @@ export function createCommandCenterServer({
   }
 
   const projectById = new Map(projects.map(p => [p.id, p]));
+  const progress = new ChatProgress({projects, store, transport, runSsh, now});
 
   function setSecurityHeaders(res) {
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'");
@@ -540,9 +542,39 @@ export function createCommandCenterServer({
         oauth_configured: Boolean(oauthManager && oauthManager.defaultMcpUrl),
         projects: items,
         all_decisions: allDecisions,
+        progress: progress.view({history: urlObj.searchParams.get('progress_history') === '1'}),
         answers: answers.sort((a, b) => b.answered_at - a.answered_at),
         waiting_summary: buildCompactWaitingSummary(projects, store)
       }, req);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/chat-progress') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { sendJson(res, e.statusCode ?? 400, {error: e.message}); return; }
+      const project = projectById.get(body?.project_id);
+      if (!project) { sendJson(res, 404, {error: 'unknown_project'}); return; }
+      try {
+        const result = await progress.ask(project, body);
+        sendJson(res, result.error ? 409 : 202, result);
+      } catch {
+        sendJson(res, 503, {error: 'chat_check_failed'});
+      }
+      return;
+    }
+
+    const release = pathname.match(/^\/api\/chat-progress\/([^/]+)\/release$/);
+    if (req.method === 'POST' && release) {
+      const ok = progress.release(release[1]);
+      sendJson(res, ok ? 200 : 409, {ok});
+      return;
+    }
+
+    const progressRead = pathname.match(/^\/api\/chat-progress\/([^/]+)\/read$/);
+    if (req.method === 'POST' && progressRead) {
+      const id = progressRead[1];
+      const ok = progress.view({history: true}).answers.some(r => r.item_id === id) && store.readChatAnswer(id);
+      sendJson(res, ok ? 200 : 404, {ok});
       return;
     }
 
@@ -672,6 +704,7 @@ export function createCommandCenterServer({
 
     if (req.method === 'POST' && pathname === '/api/sync') {
       const summary = await syncAllProjects(projects, store, {runSsh});
+      await progress.refresh();
       sendJson(res, 200, {ok: true, synced_at: new Date(now()).toISOString(), results: summary});
       return;
     }
@@ -883,6 +916,7 @@ export function createCommandCenterServer({
   return {
     server,
     isHttps,
+    refreshChats: () => progress.refresh(),
     start() {
       return new Promise((resolvePromise, rejectPromise) => {
         server.once('error', rejectPromise);
@@ -894,7 +928,7 @@ export function createCommandCenterServer({
       });
     },
     stop() {
-      return new Promise(resolvePromise => server.close(() => resolvePromise()));
+      return new Promise(resolvePromise => server.close(() => resolvePromise())).then(() => Promise.allSettled(progress.inFlight.values()));
     }
   };
 }

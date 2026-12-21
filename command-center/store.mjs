@@ -129,6 +129,22 @@ export class CommandCenterStore {
         ON web_submission_items(project_id, event_key)
         WHERE status IN ('reserved', 'sending', 'dispatched', 'unknown');
 
+      CREATE TABLE IF NOT EXISTS chat_progress (
+        request_id TEXT PRIMARY KEY,
+        binding TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        requested_at INTEGER NOT NULL,
+        start_position INTEGER NOT NULL,
+        message_id TEXT,
+        answer TEXT,
+        answered_at INTEGER,
+        read_at INTEGER
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_active
+        ON chat_progress(binding, thread_id) WHERE status IN ('pending', 'unknown');
+      CREATE INDEX IF NOT EXISTS idx_chat_answers ON chat_progress(binding, thread_id, requested_at);
+
       CREATE TABLE IF NOT EXISTS web_answer_cards (
         item_id TEXT PRIMARY KEY REFERENCES web_submission_items(item_id) ON DELETE CASCADE,
         answer_json TEXT NOT NULL,
@@ -750,6 +766,35 @@ export class CommandCenterStore {
       updated_at: s.updated_at,
       items: getItems.all(s.submission_id)
     }));
+  }
+
+  chatRequests(binding) {
+    return this.db.prepare('SELECT * FROM chat_progress WHERE binding = ? ORDER BY requested_at DESC, rowid DESC').all(binding);
+  }
+
+  reserveChatRequest({id, binding, thread, position}) {
+    return this.db.prepare(`
+      INSERT OR IGNORE INTO chat_progress(request_id, binding, thread_id, status, requested_at, start_position)
+      VALUES (?, ?, ?, 'unknown', ?, ?)
+    `).run(id, binding, thread, this.now(), position).changes > 0;
+  }
+
+  confirmChatSend(id, messageId) {
+    this.db.prepare("UPDATE chat_progress SET status = 'pending', message_id = ? WHERE request_id = ? AND status = 'unknown'")
+      .run(messageId, id);
+  }
+
+  finishChatRequest(id, answer) {
+    this.db.prepare(`
+      UPDATE chat_progress SET status = ?, answer = ?, answered_at = ?
+      WHERE request_id = ? AND status IN ('pending','unknown')
+    `).run(answer ? 'answered' : 'failed', answer, this.now(), id);
+  }
+
+  readChatAnswer(id) {
+    return this.db.prepare(`
+      UPDATE chat_progress SET read_at = COALESCE(read_at, ?) WHERE request_id = ? AND status = 'answered'
+    `).run(this.now(), id).changes > 0;
   }
 
   // --- Waiting / Blocked Monitor Snapshots, Read Cache & Durable Actions ---

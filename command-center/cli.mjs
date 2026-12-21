@@ -199,7 +199,11 @@ if (cmd === 'serve') {
   // AND complete the initial policy/inbox sync BEFORE accepting HTTP traffic!
   reconcileInvalidProjectConfigs(cfg.projects ?? [], store);
 
-  const doSync = () => syncAllProjects(cfg.projects ?? [], store).catch(() => {});
+  const doSync = async () => {
+    await syncAllProjects(cfg.projects ?? [], store).catch(() => {});
+    // Share the existing project refresh cadence. No background sends.
+    srv.refreshChats().catch(() => {});
+  };
   const doWaitingSync = () => syncAllWaitingThreads(cfg.projects ?? [], store, transport).catch(() => {});
   await doSync();
 

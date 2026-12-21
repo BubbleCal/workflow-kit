@@ -110,12 +110,14 @@ export class CommandCenterTransport {
     return await c.call('t3_thread_list', args);
   }
 
-  async readThread(project, threadId, {limit = 3, maxCharsPerItem = 1200, client = null} = {}) {
+  async readThread(project, threadId, {limit = 3, maxCharsPerItem = 1200, client = null, afterPosition, runLimit} = {}) {
     const tid = typeof threadId === 'string' ? threadId.trim() : '';
     if (!tid) throw new Error('readThread requires a nonempty threadId');
     const c = client ?? this._resolveClient(project, {allowWrites: false});
     const args = this._bindEnv(project, {
       threadId: tid,
+      ...(Number.isInteger(afterPosition) ? {afterPosition} : {}),
+      ...(Number.isInteger(runLimit) ? {runLimit} : {}),
       limit,
       maxCharsPerItem
     });

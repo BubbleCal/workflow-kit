@@ -10,6 +10,11 @@ const state = {
   allDecisions: [],
   answers: [],
   answerHistory: null,
+  progress: null,
+  asking: new Set(),
+  openChats: new Set(),
+  chatLists: new Set(),
+  foldedChats: new Set(),
   dashboards: new Map(),
   dashboardSearchOpen: false,
   dashboardErrors: new Set(),
@@ -223,6 +228,8 @@ function closeMobileSidebar() {
 }
 
 function showAuthGate() {
+  overviewSeq++;
+  clearProgress();
   stopNudges();
   state.batch = null;
   state.answers = [];
@@ -243,8 +250,17 @@ function showAppShell() {
 let overviewSeq = 0;
 async function loadOverview({forceDashboards = false} = {}) {
   const seq = ++overviewSeq;
-  const data = await api('/api/overview');
+  const history = state.activeTab === 'decisions' && state.decisionFilter === 'answers';
+  let data;
+  try {
+    data = await api(history ? '/api/overview?progress_history=1' : '/api/overview');
+  } catch (err) {
+    if (seq === overviewSeq) clearProgress();
+    throw err;
+  }
   if (seq !== overviewSeq) return;
+  clearProgress();
+  state.progress = data.progress ?? null;
   state.projects = data.projects || [];
   for (const id of state.dashboards.keys()) {
     if (!state.projects.some(p => p.id === id && p.has_dashboard)) {
@@ -362,7 +378,7 @@ function updateDecisionsBadge() {
   const count = state.selectedProject === 'all'
     ? state.allDecisions.length
     : state.allDecisions.filter(c => c.project_id === state.selectedProject).length;
-  const unread = state.answers.length;
+  const unread = state.answers.length + (state.progress?.answers.filter(r => !r.read_at).length || 0);
   const tab = $('answers-count');
   if (tab) {
     tab.classList.toggle('hidden', !unread);
@@ -944,6 +960,162 @@ function decisionSection(sec) {
   ]);
 }
 
+// Unlike ordinary answer history, chat content must be replaced with every
+// policy-checked overview. Never carry a private excerpt across auth changes.
+function clearProgress() {
+  state.progress = null;
+  document.querySelectorAll('[data-chat-content]').forEach(node => node.remove());
+}
+
+function showProgressReplies() {
+  state.decisionFilter = 'answers';
+  state.search = '';
+  switchTab('decisions');
+  loadAnswers();
+  loadOverview().catch(() => {});
+}
+
+async function askProgress(chat) {
+  const id = chat.token;
+  if (state.asking.has(id)) return;
+  state.asking.add(id);
+  renderMain();
+  try {
+    const result = await api('/api/chat-progress', {method: 'POST', body: {
+      project_id: chat.project_id, thread_id: chat.thread_id, token: id, previous_id: chat.request_id
+    }});
+    showToast(result.status === 'pending' ? '已向原对话询问，回复会出现在待决中心' : '投递结果待核对，请勿重复发送');
+  } catch (err) {
+    const messages = {
+      already_requested: '这个对话已收到请求，请等待回复',
+      chat_needs_input: '对话已静音或等待输入，请先查看原对话',
+      refresh_required: '对话或分组有变化，请刷新后再试',
+      chat_check_failed: '无法核对原对话，未发送请求'
+    };
+    showToast(messages[err.message] || '暂时无法确认结果，请先查看原对话');
+  } finally {
+    state.asking.delete(id);
+    await loadOverview().catch(() => {});
+  }
+}
+
+function progressReplyCard(reply) {
+  const project = state.projects.find(p => p.id === reply.project_id);
+  return el('article', {class: 'card answer-card progress-reply', 'data-chat-content': 'reply'}, [
+    el('div', {class: 'card-badges'}, [
+      el('span', {class: 'badge tone-accent', text: reply.read_at ? '进展回复' : '新进展'}),
+      el('span', {text: project?.name || reply.project_id}),
+      el('time', {text: dashboardTime(reply.answered_at)})
+    ]),
+    el('h3', {class: 'card-title', text: reply.answer.title}),
+    el('p', {class: 'answer-lead', text: reply.answer.tldr}),
+    reply.answer.details ? el('div', {class: 'sec-text', text: reply.answer.details}) : null,
+    el('div', {class: 'answer-actions'}, [
+      el('a', {href: safeHref(reply.chat_link), text: '打开原对话 ↗'}),
+      !reply.read_at ? el('button', {
+        type: 'button', class: 'btn ghost', text: '标为已读',
+        onclick: async () => {
+          try {
+            await api(`/api/chat-progress/${encodeURIComponent(reply.item_id)}/read`, {method: 'POST'});
+            await loadOverview();
+          } catch { showToast('未能更新已读状态，请刷新'); }
+        }
+      }) : null
+    ])
+  ]);
+}
+
+function chatTracker(projectId = 'all') {
+  if (!state.progress) return null;
+  const global = projectId === 'all';
+  const chats = state.progress.chats.filter(c => global || projectId === c.project_id);
+  const missing = state.progress.unavailable.filter(id => global || id === projectId);
+  const expanded = state.chatLists.has(projectId);
+  const limit = global ? 3 : 2;
+  const wrap = el('section', {class: 'chat-tracker', 'data-chat-content': 'board'});
+  const head = sectionLabel('关注进展', chats.length);
+  const fresh = chats.filter(c => c.unread).length;
+  if (fresh) head.appendChild(el('button', {class: 'chat-new', type: 'button',
+    text: `${fresh} 个对话有新进展 ↗`, onclick: showProgressReplies}));
+  const folded = state.foldedChats.has(projectId);
+  head.appendChild(el('button', {type: 'button', class: 'chat-fold', 'aria-expanded': String(!folded),
+    text: folded ? '展开 ↓' : '收起 ↑',
+    onclick: () => {
+      if (folded) state.foldedChats.delete(projectId);
+      else state.foldedChats.add(projectId);
+      renderMain();
+    }
+  }));
+  wrap.appendChild(head);
+  if (folded) return wrap;
+  if (missing.length) wrap.appendChild(el('div', {class: 'chat-notice',
+    text: global ? `${missing.length} 个项目的对话同步未完成` : '对话同步未完成，请稍后刷新'}));
+  if (!chats.length && !missing.length) wrap.appendChild(el('div', {
+    class: 'chat-notice', text: '当前 Chats 分组暂无活跃对话。'
+  }));
+  const sorted = [...chats].sort((a,b) => Number(b.unread) - Number(a.unread));
+  for (const c of sorted.slice(0, expanded ? undefined : limit)) {
+    const project = state.projects.find(p => p.id === c.project_id);
+    const pending = c.state === 'pending' || c.state === 'unknown' || state.asking.has(c.token);
+    const newer = c.preview && (!c.progress || new Date(c.preview_at).getTime() > c.progress_at);
+    const body = newer ? c.preview : c.progress;
+    const time = newer ? c.preview_at : c.progress_at;
+    const status = c.blocked ? '需查看原对话' : c.state === 'unknown' ? '投递待核对' :
+      pending ? '等待回复' : c.state === 'failed' ? '未收到完整回复' : '';
+    const details = el('details', {class: 'chat-summary', open: state.openChats.has(c.token)}, [
+      el('summary', {title: '展开或收起最近内容'}, [
+        el('span', {class: 'chat-byline'}, [
+          global ? el('b', {text: project?.name}) : null,
+          el('span', {text: body ? (newer ? '最近回复' : '进展报告') : '尚无回复'}),
+          time ? el('time', {text: dashboardTime(time)}) : null,
+          status ? el('strong', {text: status}) : null
+        ]),
+        el('span', {class: 'chat-title', text: c.title}),
+        body ? el('span', {class: 'chat-preview', text: body}) : null
+      ]),
+      el('div', {class: 'chat-more'}, [
+        body ? el('div', {class: 'sec-text', text: body}) : null,
+        newer && c.progress ? el('div', {class: 'sec-text', text: `上次进展 · ${dashboardTime(c.progress_at)}\n${c.progress}`}) : null,
+        el('a', {href: safeHref(c.link), text: '打开原对话 ↗'}),
+        c.can_release ? el('button', {type: 'button', class: 'chat-release', text: '核对后结束等待',
+          onclick: async () => {
+            if (!window.confirm('已查看原对话？结束等待后将不再收取这次回卡，不会取消原对话或重新发送。')) return;
+            try {
+              await api(`/api/chat-progress/${encodeURIComponent(c.request_id)}/release`, {method:'POST'});
+            } catch { showToast('请求状态已变化，请核对最新回复'); }
+            await loadOverview().catch(() => {});
+          }
+        }) : null
+      ])
+    ]);
+    details.ontoggle = () => {
+      if (!details.isConnected) return;
+      if (details.open) state.openChats.add(c.token);
+      else state.openChats.delete(c.token);
+    };
+    wrap.appendChild(el('div', {class: `chat-row${c.unread ? ' unread' : ''}`}, [
+      details,
+      el('button', {
+        class: 'chat-ask', type: 'button', disabled: pending || c.blocked,
+        'aria-label': `向「${c.title}」问进展`, text: c.state === 'unknown' ? '待核对' : pending ? '核查中' : '问进展',
+        title: '向原对话发送一次只读进展请求，答复会显示在待决中心',
+        onclick: () => askProgress(c)
+      })
+    ]));
+  }
+  if (chats.length > limit) wrap.appendChild(el('button', {
+    type: 'button', class: 'chat-more-toggle', 'aria-expanded': String(expanded),
+    text: expanded ? '收起对话 ↑' : `查看全部 ${chats.length} 个对话 ↓`,
+    onclick: () => {
+      if (expanded) state.chatLists.delete(projectId);
+      else state.chatLists.add(projectId);
+      renderMain();
+      if (expanded) document.querySelector('.chat-tracker')?.scrollIntoView({block: 'start'});
+    }
+  }));
+  return wrap;
+}
+
 function renderAnswerCard(reply) {
   const {answer} = reply;
   const source = state.allDecisions.find(c => cardKey(c) === cardKey(reply));
@@ -1503,6 +1675,8 @@ function renderPortfolio(content) {
     queueLinks(snapshots)
   ]));
   content.appendChild(el('div', {class: 'portfolio-caption', text: '疑似死等含只读审查，需关注仅统计业务任务'}));
+  const tracker = chatTracker();
+  if (tracker) content.appendChild(tracker);
   const projectHead = sectionLabel('我的项目', snapshots.length);
   if (total.count > 0) projectHead.appendChild(el('button', {
     type: 'button', class: 'stuck-link', text: `处理 ${total.count} 项疑似死等 ↗`,
@@ -1523,8 +1697,9 @@ function renderPortfolio(content) {
       p.sync_error ? '同步异常 · 缓存数据' : !p.synced_at ? '项目未同步' : '',
       snapshot.stuck == null ? '等待数据不可用' : ''
     ].filter(Boolean);
+    const canOpen = p.has_dashboard || state.progress?.chats.some(c => c.project_id === p.id);
     const name = el('button', {
-      type: 'button', class: 'project-open', disabled: !p.has_dashboard,
+      type: 'button', class: 'project-open', disabled: !canOpen,
       onclick: () => selectProject(p.id)
     }, [
       el('span', {class: 'project-monogram', 'aria-hidden': 'true', text: Array.from(p.name)[0]?.toUpperCase()}),
@@ -1532,11 +1707,11 @@ function renderPortfolio(content) {
         el('strong', {text: p.name}),
         el('small', {text: note})
       ]),
-      p.has_dashboard ? el('span', {class: 'project-arrow', 'aria-hidden': 'true', text: '→'}) : null
+      canOpen ? el('span', {class: 'project-arrow', 'aria-hidden': 'true', text: '→'}) : null
     ]);
     grid.appendChild(el('article', {
       class: 'project-panel',
-      onclick: e => { if (p.has_dashboard && !e.target.closest('button')) selectProject(p.id); }
+      onclick: e => { if (canOpen && !e.target.closest('button')) selectProject(p.id); }
     }, [
       name,
       warnings.length ? el('div', {class: 'dashboard-alert', text: warnings.join(' · ')}) : null,
@@ -2341,7 +2516,8 @@ function renderMain() {
 
   if (state.activeTab === 'decisions') {
     let list = proj ? state.allDecisions.filter(c => c.project_id === proj.id) : state.allDecisions;
-    const unread = state.answers.filter(r => !proj || r.project_id === proj.id);
+    const allReplies = [...state.answers, ...(state.progress?.answers || [])];
+    const unread = allReplies.filter(r => !r.read_at && (!proj || r.project_id === proj.id));
     const filters = [
       ['all', `全部 (${list.length})`],
       ['answers', unread.length ? `回复 · ${unread.length} 未读` : '回复'],
@@ -2356,7 +2532,7 @@ function renderMain() {
       onclick: () => {
         state.decisionFilter = id;
         renderMain();
-        if (id === 'answers') loadAnswers();
+        if (id === 'answers') { loadAnswers(); loadOverview().catch(() => {}); }
       }
     }))));
     toolbar.appendChild(el('input', {
@@ -2368,20 +2544,22 @@ function renderMain() {
     }));
 
     const history = state.decisionFilter === 'answers';
-    if (state.answers.length > unread.length || (unread.length && !history && state.decisionFilter !== 'all')) {
+    const unreadCount = allReplies.filter(r => !r.read_at).length;
+    if (unreadCount > unread.length || (unread.length && !history && state.decisionFilter !== 'all')) {
       content.appendChild(el('button', {class: 'btn answer-notice', type: 'button',
-        text: `全部项目有 ${state.answers.length} 条新回复 · 查看`,
-        onclick: () => { state.decisionFilter = 'answers'; selectProject('all'); loadAnswers(); }}));
+        text: `全部项目有 ${unreadCount} 条新回复 · 查看`,
+        onclick: () => { state.decisionFilter = 'answers'; selectProject('all'); loadAnswers(); loadOverview().catch(() => {}); }}));
     }
     if (history || state.decisionFilter === 'all') {
       const replies = new Map(unread.map(r => [r.item_id, r]));
-      if (history) for (const r of state.answerHistory || []) {
+      if (history) for (const r of [...(state.answerHistory || []), ...(state.progress?.answers || [])]) {
         if ((!proj || proj.id === r.project_id) && !replies.has(r.item_id)) replies.set(r.item_id, r);
       }
       const query = state.search.trim().toLowerCase();
       const matching = [...replies.values()].filter(r =>
         !query || [r.question, r.answer.title, r.answer.tldr, r.answer.details].join(' ').toLowerCase().includes(query));
-      for (const r of matching) content.appendChild(renderAnswerCard(r));
+      matching.sort((a,b) => b.answered_at - a.answered_at);
+      for (const r of matching) content.appendChild(r.chat_link ? progressReplyCard(r) : renderAnswerCard(r));
       if (history) {
         if (!matching.length) content.appendChild(el('div', {class: 'empty-state', text: '暂无匹配的回复。'}));
         return;
@@ -2575,6 +2753,8 @@ function renderMain() {
   }
 
   if (dashboardTab && proj) {
+    const tracker = chatTracker(proj.id);
+    if (tracker) content.appendChild(tracker);
     const hasEntry = state.dashboards.has(proj.id);
     const dash = state.dashboards.get(proj.id);
     if (proj.has_dashboard && state.dashboardErrors.has(proj.id)) {
