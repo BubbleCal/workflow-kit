@@ -5,7 +5,7 @@ import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {planUpgrade, recordUpgrade} from '../t3/upgrade.mjs';
+import {DEFAULT_MIGRATIONS_PATH, planUpgrade, recordUpgrade} from '../t3/upgrade.mjs';
 import {preflightHandoff} from '../guards/handoff-preflight.mjs';
 import {t3Main} from '../t3/cli.mjs';
 
@@ -129,7 +129,8 @@ test('upgrade-plan reads manifest from targetCommit via git show, deduplicates b
     '2026-12-08-maintenance-long-blocked-task-audit',
     '2026-12-08-velocity-prepush-and-two-step-gate2',
     '2026-12-13-hub-inbox-clarity',
-    '2026-12-14-hub-inbox-batch-cards'
+    '2026-12-14-hub-inbox-batch-cards',
+    '2026-12-22-quality-playbook'
   ]);
   assert.ok(plan1.inbox_handoff);
   assert.equal(preflightHandoff(plan1.inbox_handoff.payload, {taskType: 'exempt'}).ok, true);
@@ -464,4 +465,141 @@ test('Hub clarity is opt-in on upgrade for both profiles and reserves only the r
     assert.equal(reserved(menu), true);
   assert.equal(reserved('1 Continue / 0 Stop', false), false);
   assert.equal(reserved('1 Compare 0.5% / 2 Stop'), false);
+});
+
+test('quality rollout applies to both profiles and leaves pending menus alone on repeat planning', t => {
+  const id = '2026-12-22-quality-playbook';
+  for (const profile of ['general','code']) {
+    const {instanceRoot} = makeInstance(t,{profile});
+    const file = join(instanceRoot,'t3-workflow.json');
+    const targetCommit = 'aaa111111111';
+    const plan = planUpgrade(instanceRoot,{targetCommit});
+    assert.ok(plan.decision_required.some(m=>m.id===id));
+    const previous = JSON.parse(readFileSync(DEFAULT_MIGRATIONS_PATH, 'utf8'));
+    previous.migrations = previous.migrations.filter(m => m.id !== id);
+    const migrationsPath = join(instanceRoot,'previous.json');
+    writeFileSync(migrationsPath, JSON.stringify(previous));
+    const prior = planUpgrade(instanceRoot, {targetCommit, migrationsPath});
+    recordUpgrade(instanceRoot, {
+      notified_commit: targetCommit,
+      notified_event_key: prior.inbox_handoff.event_key,
+      notified_applicable_ids: prior.applicable_ids,
+      notified_menu: prior.inbox_handoff.menu,
+    });
+    const cfg = JSON.parse(readFileSync(file,'utf8'));
+    cfg.features.quality_playbook = {enabled:true};
+    const initial = JSON.stringify(cfg);
+    writeFileSync(file,initial);
+    for (let n=0;n<2;n++) {
+      const later = planUpgrade(instanceRoot,{targetCommit});
+      assert.deepEqual(later.applicable_ids, prior.applicable_ids);
+      assert.equal(later.already_notified, true);
+      assert.equal(later.should_notify, false);
+      assert.equal(readFileSync(file,'utf8'),initial);
+    }
+  }
+});
+
+test('an unanswered batch-size menu survives quality rollout and the original 2 still means five cards', t => {
+  const batch = '2026-12-14-hub-inbox-batch-cards', quality = '2026-12-22-quality-playbook';
+  for (const profile of ['code','general']) {
+    const {instanceRoot,writeProof} = makeInstance(t,{profile});
+    const manifest = JSON.parse(readFileSync(DEFAULT_MIGRATIONS_PATH,'utf8'));
+    function version(name, ids) {
+      const migrationsPath = join(instanceRoot,name+'.json');
+      writeFileSync(migrationsPath,JSON.stringify({schema_version:1,migrations:manifest.migrations.filter(m=>ids.includes(m.id))}));
+      return {migrationsPath,targetCommit:name};
+    }
+    const old = version('abc1234',[batch]), next = version('def5678',[batch,quality]);
+    const notification = plan => ({notified_commit:plan.target_commit,notified_event_key:plan.inbox_handoff.event_key,
+      notified_applicable_ids:plan.applicable_ids,notified_menu:plan.inbox_handoff.menu});
+    const first = notification(planUpgrade(instanceRoot,old));
+    const other = notification(planUpgrade(instanceRoot,next));
+    assert.equal(first.notified_menu.kind,'single_decision');
+    assert.equal(other.notified_menu.skip_option,'2');
+    recordUpgrade(instanceRoot,first,old);
+    const snapshot = readFileSync(join(instanceRoot,'t3-workflow.json'),'utf8');
+    const pending = planUpgrade(instanceRoot,next);
+    assert.equal(pending.should_notify,false);
+    assert.equal(pending.inbox_handoff,null);
+    assert.equal(recordUpgrade(instanceRoot,first,old).unchanged,true);
+    assert.throws(()=>recordUpgrade(instanceRoot,other,next),/pending upgrade menu/);
+    assert.throws(()=>recordUpgrade(instanceRoot,{
+      source_message_id:'unseen',verbatim_text:'1',native_proof:writeProof('unseen','1'),
+      applied:[{id:quality,chosen_option:'1'}]
+    },next),/outside the pending upgrade menu/);
+    assert.equal(readFileSync(join(instanceRoot,'t3-workflow.json'),'utf8'),snapshot);
+    recordUpgrade(instanceRoot,{
+      last_applied_commit:old.targetCommit,source_message_id:'five',verbatim_text:'2',
+      native_proof:writeProof('five','2'),applied:[{id:batch,chosen_option:'2'}]
+    },old);
+    const config = JSON.parse(readFileSync(join(instanceRoot,'t3-workflow.json'),'utf8'));
+    assert.equal(config.features.hub_inbox_batch_cards.batch_size,5);
+    assert.equal(config.features.quality_playbook,undefined);
+    const later = planUpgrade(instanceRoot,next);
+    assert.equal(later.should_notify,true);
+    assert.deepEqual(later.inbox_handoff.menu.decision_ids,[quality]);
+  }
+});
+
+test('a finalized low-risk-only answer releases the deferred quality decision', t => {
+  const {instanceRoot,writeProof} = makeInstance(t,{profile:'general'});
+  const original = JSON.parse(readFileSync(DEFAULT_MIGRATIONS_PATH,'utf8'));
+  const id = '2026-12-22-quality-playbook', targetCommit = 'fffb1234';
+  const migrationsPath = join(instanceRoot,'previous.json');
+  writeFileSync(migrationsPath,JSON.stringify({...original,migrations:original.migrations.filter(m=>m.id!==id)}));
+  const prior = planUpgrade(instanceRoot,{targetCommit,migrationsPath});
+  assert.equal(prior.inbox_handoff.menu.kind,'mixed');
+  recordUpgrade(instanceRoot,{notified_commit:targetCommit,notified_event_key:prior.inbox_handoff.event_key,
+    notified_menu:prior.inbox_handoff.menu,notified_applicable_ids:prior.applicable_ids},{migrationsPath});
+  assert.equal(planUpgrade(instanceRoot,{targetCommit:'fffc1234'}).deferred_for_pending_menu,true);
+  recordUpgrade(instanceRoot,{last_applied_commit:targetCommit,source_message_id:'partial',verbatim_text:'2',
+    native_proof:writeProof('partial','2'),applied:prior.auto_apply.map(m=>m.id)},{migrationsPath});
+  const next = planUpgrade(instanceRoot,{targetCommit:'fffc1234'});
+  assert.equal(next.should_notify,true);
+  assert.ok(next.inbox_handoff.menu.decision_ids.includes(id));
+});
+
+test('pre-playbook finalized partial receipts release old menus while new same-commit menus remain protected', t => {
+  const batch = '2026-12-14-hub-inbox-batch-cards', quality = '2026-12-22-quality-playbook';
+  const low = '2026-12-08-harness-eval-cli', other = '2026-12-13-hub-inbox-clarity';
+  const commit = 'aaa111111111', targetCommit = 'bbb222222222';
+  const specs = JSON.parse(readFileSync(DEFAULT_MIGRATIONS_PATH,'utf8')).migrations;
+  for (const profile of ['code','general']) {
+    for (const applied of [low,other]) {
+      const {instanceRoot,writeProof} = makeInstance(t,{profile});
+      const file = join(instanceRoot,'t3-workflow.json');
+      const migrationsPath = join(instanceRoot,'current.json');
+      writeFileSync(migrationsPath,JSON.stringify({migrations:specs.filter(m=>[applied,batch,quality].includes(m.id))}));
+      const cfg = JSON.parse(readFileSync(file,'utf8'));
+      // 594ada4 removes only the chosen IDs and retains the original key and menu.
+      const mixed = applied === low;
+      const oldMenu = mixed
+        ? {kind:'mixed',skip_option:'3',low_risk_only_option:'2',combo_option:'4',decision_ids:[batch]}
+        : {kind:'multi_decision',skip_option:'2',low_risk_only_option:null,combo_option:'3',decision_ids:[other,batch]};
+      cfg.workflow_upgrades = {
+        last_applied_commit:commit, last_notified_commit:commit, last_notified_event_key:'workflow-upgrade:migrations:older',
+        notified_applicable_ids:[batch],notified_menu:oldMenu,
+        applied_migrations:[{id:applied,mode:mixed?'auto_apply':'decision_required',chosen_option:mixed?null:'1',
+          applied_at:'2026-12-21T12:00:00Z',source_message_id:'prior',authority_thread_id:'hub-1'}],
+        declined_migrations:[],skipped_commits:[],updated_at:'2026-12-21T12:00:00Z'
+      };
+      writeFileSync(file,JSON.stringify(cfg));
+      const options = {targetCommit,migrationsPath};
+      const next = planUpgrade(instanceRoot,options);
+      assert.equal(next.should_notify,true);
+      assert.ok(next.inbox_handoff.menu.decision_ids.includes(quality));
+      const before = readFileSync(file,'utf8');
+      const reply = mixed?'2':'A1';
+      const replay = recordUpgrade(instanceRoot,{last_applied_commit:commit,source_message_id:'prior',
+        native_proof:writeProof('prior',reply),verbatim_text:reply,applied:[cfg.workflow_upgrades.applied_migrations[0]]},options);
+      assert.equal(replay.unchanged,true);
+      assert.equal(readFileSync(file,'utf8'),before);
+      const current = planUpgrade(instanceRoot,{...options,targetCommit:commit});
+      recordUpgrade(instanceRoot,{notified_commit:commit,notified_event_key:current.inbox_handoff.event_key,
+        notified_applicable_ids:current.applicable_ids,notified_menu:current.inbox_handoff.menu},options);
+      assert.equal(planUpgrade(instanceRoot,options).should_notify,false);
+      assert.throws(()=>recordUpgrade(instanceRoot,{notified_commit:targetCommit},options),/pending upgrade menu/);
+    }
+  }
 });

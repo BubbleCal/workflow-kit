@@ -78,6 +78,7 @@ test('t3 init initializes a code instance with enabled services, policies and in
   assert.equal(out.role_topology, 'unified_hub');
   assert.deepEqual(out.missing_standard_roles, []);
   assert.equal(out.verification_policy.mode, 'local_and_ci');
+  assert.equal(out.features.quality_playbook.enabled, true);
   assert.equal(out.features.discovery.enabled, true);
   assert.equal(out.features.hub_inbox_clarity.enabled, true);
   assert.deepEqual(out.features.hub_inbox_batch_cards, {enabled: true, batch_size: 3, auto_top_up: true});
@@ -112,6 +113,10 @@ test('t3 init validates enabled service role bindings, verification modes, revie
 
   // Invalid verification mode.
   await assert.rejects(run(baseSpec({verification_policy: {mode: 'yolo'}})), /verification_policy\.mode/);
+
+  const badQuality = baseSpec();
+  badQuality.features.quality_playbook = {enabled: 'yes'};
+  await assert.rejects(run(badQuality), /features.quality_playbook.enabled/);
 
   // Invalid review_gate mode.
   const badGate = baseSpec();
@@ -163,6 +168,9 @@ test('t3 init supports general profile and rejects code profile in init-general'
   await t3Main(['init', '--instance', instance, '--file', specPath], {output: v => { out = v; }});
   assert.equal(out.domain_profile, 'general');
   assert.deepEqual(out.enabled_services, ['maintenance']);
+  const installed = JSON.parse(readFileSync(join(instance, 't3-workflow.json'), 'utf8'));
+  assert.equal(installed.features.quality_playbook.enabled, true);
+  assert.equal(installed.features.review_gate.mode, 'off');
 
   // init-general still rejects explicit code profile.
   const badPath = join(dir, 'code-spec.json');
@@ -171,4 +179,18 @@ test('t3 init supports general profile and rejects code profile in init-general'
     t3Main(['init-general', '--instance', join(dir, 'bad'), '--file', badPath], {output: () => {}}),
     /requires a general/
   );
+});
+
+test('quality defaults also preserve gate2_only and an explicit playbook opt-out', async t => {
+  const dir = makeTemp(t);
+  for (const enabled of [true,false]) {
+    const spec = baseSpec(), instance = join(dir, String(enabled)), file = instance + '.json';
+    spec.features.review_gate.mode = 'gate2_only';
+    if (!enabled) spec.features.quality_playbook = {enabled:false};
+    writeFileSync(file,JSON.stringify(spec));
+    await t3Main(['init','--instance',instance,'--file',file],{output:()=>{}});
+    const {features} = JSON.parse(readFileSync(join(instance,'t3-workflow.json'),'utf8'));
+    assert.equal(features.quality_playbook.enabled,enabled);
+    assert.equal(features.review_gate.mode,'gate2_only');
+  }
 });

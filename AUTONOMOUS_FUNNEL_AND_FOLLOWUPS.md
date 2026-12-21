@@ -4,6 +4,12 @@ Reusable protocol for installed T3-native workflow instances. When code generati
 
 ---
 
+Include [quality dispatch](QUALITY_PLAYBOOK.md#dispatch) in manual and
+Discovery prompts on adoption. For open-ended work compare mechanisms using
+the same Stage-0 checks. Pass the goal and constraints through to the owner
+without prescribing the first viable implementation. At Loop 3 retain any
+reusable refinement lesson locally and batch only actionable follow-ups.
+
 ## 1. Stage-0 Cheap Feasibility Funnel (Kill Early, Before Opening PRs)
 
 Do **not** pay the full cost of an isolated worktree, PR, CI cycle, and multi-round Gate 1/2 review just to discover that an idea lacks data, liquidity, API access, or basic viability.

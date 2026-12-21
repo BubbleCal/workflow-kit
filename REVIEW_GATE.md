@@ -2,6 +2,20 @@
 
 Standard task-level quality & architecture gate for every installed workflow instance.
 
+## Quality at the existing gates
+
+When [QUALITY_PLAYBOOK.md](QUALITY_PLAYBOOK.md) is in force, provide only
+the neutral brief and instructions for opening the plan in the first review
+prompt. Form an independent approach and failure test before reading the
+owner's choice. Then perform the normal full review. For open designs, Gate 1
+compares three mechanisms against the same floor, target and priorities.
+Step 2A checks the actual experience, refinement and stopping reason. Require
+the design and delivery `t3 quality-check` results on high_value and product
+work and verify the artifact and evidence independently. Step 2B checks drift.
+Report **Correctness** and **Excellence** separately with one existing verdict.
+A better idea needs a concrete mechanism, benefit, cost and test. Keep purely
+subjective advice non-blocking. Preserve all existing risk gates and exemptions.
+
 ## Core Design
 
 Every independent task keeps **one top-level Owner (Worker)** conversation — owning its workspace/worktree, PR watches, remote resources, and the sole reporting channel to the Unified Hub (`工作中心`) — running on the instance's configured **Worker model tier** (`t3-workflow.json -> model_policy.task_workers`), paired with a **mandatory, independent, cold-start Reviewer** running on the instance's configured **strong Reviewer tier** (`t3-workflow.json -> model_policy.gate_reviewers`, supporting cross-provider adversarial review and hard/simple tiering).

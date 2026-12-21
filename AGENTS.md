@@ -23,6 +23,13 @@ Keep contracts, source provenance, human authority, policies and action receipts
 without treating a local recorded outcome/attention label as T3 state. Use the
 actual native controls. Preserve paused collectors and exact owner resumptions.
 
+Apply [QUALITY_PLAYBOOK.md](QUALITY_PLAYBOOK.md) to your own work and
+include it in new task briefs. Name the floor, the outcome to beat and the
+tradeoff. For open designs compare conservative, first-principles and ambitious
+approaches. Require an independent challenge on high-value and product work.
+Review correctness and excellence separately. Inspect, refine and recheck the
+result before delivery. Keep routine work proportional to its scope.
+
 Keep one original owner/thread per independent task and preserve its model,
 reasoning/options and actual native Full access. For new tasks, use the
 instance's role-split model policy (fast/standard execution model for Workers,

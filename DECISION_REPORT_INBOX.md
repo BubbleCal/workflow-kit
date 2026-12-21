@@ -397,6 +397,12 @@ evidence in the instance and share only general rules and synthetic tests.
 
 ## Owner rules (Codex and Antigravity)
 
+- On [quality playbook](QUALITY_PLAYBOOK.md) projects, carry the success
+  test into dispatch. At acceptance verify the actual outcome and material
+  tradeoff. For high_value and product work verify the checked delivery brief
+  in owner evidence. Keep private comparisons out of user cards. Preserve
+  existing decision, blocker, gate receipt and historical replay semantics.
+
 - Do not call `ask_question` / `request_user_input_async` in a task thread for
   product, review or three-category authorization choices. Use
   `request_secret` only for a literal credential or PIN.

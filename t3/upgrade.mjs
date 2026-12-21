@@ -560,6 +560,30 @@ function buildInboxHandoff({decisionRequired, autoApply, roles, targetCommit, co
   };
 }
 
+// Only one set of option numbers can be outstanding. A newer manifest
+// cannot replace those meanings while the earlier answer is outstanding.
+function pendingMenu(state) {
+  const menu = state.notified_menu;
+  const remaining = state.notified_applicable_ids;
+  if (!state.last_notified_event_key) return false;
+  if (!isPlainObject(menu)) return Array.isArray(remaining) && remaining.length > 0;
+
+  // Older recorders retained the original menu after committing a partial
+  // answer. Equal commits alone are insufficient: another menu can be sent
+  // for the same head. Require evidence that the old menu was consumed.
+  if (commitMatches(state.last_applied_commit, state.last_notified_commit) &&
+      Array.isArray(menu.decision_ids) && Array.isArray(remaining) && remaining.length) {
+    const applied = recordedMap(state.applied_migrations);
+    const declined = recordedMap(state.declined_migrations);
+    if (menu.decision_ids.some(id => applied.has(id) || declined.has(id))) return false;
+    // A mixed menu starts with at least one low-risk item. Its disappearance
+    // from the snapshot after applying the commit proves a partial answer.
+    if (menu.kind === 'mixed' && remaining.every(id => menu.decision_ids.includes(id)) &&
+        [...applied.values()].some(row => row.mode === 'auto_apply')) return false;
+  }
+  return true;
+}
+
 export function planUpgrade(
   instanceRoot,
   {migrationsPath = DEFAULT_MIGRATIONS_PATH, targetCommit = null, commitSummary = null, kitRoot = KIT_ROOT} = {}
@@ -610,7 +634,8 @@ export function planUpgrade(
     ((eventKey && eventKey === lastNotifiedEventKey) ||
       (targetCommit && targetCommit === lastNotifiedCommit && decisionRequired.length === 0))
   );
-  const shouldNotify = updateAvailable && !alreadyNotified;
+  const deferred = updateAvailable && !alreadyNotified && pendingMenu(state);
+  const shouldNotify = updateAvailable && !alreadyNotified && !deferred;
 
   const inboxHandoff = shouldNotify
     ? buildInboxHandoff({decisionRequired, autoApply, roles, targetCommit, commitSummary, migrationsPath, eventKey})
@@ -627,6 +652,7 @@ export function planUpgrade(
     commit_skipped: commitIsSkipped,
     already_notified: alreadyNotified,
     should_notify: shouldNotify,
+    deferred_for_pending_menu: deferred,
     auto_apply_count: autoApply.length,
     decision_required_count: decisionRequired.length,
     skipped_count: skipped.length,
@@ -637,6 +663,8 @@ export function planUpgrade(
     inbox_handoff: inboxHandoff,
     next_action: shouldNotify
       ? 'Do NOT modify local workflow files yet. Queue inbox_handoff.payload to the project Unified Hub, then record notified_commit/notified_event_key/notified_applicable_ids via t3 upgrade-record to prevent duplicate notices and preserve approval-time applicability.'
+      : deferred
+        ? 'Keep the pending Hub menu and its commit. Replan after its answer has been recorded.'
       : alreadyNotified
         ? 'Upstream update already notified to Unified Hub; wait silently for user decision without re-notifying.'
         : 'Instance is up to date (or target commit was explicitly skipped by the user).'
@@ -670,6 +698,18 @@ export function recordUpgrade(instanceRoot, record, {migrationsPath = DEFAULT_MI
     const roles = roleBindings(config);
 
     const existing = isPlainObject(config.workflow_upgrades) ? config.workflow_upgrades : {};
+    // A plan produced before another notification was saved can race with
+    // the current reply. Recheck under the existing per-instance lock.
+    const pending = pendingMenu(existing);
+    if (pending) {
+      for (const [input, saved] of [['notified_commit', 'last_notified_commit'],
+        ['notified_event_key', 'last_notified_event_key'], ['notified_menu', 'notified_menu'],
+        ['notified_applicable_ids', 'notified_applicable_ids']]) {
+        if (record[input] !== undefined && JSON.stringify(record[input]) !== JSON.stringify(existing[saved])) {
+          throw Error('Cannot replace a pending upgrade menu. Record the existing reply first.');
+        }
+      }
+    }
     const appliedList = Array.isArray(existing.applied_migrations) ? [...existing.applied_migrations] : [];
     const declinedList = Array.isArray(existing.declined_migrations) ? [...existing.declined_migrations] : [];
     const skippedList = Array.isArray(existing.skipped_commits) ? [...existing.skipped_commits] : [];
@@ -883,6 +923,21 @@ export function recordUpgrade(instanceRoot, record, {migrationsPath = DEFAULT_MI
     }
 
     const storedMenu = isPlainObject(existing.notified_menu) ? existing.notified_menu : null;
+    if (pending) {
+      const allowed = storedMenu?.decision_ids ?? [...notifiedApplicableSet];
+      for (const {spec} of [...verifiedAppliedEntries, ...verifiedDeclinedEntries]) {
+        if (!Array.isArray(allowed) || !allowed.includes(spec.id)) {
+          throw Error('Decision outside the pending upgrade menu: ' + spec.id);
+        }
+      }
+      if (existing.last_notified_commit) {
+        for (const commit of [advancingCommit && requestedLastApplied, newSkippedCommit]) {
+          if (commit && commit !== existing.last_notified_commit && !commitMatches(commit, existing.last_notified_commit)) {
+            throw Error('Commit outside the pending upgrade menu');
+          }
+        }
+      }
+    }
     if (topAuth) {
       verifyChoiceMatchesReply(topAuth.verbatim_text, {
         appliedDecisions: verifiedAppliedEntries.filter(x => x.auth === topAuth).map(x => x.entry),
@@ -1009,12 +1064,15 @@ export function recordUpgrade(instanceRoot, record, {migrationsPath = DEFAULT_MI
       null;
     const prevApplicableIds = Array.isArray(existing.notified_applicable_ids) ? existing.notified_applicable_ids : [];
     const recordedNow = new Set([...newlyApplied, ...newlyDeclined]);
-    const nextNotifiedApplicableIds = Array.isArray(record.notified_applicable_ids)
+    // Advancing the notified commit on the final batch completes even a
+    // partial upgrade. Unchosen migrations remain available for later plans.
+    const finalized = pending && advancingCommit && Boolean(existing.last_notified_commit);
+    const nextNotifiedApplicableIds = finalized ? [] : Array.isArray(record.notified_applicable_ids)
       ? [...new Set(record.notified_applicable_ids.filter(id => typeof id === 'string' && byId.has(id)))]
       : newlySkippedCommits.length > 0
         ? []
         : prevApplicableIds.filter(id => !recordedNow.has(id));
-    const nextNotifiedMenu = isPlainObject(record.notified_menu)
+    const nextNotifiedMenu = finalized ? null : isPlainObject(record.notified_menu)
       ? record.notified_menu
       : newlySkippedCommits.length > 0 || (nextNotifiedApplicableIds.length === 0 && (newlyApplied.length > 0 || newlyDeclined.length > 0))
         ? null
@@ -1022,7 +1080,7 @@ export function recordUpgrade(instanceRoot, record, {migrationsPath = DEFAULT_MI
           ? existing.notified_menu
           : null;
     const resolvedAll = newlySkippedCommits.length > 0 || (nextNotifiedApplicableIds.length === 0 && (newlyApplied.length > 0 || newlyDeclined.length > 0 || advancingCommit));
-    const nextLastNotifiedKey =
+    const nextLastNotifiedKey = finalized ? null :
       record.notified_event_key !== undefined
         ? record.notified_event_key
         : resolvedAll

@@ -357,6 +357,40 @@
       ],
       "default_option": null,
       "options": []
+    },
+    {
+      "id": "2026-12-22-quality-playbook",
+      "introduced_in": "0.10.1",
+      "title": "Compare material alternatives and refine the result before delivery",
+      "mode": "decision_required",
+      "summary": "Add proportional design exploration, independent quality review and real-use evidence to existing task and acceptance instructions. Preserve review mode, safety gates and execution permissions.",
+      "when": {
+        "not_feature_enabled": "quality_playbook"
+      },
+      "apply_steps": [
+        "Follow QUALITY_PLAYBOOK.md and UPGRADE_PROTOCOL.md to wire actual dispatch, owner, reviewer and acceptance instructions and test the installed kit."
+      ],
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Adopt the quality playbook in existing review and delivery steps",
+          "effect": {
+            "features": {
+              "quality_playbook": {
+                "enabled": true
+              }
+            }
+          }
+        },
+        {
+          "id": "2",
+          "label": "Keep the current task instructions",
+          "effect": {
+            "decline": true
+          }
+        }
+      ]
     }
   ]
 }

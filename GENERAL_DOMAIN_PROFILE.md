@@ -26,6 +26,11 @@ config, schema-v2 empty inbox and SQLite ledger locally. Existing state is
 protected. Use `status` to inspect a previously initialized instance. T3 owns
 thread execution, model selection and schedules.
 
+Use the [quality playbook](QUALITY_PLAYBOOK.md) when enabled. Apply the
+general evidence checks to the actual decision and its strongest countercase.
+Use the existing independent Critic when configured. Keep all review evidence,
+execution approvals and account boundaries below. No engineering gate is added.
+
 ## Decision review
 
 ```json

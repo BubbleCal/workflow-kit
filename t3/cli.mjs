@@ -160,6 +160,21 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     const {runT3Ledger}=await import('./ledger.mjs');
     output(runT3Ledger(resolve(instance),JSON.parse(readFileSync(resolve(file),'utf8'))));return;
   }
+  if(command==='quality-check'){
+    const seen=new Set();
+    for(let i=1;i<args.length;i+=2){
+      const flag=args[i], value=args[i+1];
+      if(!['--file','--stage','--revision'].includes(flag)||seen.has(flag)||!value||value.startsWith('--'))
+        throw Error('Expected a single value for each of --file, --stage and optional --revision');
+      seen.add(flag);
+    }
+    const file=option('file'),stage=option('stage'),revision=option('revision');
+    if(!file||!stage)throw Error('Use t3 quality-check --stage brief|design|delivery --file <quality.json> [--revision <artifact-id>]');
+    const {checkQuality}=await import('./quality.mjs');
+    const result=checkQuality(JSON.parse(readFileSync(resolve(file),'utf8')),{stage,revision});
+    if(!result.ok)process.exitCode=2;
+    output(result);return;
+  }
   if(command==='preflight-handoff'){
     for(let i=1;i<args.length;i++){
       const token=args[i];
@@ -517,6 +532,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 inbox-parse-batch-reply (--instance <root> | --batch-file <batch.json>) --reply "<text>" [--no-reserve-replay]',
     't3 ledger --instance <root> --file <operation.json>',
     't3 status --instance <root>',
+    't3 quality-check --stage brief|design|delivery --file <quality.json> [--revision <artifact-id>]',
     't3 preflight-handoff --file <handoff.txt> [--task-type implementation|research|exempt] [--instance <root>] [--exempt-ticket <ID>]',
     't3 pre-push [--cwd <dir>] [--base origin/main] [--max-crates 6] [--max-slots 2] [--jobs 4] [--dry-run]',
     't3 classify-ci --file <checks.json> [--retired-pattern <regex>] [--vote-pattern <regex>] [--max-infra-retries <n>]',

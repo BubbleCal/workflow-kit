@@ -98,6 +98,13 @@ validity/recall checks in benchmarks without replacing correctness CI. Reuse
 compatible available task-managed VMs and preserve resource/cleanup/access and
 product gates. Do not replay completed work just to change its recorded location.
 
+For projects with `features.quality_playbook.enabled`, use
+[QUALITY_PLAYBOOK.md](QUALITY_PLAYBOOK.md) at intake, design and delivery.
+Hub, Discovery and direct owners carry the original goal, non-negotiable
+floor, one or two priorities and a concrete success test into each brief.
+Use the instance's review mode and check the tradeoff and refinement evidence
+at acceptance. Keep existing owner, scheduling and human authority boundaries.
+
 Each independent task has one original ordinary owner thread. Preserve its
 project, provider, model/options, effective Full access, contract, historical
 holds and uncertain action receipts. A native creation/send ACK is not evidence

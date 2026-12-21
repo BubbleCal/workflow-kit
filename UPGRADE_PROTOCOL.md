@@ -20,6 +20,21 @@ presented card in `active_batch`, immediately topping up and re-rendering all
 active cards whenever a new eligible item arrives while `len(active_batch) < batch_size`
 (default 3), and queueing silently once the batch is full.
 
+For `2026-12-22-quality-playbook`, apply only the authorized scope. Enable
+`features.quality_playbook.enabled` and wire [dispatch](QUALITY_PLAYBOOK.md#dispatch)
+and review into the actual local Hub, Discovery, owner, Reviewer or Critic
+and acceptance instructions. Exercise the examples on both tiers and confirm
+the setting in `t3 status`. Preserve off or gate2_only modes. This flag
+records policy adoption. It never grants execution authority or changes
+pending menus. Leave unrelated migration receipts and commit pins untouched.
+
+When `deferred_for_pending_menu` is true, leave the earlier notification,
+option numbering and commit in place. Record the answer against its original
+manifest. Advance `last_applied_commit` only in the final authorized batch,
+including a partial upgrade. Then replan for the current version. Unchosen
+migrations retain their normal applicability. Never translate a prior number
+through the newer menu.
+
 ## Structured Upgrade Manifest (`UPGRADE_MIGRATIONS.json`)
 
 Every notable workflow update is registered in [UPGRADE_MIGRATIONS.json](UPGRADE_MIGRATIONS.json) with:

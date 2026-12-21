@@ -29,6 +29,11 @@ function validateFeatures(features, roles) {
   if (features === undefined) return;
   if (!isPlainObject(features)) throw Error('features must be an object');
 
+  if (features.quality_playbook !== undefined &&
+      (!isPlainObject(features.quality_playbook) || typeof features.quality_playbook.enabled !== 'boolean')) {
+    throw Error('features.quality_playbook.enabled must be a boolean');
+  }
+
   if (features.review_gate !== undefined) {
     if (!isPlainObject(features.review_gate) || !REVIEW_GATE_MODES.includes(features.review_gate.mode)) {
       throw Error(`features.review_gate.mode must be one of: ${REVIEW_GATE_MODES.join(', ')}`);
@@ -128,6 +133,7 @@ export function initInstance(root, spec, {requiredProfile = null} = {}) {
   validateApprovalBoundaries(config.approval_boundaries);
   validateFeatures(config.features, roles);
   config.features = {
+    quality_playbook: {enabled: true},
     hub_inbox_clarity: {enabled: true},
     hub_inbox_batch_cards: {enabled: true, batch_size: 3, auto_top_up: true},
     ...config.features

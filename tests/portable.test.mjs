@@ -369,3 +369,22 @@ test('public trigger CLI detects a failed human-followup and starts one verified
   const begun=run(dir,'workflow.mjs',['runtime','op'],{op:'begin',task_id:'T-1',wake_id:id,native_proof:actual});assert.equal(begun.status,0,JSON.stringify(begun));assert.equal(f.s.openWake('T-1').turn_id,'actual-resumed-turn');assert.equal(f.c.db.prepare('SELECT state FROM rt_wakes WHERE id=?').get(old.id).state,'ended_unresolved');assert.equal(existsSync(join(dir,'native-queue-calls.jsonl')),false);
  }finally{f?.c.close();rmSync(root,{recursive:true,force:true});}
 });
+
+test('the shipped product example passes design and delivery checks without runtime', t => {
+  const kit=mkdtempSync(join(tmpdir(),'wf-quality-example-'));
+  t.after(()=>rmSync(kit,{recursive:true,force:true}));
+  cpSync(join(source,'t3'),join(kit,'t3'),{recursive:true});
+  cpSync(join(source,'guards'),join(kit,'guards'),{recursive:true});
+  cpSync(join(source,'workflow.mjs'),join(kit,'workflow.mjs'));
+  const example=readFileSync(join(source,'QUALITY_PLAYBOOK.md'),'utf8').split('```json\n')[1].split('\n```')[0];
+  const file=join(kit,'sample.json');
+  writeFileSync(file,example);
+  for (const stage of ['brief','design','delivery']) {
+    const args=['t3','quality-check','--file',file,'--stage',stage];
+    if(stage==='delivery')args.push('--revision','demo-v2');
+    const result=run(kit,'workflow.mjs',args);
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(result.json.ok,true);
+    if(stage==='brief')assert.equal(result.json.brief.choice,undefined);
+  }
+});

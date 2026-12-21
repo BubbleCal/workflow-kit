@@ -4,6 +4,12 @@ Inspired by production agent-loop engineering (Layered Harness Architecture), `w
 
 ---
 
+For [quality playbook](QUALITY_PLAYBOOK.md) adoption, use the normal
+retrospective to sample comparable completed tasks. Check first-pass acceptance,
+user rework, cost and missing data as described there. Inspect the actual
+decision and refinement instead of scoring the presence of fields. Keep
+the cadence and observation scope unchanged.
+
 ## Layer 1 — Modular Thin Sub-Protocols (`AGENTS.md` Budget: Target ≤ 12–13 KB / Hard Cap ≤ 15 KB)
 
 Keep the root workspace `AGENTS.md` compact (**target ≤ 12–13 KB**, hard cap **≤ 15 KB / ≤ 250 lines**) so every turn stays focused on high-signal invariants:
