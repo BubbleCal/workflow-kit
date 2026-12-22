@@ -45,6 +45,7 @@ export function mobileColumns(columns) {
 
 export function nudgeBlockLabel(reason) {
   return ({
+    nudge_hub_unavailable: '项目 Hub 绑定未核实',
     nudge_on_hold: '已明确暂停',
     nudge_waiting_pin: '等待统一升级',
     nudge_design_watch: '按计划保留 Draft',
@@ -64,12 +65,17 @@ export function nudgeSkipReason(item, project, busy) {
   if (item.snoozed) return '已静音';
   if (item.direct_send_blocked || item.inbox_decisions?.length ||
       item.wake_sources?.some(s => s.kind === 'waiting_input')) return '等待你处理';
+  if (item.nudge_blocked_reason) return nudgeBlockLabel(item.nudge_blocked_reason);
   if (item.batch_nudge_blocked_reason) return nudgeBlockLabel(item.batch_nudge_blocked_reason);
   // Snapshots from before the first upgraded scan have no reason codes.
   if (item.wake_sources?.some(s => s.kind === 'pr_watch') ||
       item.prs?.some(p => p.state === 'open' && p.watching)) return nudgeBlockLabel('nudge_pr_watch');
   if (busy || ['sending','reserved'].includes(item.latest_action?.status)) return '操作中';
   if (item.latest_action?.status === 'unknown') return '需人工核对';
+  if (item.latest_action?.action === 'nudge' && item.latest_action.status === 'completed') {
+    if (!item.latest_action.hub_review || item.latest_action.updated_at < Date.parse(item.updated_at)) return '';
+    return item.latest_action.hub_review === 'pending' ? '已交 Hub' : 'Hub 已回复';
+  }
   if (['completed','reconciled_manual'].includes(item.latest_action?.status) &&
       item.latest_action.updated_at >= Date.parse(item.updated_at)) return '已处理';
   return '';
@@ -133,4 +139,26 @@ export async function initialSession(request, timeoutMs = 10000) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Keep uncertain clicks out of subsequent submissions. The unresolved
+// request ID and the user's editable text are held separately.
+export function releasePosting({posting, selections}, round, uncertain) {
+  for (const selection of round) {
+    const key = cardKey(selection);
+    if (posting.get(key) !== selection) continue;
+    if (uncertain) selections.delete(key);
+    posting.delete(key);
+  }
+}
+
+export function cardKey(c) {
+  return `${c.project_id}::${c.event_key}`;
+}
+
+// A proxy timeout can follow a successful commit. Only explicit application
+// rejections establish that a 5xx response did not accept this click.
+export function submissionUncertain(err) {
+  if (err.status === 503 && ['validation_failed','signing_key_not_configured','queue_write_failed'].includes(err.data?.error)) return false;
+  return !err.status || err.status === 408 || err.status >= 500;
 }

@@ -148,3 +148,26 @@ test('Markdown formatting does not mask upstream dependencies or abandoned Draft
     assert.equal(external.category, 'waiting_external');
   }
 });
+
+test('SSH investigation uses only the freshly bound Hub and never relays owner content', async t => {
+  const {store, local} = setup(t);
+  const remote={...local,host:'ssh',ssh_host:'fixture',remote_environment_id:'remote'};
+  const calls=[];
+  let rebind=false, reads=0;
+  const runSsh=async()=>({stdout:JSON.stringify({p:{ok:true,
+    inbox:{schema_version:2,open_decisions:[],pending_completions:[]},inbox_present:true,
+    workflow_config_present:true,workflow_config:{project_id:'proj',
+      roles:{main:'hub',decision_report_inbox:rebind && ++reads===2?'wrong':'hub'}}}})});
+  const transport={isConfigured:()=>true,createClient:()=>({}),
+    readThread:async(p,tid)=>({thread:{...base,threadId:tid},items:[assistant('Private status detail')]}),
+    sendThreadMessage:async(p,args)=>{calls.push([p.remote_environment_id,args]);return {threadId:'hub',messageId:'msg'}}};
+  const run=tid=>executeWaitingAction(remote,store,transport,{threadId:tid,action:'nudge',runSsh,now});
+  assert.equal((await run('owner')).status,200);
+  assert.equal(calls[0][0],'remote');
+  assert.equal(calls[0][1].threadId,'hub');
+  assert.match(calls[0][1].message,/"thread_id":"owner"/);
+  assert.doesNotMatch(calls[0][1].message,/Private status detail/);
+  rebind=true;
+  assert.equal((await run('other')).body.error,'nudge_hub_unavailable');
+  assert.equal(calls.length,1);
+});

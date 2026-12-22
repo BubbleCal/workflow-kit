@@ -107,6 +107,15 @@ export class CommandCenterStore {
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS submission_requests (
+        request_id TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        response_json TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_queued_submissions
+        ON web_submissions(project_id) WHERE status = 'queued';
+
       CREATE TABLE IF NOT EXISTS web_submission_items (
         item_id TEXT PRIMARY KEY,
         submission_id TEXT NOT NULL REFERENCES web_submissions(submission_id) ON DELETE CASCADE,
@@ -208,7 +217,12 @@ export class CommandCenterStore {
     if (!snapCols.has('applied_sync_seq')) {
       this.db.exec('ALTER TABLE project_snapshots ADD COLUMN applied_sync_seq INTEGER NOT NULL DEFAULT 0');
     }
+    if (!this.db.prepare('PRAGMA table_info(web_submissions)').all().some(c => c.name === 'queue_binding')) {
+      this.db.exec('ALTER TABLE web_submissions ADD COLUMN queue_binding TEXT');
+    }
     const waitActCols = new Set(this.db.prepare('PRAGMA table_info(waiting_actions)').all().map(c => c.name));
+    if (!waitActCols.has('review_binding')) this.db.exec('ALTER TABLE waiting_actions ADD COLUMN review_binding TEXT');
+    if (!waitActCols.has('review_outcome')) this.db.exec('ALTER TABLE waiting_actions ADD COLUMN review_outcome TEXT');
     if (!waitActCols.has('snooze_hours')) {
       this.db.exec('ALTER TABLE waiting_actions ADD COLUMN snooze_hours REAL');
     }
@@ -225,7 +239,8 @@ export class CommandCenterStore {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const rolledBack = this.db.prepare(
-        "UPDATE web_submission_items SET status = 'failed_before_send', outcome_reason = 'server_restarted_before_send', updated_at = ? WHERE status = 'reserved'"
+        `UPDATE web_submission_items SET status = 'failed_before_send', outcome_reason = 'server_restarted_before_send', updated_at = ?
+          WHERE status = 'reserved' AND submission_id NOT IN (SELECT submission_id FROM web_submissions WHERE status = 'queued')`
       ).run(t).changes;
       this.db.prepare(
         "UPDATE web_submissions SET status = 'failed_before_send', error_code = 'server_restarted_before_send', updated_at = ? WHERE status = 'reserved'"
@@ -497,14 +512,14 @@ export class CommandCenterStore {
 
   // --- Atomic Submission Reservation & Lifecycle ---
 
-  reserveSubmission({submissionId, projectId, hubThreadId, signedEnvelope, items}) {
+  reserveSubmission({submissionId, projectId, hubThreadId, signedEnvelope, items, queueBinding = null}) {
     const t = this.now();
-    this.db.exec('BEGIN IMMEDIATE');
+    this.db.exec('SAVEPOINT reserve_batch');
     try {
       this.db.prepare(`
-        INSERT INTO web_submissions (submission_id, project_id, hub_thread_id, signed_envelope_json, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 'reserved', ?, ?)
-      `).run(submissionId, projectId, hubThreadId, JSON.stringify(signedEnvelope), t, t);
+        INSERT INTO web_submissions (submission_id, project_id, hub_thread_id, signed_envelope_json, status, created_at, updated_at, queue_binding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(submissionId, projectId, hubThreadId, JSON.stringify(signedEnvelope), queueBinding ? 'queued' : 'reserved', t, t, queueBinding);
 
       const insItem = this.db.prepare(`
         INSERT INTO web_submission_items
@@ -518,10 +533,10 @@ export class CommandCenterStore {
           it.note ?? null, it.edited_draft ?? null, t, t
         );
       }
-      this.db.exec('COMMIT');
+      this.db.exec('RELEASE reserve_batch');
       return {ok: true, submission_id: submissionId};
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.db.exec('ROLLBACK TO reserve_batch; RELEASE reserve_batch');
       if (String(err?.message ?? '').includes('UNIQUE constraint failed')) {
         return {ok: false, conflict: true, reason: 'already_in_flight'};
       }
@@ -529,13 +544,59 @@ export class CommandCenterStore {
     }
   }
 
+  submissionRequest(id, fingerprint) {
+    const row = this.db.prepare('SELECT * FROM submission_requests WHERE request_id = ?').get(id);
+    if (!row) return null;
+    if (row.fingerprint !== fingerprint) return {ok: false, error: 'request_id_payload_mismatch', results: []};
+    return {...JSON.parse(row.response_json), replayed: true};
+  }
+
+  // Save every accepted project and the exact result of this click in one
+  // transaction. Per-project savepoints let unrelated projects still proceed.
+  enqueueSubmissions(id, fingerprint, batches) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prior = this.submissionRequest(id, fingerprint);
+      if (prior) {
+        this.db.exec('COMMIT');
+        return prior;
+      }
+      const results = batches.map(batch => {
+        const r = this.reserveSubmission(batch);
+        return r.ok
+          ? {project_id: batch.projectId, submission_id: r.submission_id, status: 'queued', item_count: batch.items.length}
+          : {project_id: batch.projectId, status: 'conflict', reason: r.reason};
+      });
+      const response = {ok: results.some(r => r.status === 'queued'), results};
+      this.db.prepare('INSERT INTO submission_requests VALUES (?, ?, ?)').run(id, fingerprint, JSON.stringify(response));
+      this.db.exec('COMMIT');
+      return response;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  queuedProjects() {
+    return this.db.prepare("SELECT DISTINCT project_id FROM web_submissions WHERE status='queued'").all();
+  }
+
+  nextSubmission(id) {
+    return this.db.prepare("SELECT * FROM web_submissions WHERE project_id=? AND status='queued' ORDER BY rowid LIMIT 1").get(id);
+  }
+
   markSubmissionSending(submissionId) {
     const t = this.now();
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.prepare("UPDATE web_submissions SET status = 'sending', updated_at = ? WHERE submission_id = ?").run(t, submissionId);
+      const changed = this.db.prepare("UPDATE web_submissions SET status = 'sending', updated_at = ? WHERE submission_id = ? AND status IN ('queued','reserved')").run(t, submissionId).changes;
+      if (!changed) {
+        this.db.exec('ROLLBACK');
+        return false;
+      }
       this.db.prepare("UPDATE web_submission_items SET status = 'sending', updated_at = ? WHERE submission_id = ? AND status = 'reserved'").run(t, submissionId);
       this.db.exec('COMMIT');
+      return true;
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
@@ -708,7 +769,7 @@ export class CommandCenterStore {
       SELECT * FROM web_submission_items
       WHERE project_id = ? AND (
         status IN ('reserved','sending','dispatched','unknown') OR
-        (status = 'conflict' AND rowid IN (
+        (status IN ('conflict','failed_before_send') AND rowid IN (
           SELECT MAX(rowid) FROM web_submission_items WHERE project_id = ? GROUP BY event_key
         ))
       )
@@ -716,7 +777,7 @@ export class CommandCenterStore {
     const map = new Map();
     for (const row of rows) {
       // The unique active reservation always takes precedence.
-      if (row.status !== 'conflict' || !map.has(row.event_key)) map.set(row.event_key, row);
+      if (!['conflict','failed_before_send'].includes(row.status) || !map.has(row.event_key)) map.set(row.event_key, row);
     }
     return map;
   }
@@ -1088,6 +1149,7 @@ export class CommandCenterStore {
     snoozeHours = null,
     expectedPolicyHash = null,
     expectedSyncSeq = null,
+    reviewBinding = null,
     rejectActionsSince = null
   }) {
     const t = this.now();
@@ -1124,7 +1186,8 @@ export class CommandCenterStore {
       // Do not fan out another nudge after a newer standalone action.
       if (rejectActionsSince !== null && this.db.prepare(`
         SELECT 1 FROM waiting_actions WHERE project_id = ? AND thread_id = ?
-          AND status IN ('completed', 'reconciled_manual') AND updated_at >= ? LIMIT 1
+          AND status IN ('completed', 'reconciled_manual') AND updated_at >= ?
+          AND NOT (action='nudge' AND status='completed' AND review_binding IS NULL) LIMIT 1
       `).get(projectId, threadId, rejectActionsSince)) {
         this.db.exec('ROLLBACK');
         return {ok: false, conflict: true, reason: 'stuck_already_handled'};
@@ -1157,9 +1220,9 @@ export class CommandCenterStore {
 
       this.db.prepare(`
         INSERT INTO waiting_actions
-          (action_id, client_action_id, project_id, thread_id, action, client_request_id, note, snoozed_until, snooze_hours, status, receipt_json, error_code, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', NULL, NULL, ?, ?)
-      `).run(actionId, clientActionId, projectId, threadId, action, clientRequestId, note, snoozedUntil, snoozeHours, t, t);
+          (action_id, client_action_id, project_id, thread_id, action, client_request_id, note, snoozed_until, snooze_hours, status, receipt_json, error_code, created_at, updated_at, review_binding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', NULL, NULL, ?, ?, ?)
+      `).run(actionId, clientActionId, projectId, threadId, action, clientRequestId, note, snoozedUntil, snoozeHours, t, t, reviewBinding);
       this.db.exec('COMMIT');
       return {
         ok: true,
@@ -1235,15 +1298,28 @@ export class CommandCenterStore {
     return {ok: res.changes > 0};
   }
 
-  getLatestWaitingActionsMap(projectId) {
+  pendingHubReviews(projectId, binding, since) {
+    return this.db.prepare(`SELECT action_id, receipt_json FROM waiting_actions
+      WHERE project_id=? AND review_binding=? AND status='completed' AND review_outcome IS NULL
+        AND updated_at >= ? ORDER BY rowid DESC LIMIT 100`).all(projectId, binding, since);
+  }
+
+  finishHubReview(id, binding, outcome) {
+    this.db.prepare(`UPDATE waiting_actions SET review_outcome=?
+      WHERE action_id=? AND review_binding=? AND status='completed' AND review_outcome IS NULL`)
+      .run(outcome, id, binding);
+  }
+
+  getLatestWaitingActionsMap(projectId, reviewBinding = null) {
     const rows = this.db.prepare(
-      'SELECT * FROM waiting_actions WHERE project_id = ? ORDER BY updated_at DESC LIMIT 300'
+      `SELECT * FROM waiting_actions WHERE project_id = ? ORDER BY rowid DESC LIMIT 300`
     ).all(projectId);
     const map = new Map();
     for (const r of rows) {
       if (!map.has(r.thread_id)) {
         map.set(r.thread_id, {
           action_id: r.action_id,
+          hub_review: reviewBinding && r.review_binding === reviewBinding ? r.review_outcome || 'pending' : null,
           action: r.action,
           status: r.status,
           error_code: r.error_code,

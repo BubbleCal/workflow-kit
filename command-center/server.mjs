@@ -15,6 +15,7 @@ import {sanitizeUrl} from './dashboard-schema.mjs';
 import {briefCopy, paragraphs} from '../t3/card-copy.mjs';
 import {noteIsQuestion} from './public/dashboard.js';
 import {syncAllProjects} from './sync.mjs';
+import {SubmissionQueue, queueBinding, requestFingerprint} from './submission-queue.mjs';
 import {ChatProgress} from './chat-progress.mjs';
 import {
   buildCompactWaitingSummary,
@@ -168,7 +169,10 @@ export function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
       seen.add(raw.event_key);
       const currentIdx = queueIndex++;
       const classified = classifyWebCard(raw, {inbox});
-      const subItem = activeItemsMap.get(raw.event_key) ?? null;
+      const attempt = activeItemsMap.get(raw.event_key);
+      const failed = attempt?.status === 'failed_before_send';
+      const subItem = failed && (attempt.outcome_reason === 'queue_binding_changed' ||
+        classified.read_only || attempt.presentation_digest !== classified.presentation_digest) ? null : attempt;
       const disp = classified.effective_display;
       const safeLinks = (Array.isArray(disp?.links) ? disp.links : (Array.isArray(raw.links) ? raw.links : []))
         .map(l => {
@@ -249,6 +253,8 @@ export function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
           choice_num: subItem.choice_num,
           choice_label: subItem.choice_label,
           note: subItem.note ?? null,
+          ...(failed && disp?.primary_draft && typeof subItem.edited_draft === 'string'
+            ? {recoverable_draft: subItem.edited_draft} : {}),
           outcome_reason: subItem.outcome_reason,
           updated_at: subItem.updated_at
         } : null
@@ -309,6 +315,7 @@ export function createCommandCenterServer({
   }
 
   const projectById = new Map(projects.map(p => [p.id, p]));
+  const queue = new SubmissionQueue({projectById, store, transport, signingKey, now});
   const progress = new ChatProgress({projects, store, transport, runSsh, now});
 
   function setSecurityHeaders(res) {
@@ -538,7 +545,7 @@ export function createCommandCenterServer({
         const {cards, unread} = decisionFeed(p, snap, store);
         allDecisions.push(...cards);
         answers.push(...unread);
-        const submittableCount = cards.filter(c => !c.read_only && (!c.submission || c.submission.status === 'conflict')).length;
+        const submittableCount = cards.filter(c => !c.read_only && (!c.submission || ['conflict','failed_before_send'].includes(c.submission.status))).length;
         items.push({
           id: p.id,
           name: p.name,
@@ -746,6 +753,17 @@ export function createCommandCenterServer({
         sendJson(res, 400, {error: 'no_selections'});
         return;
       }
+      const requestId = body.request_id === undefined ? randomUUID() : body.request_id;
+      if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId)) {
+        sendJson(res, 400, {error: 'invalid_request_id'});
+        return;
+      }
+      const fingerprint = requestFingerprint(selections);
+      const prior = store.submissionRequest(requestId, fingerprint);
+      if (prior) {
+        sendJson(res, prior.ok ? 202 : 409, prior);
+        return;
+      }
       if (!signingKey?.private_key_pem || !signingKey?.key_id) {
         sendJson(res, 503, {error: 'signing_key_not_configured'});
         return;
@@ -869,7 +887,7 @@ export function createCommandCenterServer({
         return;
       }
 
-      const projectResults = [];
+      const batches = [];
       for (const [pid, items] of byProject.entries()) {
         const p = projectById.get(pid);
         const submissionId = randomUUID();
@@ -889,40 +907,18 @@ export function createCommandCenterServer({
         };
         const envelope = signWebBatch(payload, signingKey.private_key_pem);
 
-        const reserved = store.reserveSubmission({
-          submissionId,
-          projectId: pid,
-          hubThreadId: p.hub_thread_id,
-          signedEnvelope: envelope,
-          items
-        });
-        if (!reserved.ok) {
-          projectResults.push({project_id: pid, status: 'conflict', reason: reserved.reason});
-          continue;
-        }
-
-        store.markSubmissionSending(submissionId);
-        try {
-          const receipt = await transport.sendWebBatch(p, envelope);
-          store.markSubmissionDispatched(submissionId, receipt);
-          projectResults.push({project_id: pid, submission_id: submissionId, status: 'dispatched', item_count: items.length});
-        } catch (err) {
-          if (err?.code === 'transport_not_configured') {
-            store.markSubmissionFailedBeforeSend(submissionId, 'transport_not_configured');
-            projectResults.push({project_id: pid, submission_id: submissionId, status: 'failed_before_send', reason: 'transport_not_configured'});
-          } else {
-            // Send outcome is uncertain: lock as `unknown`, NEVER blindly auto-retry!
-            store.markSubmissionUnknown(submissionId, 'dispatch_outcome_unknown');
-            projectResults.push({project_id: pid, submission_id: submissionId, status: 'unknown', reason: 'dispatch_outcome_unknown'});
-          }
-        }
+        batches.push({submissionId, projectId: pid, hubThreadId: p.hub_thread_id, signedEnvelope: envelope,
+          items, queueBinding: queueBinding(p, signingKey.key_id)});
       }
-
-      const anyConflict = projectResults.some(r => r.status === 'conflict');
-      sendJson(res, anyConflict && projectResults.every(r => r.status === 'conflict') ? 409 : 200, {
-        ok: !projectResults.every(r => r.status === 'conflict'),
-        results: projectResults
-      });
+      let result;
+      try {
+        result = store.enqueueSubmissions(requestId, fingerprint, batches);
+      } catch {
+        sendJson(res, 503, {error: 'queue_write_failed'});
+        return;
+      }
+      sendJson(res, result.ok ? 202 : 409, result);
+      if (result.ok) queue.kick();
       return;
     }
 
@@ -937,18 +933,22 @@ export function createCommandCenterServer({
     server,
     isHttps,
     refreshChats: () => progress.refresh(),
+    drainSubmissions: () => queue.idle(),
     start() {
       return new Promise((resolvePromise, rejectPromise) => {
         server.once('error', rejectPromise);
         server.listen(port, host, () => {
           server.off('error', rejectPromise);
+          queue.kick();
           const addr = server.address();
           resolvePromise({host: addr.address, port: addr.port, protocol: isHttps ? 'https' : 'http'});
         });
       });
     },
     stop() {
-      return new Promise(resolvePromise => server.close(() => resolvePromise())).then(() => Promise.allSettled(progress.inFlight.values()));
+      queue.stopping = true;
+      return new Promise(resolvePromise => server.close(() => resolvePromise()))
+        .then(() => Promise.allSettled([queue.idle(), ...progress.inFlight.values()]));
     }
   };
 }

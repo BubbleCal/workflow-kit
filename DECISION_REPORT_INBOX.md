@@ -380,6 +380,33 @@ two lightweight rules:
      `impacted_threads`, bundled Maintenance `routing_targets`, and workflow
      upgrade cards remain read-only in Command Center V1 and are handled in Hub.
 
+### Submission queue and waiting investigations
+
+A submission returns HTTP 202 after the server has stored the click result
+and its signed project batches together. The browser reuses unresolved
+request IDs for identical retries. Queue acceptance does not confirm Hub
+delivery. Each project sends in insertion order. Restart resumes only jobs
+that have never started. Check unknown deliveries before any retry. Never
+renew an expired envelope or reinterpret its choices.
+
+A message beginning with `[CC_HUB_CHECK:<id>]` is an investigation for the
+**project Hub**. Inspect the identified owner and live prerequisites yourself.
+Do not delegate the investigation back to the stalled owner. Respect holds,
+pending decisions, role boundaries and all normal authorization requirements.
+If work can proceed, restore the missing follow-up or give the original owner
+a concrete next step and verify the result. Otherwise name the real blocker,
+responsible party and next check. Use normal decision intake when needed.
+Do not treat the request as business authorization or mark the task complete
+merely because a message was sent.
+
+Return the evidence and next action in the Hub, with the exact final line
+requested by the message. The waiting monitor matches a completed local
+Hub run to the request and displays only the allowed outcome code. It checks
+up to the latest 100 messages and 50 runs on normal scans for up to 24 hours.
+If it cannot confirm the result, the UI links to the Hub and offers a manual
+recheck after ten minutes. The live scan remains authoritative for stall
+classification. Explicit messages to owners are separate.
+
 ### Chat progress in Command Center
 
 The dashboard follows open top-level conversations in each project's

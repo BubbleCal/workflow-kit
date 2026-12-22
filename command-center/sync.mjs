@@ -156,7 +156,14 @@ export function buildProjectPolicy(project, {dashCfgRes = {present: false}, work
   const native_project_id = typeof project?.project_id === 'string' ? project.project_id.trim() : '';
   const rawEnvId = project?.remote_environment_id ?? project?.environment_id;
   const native_environment_id = typeof rawEnvId === 'string' ? rawEnvId.trim() : '';
+  // Only the Hub bound to this native project can receive an investigation.
+  const config = workflowCfgRes?.data;
+  const roleId = r => typeof r === 'string' ? r : r?.thread_id;
+  const hub = project?.hub_thread_id;
+  const review_hub_id = hub && native_project_id && config?.project_id === native_project_id &&
+    roleId(config.roles?.main) === hub && roleId(config.roles?.decision_report_inbox) === hub ? hub : null;
   const policy_hash = sha256Hex(JSON.stringify({
+    review_hub_id,
     native_project_id,
     native_environment_id,
     exclude_ids,
@@ -164,6 +171,7 @@ export function buildProjectPolicy(project, {dashCfgRes = {present: false}, work
     policy_error: policyError
   }));
   return {
+    review_hub_id,
     native_project_id,
     native_environment_id,
     exclude_ids,
@@ -442,7 +450,7 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     '      elif k == "workflow_config":',
     '        if not isinstance(data, dict):',
     '          rec[k] = None; rec[k + "_err"] = "not_object"; continue',
-    '        wk = ("roles", "services", "service_authorizations", "standing_services", "standing_service_thread_ids", "model_policy")',
+    '        wk = ("project_id", "roles", "services", "service_authorizations", "standing_services", "standing_service_thread_ids", "model_policy")',
     '        features = data.get("features")',
     '        group = features.get("side_chat_group") if isinstance(features, dict) else None',
     '        if group is None: group = data.get("side_chat_group")',

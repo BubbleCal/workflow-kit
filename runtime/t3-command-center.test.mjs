@@ -25,6 +25,7 @@ import {
   generatePolymarketDashboard
 } from '../command-center/generators/index.mjs';
 import {
+  collectHubReviews,
   buildWaitingOverviewPayload,
   classifyWaitingThread,
   collectOpenInboxProtectedThreads,
@@ -38,7 +39,7 @@ import {CommandCenterStore, RATE_LIMIT_LOCKOUT_MS, verifyPasswordHash} from '../
 import {syncSshHostProjects} from '../command-center/sync.mjs';
 import {T3OAuthManager} from '../command-center/t3-oauth.mjs';
 import {CommandCenterTransport, formatWebDecisionBatchMessage} from '../command-center/transport.mjs';
-import {comparePendingCards, createCommandCenterServer, isAllowedClientIp, resolvePriorityTier} from '../command-center/server.mjs';
+import {buildPendingCardsForProject, comparePendingCards, createCommandCenterServer, isAllowedClientIp, resolvePriorityTier} from '../command-center/server.mjs';
 import {execFileSync} from 'node:child_process';
 
 function makeTempInstance(t, {open_decisions = [], pending_completions = [], keyInfo} = {}) {
@@ -1019,9 +1020,10 @@ test('Command Center server enforces fail-closed HTTPS on LAN, IP allowlist, fix
       }]
     })
   });
-  assert.equal(subResp.status, 200);
+  assert.equal(subResp.status, 202);
+  await srv.drainSubmissions();
   const subBody = await subResp.json();
-  assert.equal(subBody.results[0].status, 'dispatched');
+  assert.equal(subBody.results[0].status, 'queued');
   assert.equal(sentCalls.length, 1);
   assert.equal(sentCalls[0].name, 't3_thread_send');
   assert.equal(sentCalls[0].args.mode, 'queue');
@@ -2184,7 +2186,7 @@ test('Waiting Monitor live pre-mutation auth, client_action_id idempotency, snoo
   mkdirSync(instanceDir, {recursive: true});
   writeFileSync(join(instanceDir, 'decision-inbox.json'), JSON.stringify({schema_version: 2, open_decisions: [], pending_completions: []}));
   writeFileSync(join(instanceDir, 't3-workflow.json'), JSON.stringify({
-    roles: {main: {thread_id: 'hub-1'}},
+    project_id:'p-act', roles: {main: {thread_id: 'hub-1'}, decision_report_inbox:'hub-1'},
     service_authorizations: {digest: {thread_id: 'standing-digest-1'}}
   }));
 
@@ -2216,9 +2218,12 @@ test('Waiting Monitor live pre-mutation auth, client_action_id idempotency, snoo
       const th = threads.get(tid);
       return {thread: th ? {...th} : null, items: [{role: 'assistant', text: 'Waiting on check'}]};
     },
-    async sendThreadMessage(_p, {threadId}) {
+    async sendThreadMessage(_p, {threadId,message}) {
       sendCount++;
-      if (threadId === 't-fail-send') throw new Error('network_timeout');
+      assert.equal(threadId,'hub-1');
+      assert.match(message,/^\[CC_HUB_CHECK:/);
+      if (message.includes('t-fail-send')) throw new Error('network_timeout');
+      assert.match(message,/"thread_id":"t-ok"/);
       return {ok: true};
     },
     async organizeThread(_p, {threadId, action, snoozedUntil}) {
@@ -2394,6 +2399,8 @@ test('Command Center HTTP API serves /api/overview waiting_summary, /api/waiting
   const store = new CommandCenterStore(join(dir, 'state.sqlite'));
   t.after(() => store.close());
   store.setPassword('TestWaitPassword#2026!');
+  writeFileSync(join(instanceDir,'t3-workflow.json'), JSON.stringify({project_id:'uuid-http',
+    roles:{main:'hub-http',decision_report_inbox:{thread_id:'hub-http'}}}));
 
   const kp = generateSigningKeypair();
   const project = {id: 'p-http', name: 'HttpProj', host: 'local', project_id: 'uuid-http', hub_thread_id: 'hub-http', environment_id: 'env-http', instance_dir: instanceDir};
@@ -2483,7 +2490,11 @@ test('Command Center HTTP API serves /api/overview waiting_summary, /api/waiting
       body: JSON.stringify({project_id: project.id, thread_id: 'th-http-1', expected_stuck_at: updatedAt})
     });
   let writes = 0;
-  mockTransport.sendThreadMessage = async () => { writes++; return {ok: true}; };
+  const investigations=[];
+  mockTransport.sendThreadMessage = async (p, request) => {
+    investigations.push(request); writes++;
+    return {messageId:'msg-'+writes};
+  };
   const read = mockTransport.readThread;
   const list = mockTransport.listThreads;
   const schedules = mockTransport.listScheduledTasks;
@@ -2520,6 +2531,11 @@ test('Command Center HTTP API serves /api/overview waiting_summary, /api/waiting
   assert.equal((await wake()).status, 409);
   writeFileSync(inboxPath, originalInbox);
   assert.equal(writes, 0);
+  // An older direct-to-owner nudge is not a Hub investigation.
+  store.reserveWaitingAction({actionId:'old-owner',clientActionId:'stuck:'+Date.parse(version),
+    projectId:project.id,threadId:'th-http-1',action:'nudge'});
+  store.markWaitingActionSending('old-owner');
+  store.markWaitingActionCompleted('old-owner',{ok:true});
   assert.equal((await wake()).status, 200);
   assert.equal((await (await wake()).json()).replayed, true);
   assert.equal(writes, 1);
@@ -2533,7 +2549,44 @@ test('Command Center HTTP API serves /api/overview waiting_summary, /api/waiting
     body: JSON.stringify({project_id: 'p-http', thread_id: 'th-http-1', action: 'nudge', client_action_id: 'http-cid-1'})
   });
   assert.equal(actResp.status, 200);
-  assert.equal((await actResp.json()).ok, true);
+  const result=await actResp.json();
+  assert.equal(result.ok, true);
+  assert.equal(writes,2);
+  assert.ok(investigations.every(r=>r.threadId==='hub-http' && r.message.includes('"thread_id":"th-http-1"')));
+  const view=()=>buildWaitingOverviewPayload([project],store).items[0].latest_action;
+  assert.equal(view().hub_review,'pending');
+  const policy=store.getProjectPolicy(project.id);
+  const run='hub-run';
+  const common={sourceThreadId:'hub-http',runId:run,visibility:'local',status:'completed',textTruncated:false};
+  const request={...common,position:1,type:'user_message',messageId:'msg-2',text:investigations[1].message};
+  const reply={...common,position:2,type:'assistant_message',text:'private detail\n[CC_HUB_RESULT:'+result.action_id+':watching]'};
+  const collect=async (...responses)=>collectHubReviews(project,store,policy,{readThread:async(p,tid)=>{
+    assert.equal(tid,'hub-http');
+    return {thread:{projectId:project.project_id,threadId:tid},items:[request,...responses],recentRuns:[{runId:run,status:'completed'}]};
+  }},{},Date.now());
+  await collect({...reply,runId:'other'});
+  await collect({...reply,sourceThreadId:'th-http-1'});
+  await collect({...reply,textTruncated:true});
+  await collect(reply,{...reply,position:3,text:'Correction',textTruncated:true});
+  assert.equal(view().hub_review,'pending');
+  await collect(reply,{...reply,position:3,status:'failed'});
+  assert.equal(view().hub_review,'pending');
+  assert.equal(view().hub_review,'pending');
+  await collect(reply);
+  assert.equal(view().hub_review,'watching');
+  assert.doesNotMatch(JSON.stringify(view()),/private detail/);
+  assert.equal(buildWaitingOverviewPayload([project],store).items[0].category,'stuck_dead_wait');
+  const direct=await executeWaitingAction(project,store,mockTransport,{action:'message',threadId:'th-http-1',note:'Check the issue'});
+  assert.equal(direct.status,200);
+  assert.equal(investigations.at(-1).threadId,'th-http-1');
+  assert.equal(investigations.at(-1).message,'Check the issue');
+  for(const cfg of [{}, {project_id:'different',roles:{main:'hub-http',decision_report_inbox:'hub-http'}},
+    {project_id:project.project_id,roles:{main:'hub-http',decision_report_inbox:'another'}}]){
+    writeFileSync(join(instanceDir,'t3-workflow.json'),JSON.stringify(cfg));
+    const blocked=await executeWaitingAction(project,store,mockTransport,{threadId:'th-http-1',action:'nudge'});
+    assert.equal(blocked.body.error,'nudge_hub_unavailable');
+  }
+  assert.equal(writes,3);
 });
 
 test('Gate 2 Step 2A regressions: fail-closed unavailable policy, full-read confidential tombstones, mid-flight TOCTOU, active_item/null-queue guards, numeric cursor, continuation settle & live-read reconciliation, reconciled_manual 409, non-PR monitor, and APPS.md edge cases', async t => {
@@ -2706,6 +2759,8 @@ test('Gate 2 Step 2A regressions: fail-closed unavailable policy, full-read conf
   assert.equal(buildWaitingOverviewPayload([localProj], store).items.some(it => it.thread_id === 'cont-1'), false);
 
   // --- P1 #7: Replaying client_action_id after ack-unknown (`reconciled_manual`) MUST return 409 (NOT 202!) ---
+  writeFileSync(join(instanceDir,'t3-workflow.json'), JSON.stringify({project_id:'uuid-starve',
+    roles:{main:'hub-st',decision_report_inbox:'hub-st'}}));
   const failOnceTransport = {
     ...contTransport,
     async sendThreadMessage() { throw new Error('boom'); }
@@ -3432,7 +3487,8 @@ test('note questions receive durable answer cards without consuming their origin
     select(bundle, 'custom', 'What does this change?'),
     select(regular, '1', 'Limit to staging')
   ]});
-  assert.equal(submitted.status, 200);
+  assert.equal(submitted.status, 202);
+  await srv.drainSubmissions();
   const env = envelopes[0];
   const submissionId = env.payload.submission_id;
   assert.deepEqual(env.payload.items.map(it => it.choice_num), ['question','question','1']);
@@ -3505,7 +3561,8 @@ test('note questions receive durable answer cards without consuming their origin
   assert.equal(history[0].question, ask.note);
   const followup = {...select(decision, 'question', 'Please clarify.'), parent_answer_id: itemId};
   assert.equal((await post('/api/submissions', {selections: [{...followup, parent_answer_id: other.item_id}]})).status, 400);
-  assert.equal((await post('/api/submissions', {selections: [followup]})).status, 200);
+  assert.equal((await post('/api/submissions', {selections: [followup]})).status, 202);
+  await srv.drainSubmissions();
   const next = claimWebBatch(instanceRoot, envelopes.at(-1)).claimed[0];
   assert.equal(envelopes.at(-1).payload.delivered_answers.length, 2);
   const compacted = JSON.parse(readFileSync(join(instanceRoot, 'web-submission-state.json')));
@@ -3754,4 +3811,79 @@ END_RESPONSE
   const claimed=run('--submission-id','sub-1');
   assert.equal(claimed.claimed.length,5);
   assert.equal(claimed.authentic,true);
+});
+
+test('queue accepts the next round during a stalled send, preserves per-project FIFO and replays lost acceptance', async t => {
+  const cards = ['a','b','c'].map(event_key => ({event_key, kind:'decision', owner_thread_id:'worker',
+    title:'Choose '+event_key, options:['1 Accept','2 Wait']}));
+  const {dir,kp,instanceRoot}=makeTempInstance(t,{open_decisions:cards});
+  const store=new CommandCenterStore(join(dir,'queue.sqlite'));
+  const projects=['one','two'].map(id=>({id,project_id:id,hub_thread_id:'hub-'+id,instance_dir:instanceRoot}));
+  const sent=[];
+  let release;
+  const held=new Promise(resolve=>{release=resolve});
+  const transport={isConfigured:()=>true,async sendWebBatch(p,env){
+    const key=env.payload.items[0].event_key;
+    sent.push([p.id,key]);
+    if(key==='a') await held;
+    if(key==='b') throw Error('ambiguous');
+    return {messageId:key};
+  }};
+  const srv=createCommandCenterServer({host:'127.0.0.1',port:0,store,projects,transport,signingKey:kp});
+  const base='http://127.0.0.1:'+(await srv.start()).port;
+  t.after(async()=>{release();await srv.stop();store.close()});
+  const inbox={open_decisions:cards,pending_completions:[]};
+  for(const p of projects)store.saveProjectSnapshot(p.id,{inbox});
+  store.setPassword('queue-test-only');
+  const login=await fetch(base+'/api/auth/login',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},
+    body:JSON.stringify({password:'queue-test-only'})});
+  const headers={Origin:base,Cookie:login.headers.get('set-cookie').split(';')[0],'X-CC-CSRF':(await login.json()).csrf_token,'Content-Type':'application/json'};
+  const select=(i,project_id='one')=>({project_id,event_key:cards[i].event_key,choice_num:'question',note:'Why?',
+    presentation_digest:classifyWebCard(cards[i]).presentation_digest});
+  const post=async(request_id,...selections)=>{
+    const response=await fetch(base+'/api/submissions',{method:'POST',headers,body:JSON.stringify({request_id,selections}),signal:AbortSignal.timeout(3000)});
+    return {status:response.status,...await response.json()};
+  };
+  const first=await post('first',select(0));
+  assert.equal(first.status,202);
+  assert.equal(first.results[0].status,'queued');
+  const mixed=await post('second',select(1),select(2,'two'));
+  assert.equal(mixed.status,202);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(sent,[['one','a'],['two','c']]);
+  assert.equal((await post('duplicate',select(0))).status,409);
+  assert.equal((await post('first',select(1))).status,409);
+  assert.deepEqual((await post('second',select(1),select(2,'two'))).results,mixed.results);
+  const reserved=store.getActiveItemsMap('one');
+  assert.equal(reserved.get('b').status,'reserved');
+  assert.equal(reserved.get('a').status,'sending');
+  release();
+  await srv.drainSubmissions();
+  assert.deepEqual(sent,[['one','a'],['two','c'],['one','b']]);
+  assert.equal(store.getActiveItemsMap('one').get('b').status,'unknown');
+  const row=store.getActiveItemsMap('one').get('a');
+  store.reconcileProject('one',inbox,{receipts:{[row.submission_id+':'+row.item_id]:{
+    ...row, outcome:'nonterminal',answer_card:{tldr:'Answered.'}
+  }}},{webStateSynced:true});
+  assert.equal(store.getActiveItemsMap('one').has('a'),false);
+  const replay=await post('first',select(0));
+  assert.equal(replay.replayed,true);
+  assert.deepEqual(replay.results,first.results);
+  assert.equal(sent.length,3);
+  assert.equal((await post('intentional-new',select(0))).status,202);
+  await srv.drainSubmissions();
+  assert.equal(sent.length,4);
+});
+
+test('edited drafts on a failed queued delivery are recoverable only for the same writable presentation', () => {
+  const card={kind:'decision',event_key:'edit',owner_thread_id:'worker',title:'Post',draft:'Original',options:['1 Approve']};
+  const project={id:'p',name:'Test'};
+  const entry={status:'failed_before_send',edited_draft:'Corrected',presentation_digest:classifyWebCard(card).presentation_digest};
+  const visible=(item, overrides={})=>buildPendingCardsForProject(project,{inbox:{open_decisions:[item]}},
+    new Map([[card.event_key,{...entry,...overrides}]]))[0].submission?.recoverable_draft;
+  assert.equal(visible(card),'Corrected');
+  assert.equal(visible(card,{edited_draft:''}),'');
+  assert.equal(visible({...card,draft:'Changed'}),undefined);
+  assert.equal(visible(card,{status:'unknown'}),undefined);
+  assert.equal(visible(card,{outcome_reason:'queue_binding_changed'}),undefined);
 });

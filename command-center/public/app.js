@@ -1,4 +1,4 @@
-import {nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer} from './dashboard.js';
+import {nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
 
 // Upgrade only visible message text when Markdown arrives after the first render.
 let {blocks, markdown, plainMarkdown, replySections} = textRenderer;
@@ -42,6 +42,7 @@ const state = {
   tableGroupBy: {},
   // Map of `${project_id}::${event_key}` -> { project_id, event_key, presentation_digest, choice_num, note, edited_draft }
   selections: new Map(),
+  posting: new Map(),
   // Preserves user draft edits and note edits made before clicking an option pill.
   draftEdits: new Map(),
   noteEdits: new Map(),
@@ -163,10 +164,6 @@ function fmtTime(ts) {
   return Number.isNaN(d.getTime()) ? String(ts) : d.toLocaleTimeString('zh-CN', {hour12: false});
 }
 
-function cardKey(c) {
-  return `${c.project_id}::${c.event_key}`;
-}
-
 function readOnlyLabel(reason) {
   const map = {
     service_signal_v1_use_hub: '服务信号卡 · 请前往 Hub 处理',
@@ -242,6 +239,7 @@ function closeMobileSidebar() {
 
 function showAuthGate() {
   $('boot-status').classList.add('hidden');
+  state.posting.clear();
   overviewSeq++;
   clearProgress();
   stopNudges();
@@ -310,6 +308,14 @@ async function loadOverview({forceDashboards = false} = {}) {
     const live = liveByKey.get(k);
     if (!live || live.read_only || !live.draft || live.presentation_digest !== draftEntry.digest) {
       state.draftEdits.delete(k);
+    }
+  }
+  // Recover the exact server-side edit after a pre-send failure or reload.
+  // Never select a choice, or overwrite newer typing in this tab.
+  for (const [key, card] of liveByKey) {
+    const draft = card.submission?.recoverable_draft;
+    if (typeof draft === 'string' && card.draft && !card.read_only && !state.draftEdits.has(key)) {
+      state.draftEdits.set(key, {digest: card.presentation_digest, text: draft});
     }
   }
   for (const [k, noteEntry] of [...state.noteEdits.entries()]) {
@@ -546,7 +552,7 @@ async function nudgeVisible(targets, scope) {
         });
         if (result.ok === true && result.status === 'completed') {
           status = result.replayed ? 'skipped' : 'sent';
-          reason = result.replayed ? '此前已发送' : '已发唤醒核查';
+          reason = result.replayed ? '此前已交 Hub' : '已交 Hub 核查';
         } else {
           status = 'check';
           reason = '投递中，请核对';
@@ -581,14 +587,14 @@ function renderNudgeBar(visible, projects) {
     const key = waitingKey(item);
     const result = batch?.results.get(key);
     const handled = result?.version === item.updated_at && result.status === 'sent';
-    const reason = handled ? '已处理' : nudgeSkipReason(item, byProject.get(item.project_id), state.waitingBusy.has(key));
+    const reason = handled ? '已交 Hub' : nudgeSkipReason(item, byProject.get(item.project_id), state.waitingBusy.has(key));
     if (reason) skips.set(reason, (skips.get(reason) || 0) + 1);
     else targets.push(item);
   }
   const scope = state.projects.find(p => p.id === state.selectedProject)?.name || '全部项目';
   const label = [scope, state.waitingHideReadonly ? '不含只读审查' : '含只读审查',
     state.search.trim() ? '当前搜索结果' : null].filter(Boolean).join(' · ');
-  const bar = el('section', {class: 'wake-desk' + (batch?.running ? ' running' : ''), 'aria-label': '批量唤醒'}, [ribbon()]);
+  const bar = el('section', {class: 'wake-desk' + (batch?.running ? ' running' : ''), 'aria-label': '批量交给 Hub 核查'}, [ribbon()]);
   if (batch) {
     const n = status => [...batch.results.values()].filter(r => r.status === status).length;
     const done = batch.results.size;
@@ -597,7 +603,7 @@ function renderNudgeBar(visible, projects) {
     if (stopped) summary.push(`未发 ${batch.total - done}`);
     bar.appendChild(el('div', {class: 'wake-run'}, [
       el('div', {'aria-live': 'polite'}, [
-        el('strong', {text: `${batch.running ? '逐项核查' : stopped ? '已停止' : '核查结束'}  ${done} / ${batch.total}`}),
+        el('strong', {text: `${batch.running ? '逐项提交 Hub' : stopped ? '已停止' : '提交结束'}  ${done} / ${batch.total}`}),
         el('small', {text: batch.scope}),
         el('span', {text: summary.join(' · ')})
       ]),
@@ -608,7 +614,7 @@ function renderNudgeBar(visible, projects) {
           else state.batch = null;
           paintNudges();
         }}),
-      el('progress', {max: batch.total, value: done, 'aria-label': '已核查'})
+      el('progress', {max: batch.total, value: done, 'aria-label': '提交进度'})
     ]));
     if (batch.running || (candidates.length && !targets.length)) return bar;
   }
@@ -622,7 +628,7 @@ function renderNudgeBar(visible, projects) {
       skipped ? el('small', {text: skipped}) : null
     ]),
     targets.length ? el('button', {class: 'btn primary wake-all', type: 'button', disabled,
-      text: `一键唤醒全部 · ${targets.length}`, title: '逐条核对后发送核查指令，仅限当前筛选中的疑似死等',
+      text: `全部交给 Hub 核查 · ${targets.length}`, title: '逐条验证后交给各项目 Hub，仅限当前筛选中的疑似死等',
       onclick: () => nudgeVisible(targets, label)}) : null
   ]));
   return bar;
@@ -686,7 +692,7 @@ async function runWaitingAction(item, action, {note = null, snoozeHours = 24} = 
         state.waitingComposerOpen.delete(key);
       }
       const labels = {
-        nudge: '已发送唤醒核查指令，Owner 将立即核查最新状态',
+        nudge: '已交项目 Hub 核查，收到结果后会更新此卡',
         message: '已将你的指令发给该线程 Owner',
         settle: '已将该线程标记为结案 (Settled)',
         snooze: `已静音 ${snoozeHours} 小时`,
@@ -1234,7 +1240,7 @@ function renderAnswerCard(reply) {
     answerBody(reply, 'standalone'),
     !current ? el('p', {class: 'answer-status', text: source ? '原卡已有更新，请以新版本为准。' : '原事项已离开待决队列。'}) : null,
     el('div', {class: 'answer-actions'}, [
-      current && !source.read_only && (!source.submission || source.submission.status === 'conflict')
+      current && !source.read_only && (!source.submission || ['conflict','failed_before_send'].includes(source.submission.status))
         ? el('button', {class: 'btn primary', type: 'button', text: '继续追问', onclick: () => jump(true)}) : null,
       current ? el('button', {class: 'btn ghost', type: 'button', text: '查看原卡', onclick: () => jump()}) : null,
       !reply.read_at ? el('button', {
@@ -1266,9 +1272,11 @@ function renderDecisionCard(card) {
   const legacy = card.original_lines?.length > 0;
   const sourceKey = key + '::' + card.presentation_digest;
   const sel = (rawSel && rawSel.presentation_digest === card.presentation_digest) ? rawSel : null;
-  const sub = card.submission;
-  const isLocked = sub && ['reserved', 'sending', 'dispatched', 'unknown'].includes(sub.status);
+  const posting = state.posting.get(key);
+  const sub = posting ? {...posting, status: 'saving'} : card.submission;
+  const isLocked = sub && ['saving', 'reserved', 'sending', 'dispatched', 'unknown'].includes(sub.status);
   const isConflict = sub && sub.status === 'conflict';
+  const queueLabel = ({saving:'正在入队',reserved:'排队中',sending:'投递中'})[sub?.status];
   const canPick = !card.read_only && !isLocked;
   const isExpanded = state.expandedCards.has(key);
   const asking = sub?.choice_num === 'question';
@@ -1284,7 +1292,7 @@ function renderDecisionCard(card) {
   if (isLocked) {
     badges.push(el('span', {
       class: `badge tone-${sub.status === 'unknown' ? 'warning' : 'success'}`,
-      text: sub.status === 'unknown' ? '状态未知 · 待核对' : asking ? '等待回复' : '已提交 · 等待回执'
+      text: queueLabel || (sub.status === 'unknown' ? '状态未知 · 待核对' : asking ? '等待回复' : '已送达 Hub · 等待回执')
     }));
   } else if (expiredBeforeClaim) {
     badges.push(el('span', {class: 'badge tone-warning', text: canPick ? '提交过期 · 已解锁' : '提交过期'}));
@@ -1298,7 +1306,7 @@ function renderDecisionCard(card) {
     const choiceDesc = asking ? '提问' : String(sub.choice_num) === 'custom'
       ? '自定义备注指令'
       : `选项 ${sub.choice_num}（${sub.choice_label}）`;
-    const bannerText = isUnknown
+    const bannerText = queueLabel ? queueLabel + ' · 可以继续处理其他卡片' : isUnknown
       ? `状态未知：曾提交${choiceDesc}，请核对 Hub 是否已收到 (${sub.outcome_reason || 'timeout'})`
       : asking ? '问题已提交，回复将显示在待决中心。原决定保留。'
       : `已提交${choiceDesc} · 正在等待 Hub 回执确认，确认后自动消失`;
@@ -1308,6 +1316,12 @@ function renderDecisionCard(card) {
         el('span', {text: bannerText})
       ]),
       sub.note ? el('div', {class: 'submitted-note', text: asking ? sub.note : `附带备注：${sub.note}`}) : null
+    ]);
+  } else if (sub?.status === 'failed_before_send') {
+    submittedBanner = el('div', {class: 'submitted-banner tone-warning'}, [
+      el('span', {text: (sub.outcome_reason === 'queue_expired' ? '排队超时' : '投递前失败') +
+        (typeof sub.recoverable_draft === 'string' ? '，未发送。草稿已保留，请展开核对。' : '，未发送。请核对后重新提交。')}),
+      sub.note ? el('div', {class:'submitted-note', text:sub.note}) : null
     ]);
   } else if (expiredBeforeClaim) {
     submittedBanner = el('div', {class: 'submitted-banner tone-warning'}, [
@@ -1319,6 +1333,24 @@ function renderDecisionCard(card) {
     submittedBanner = el('div', {class: 'submitted-banner tone-danger'}, [
       el('div', {class: 'submitted-banner-main'}, [
         el('span', {text: `上次提交选项 ${sub.choice_num} 未生效（${sub.outcome_reason || '内容已变动'}），已解锁可重新选择`})
+      ])
+    ]);
+  }
+
+  const toggleExpand = () => {
+    if (state.expandedCards.has(key)) state.expandedCards.delete(key);
+    else state.expandedCards.add(key);
+    renderMain();
+  };
+
+  // A waiting receipt should not push the next decision off a phone screen.
+  // Unknown outcomes and cards with replies always retain their full controls.
+  if (isLocked && sub.status !== 'unknown' && !isExpanded && !card.replies?.length) {
+    return el('article', {class: 'card decision-card queued-row', 'data-key': key}, [
+      el('button', {type:'button', class:'queued-toggle', 'aria-expanded':'false', onclick:toggleExpand}, [
+        el('span', {class:'badge tone-info', text:queueLabel || (asking ? '等待回复' : '等待回执')}),
+        el('span', {class:'queued-title', text:card.title}),
+        el('span', {class:'queued-open', text:'展开'})
       ])
     ]);
   }
@@ -1406,12 +1438,6 @@ function renderDecisionCard(card) {
   for (const l of card.links || []) {
     links.push(el('a', {href: l.url, title: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.label}));
   }
-
-  const toggleExpand = () => {
-    if (state.expandedCards.has(key)) state.expandedCards.delete(key);
-    else state.expandedCards.add(key);
-    renderMain();
-  };
 
   const controlsRight = [
     el('button', {
@@ -2251,6 +2277,10 @@ function renderWaitingCard(item) {
   }
 
   let actionBanner = null;
+  const hubLink = state.projects.find(p => p.id === item.project_id)?.hub_link;
+  const olderReview = la?.hub_review && la.updated_at < Date.parse(item.updated_at);
+  const reviewPending = !olderReview && la?.hub_review === 'pending' && la.status === 'completed' &&
+    Date.now() - la.updated_at < 10 * 60_000;
   if (isUnknownLock) {
     actionBanner = el('div', {class: 'waiting-action-banner'}, [
       el('span', {text: `上次操作 (${la.action}) 投递或回读结果不确定 (${la.error_code || 'unknown'})，已锁定防重，请打开线程核对`}),
@@ -2264,8 +2294,23 @@ function renderWaitingCard(item) {
         }
       })
     ]);
+  } else if (la?.hub_review && la.status === 'completed') {
+    const result = {
+      pending: reviewPending ? '等待 Hub 核查' : '尚未收到核查结果，请查看 Hub',
+      resumed: 'Hub 已确认接续，等待下一次扫描',
+      watching: 'Hub 已核实跟进安排，等待触发',
+      dependency: 'Hub 确认仍有前置依赖，等待解阻',
+      decision: 'Hub 确认需要你拍板，请查看待决',
+      hold: 'Hub 确认暂停，保留原安排',
+      done: 'Hub 确认已完成，等待状态同步',
+      unresolved: 'Hub 尚未解决，请查看具体阻塞'
+    }[la.hub_review];
+    actionBanner = el('div', {class: 'waiting-action-banner'}, [
+      el('span', {text: (olderReview ? '上次核查 · ' : '') + result + ' · ' + fmtTime(la.updated_at)}),
+      hubLink ? el('a', {href: safeHref(hubLink), text: '查看 Hub ↗'}) : null
+    ]);
   } else if (la && la.status === 'completed' && la.updated_at && (Date.now() - la.updated_at) < 30 * 60 * 1000) {
-    const actMap = {nudge: '已发唤醒核查', message: '已发指令', settle: '已结案', snooze: '已静音', unsnooze: '已取消静音'};
+    const actMap = {nudge: '此前已提醒 Owner', message: '已发指令', settle: '已结案', snooze: '已静音', unsnooze: '已取消静音'};
     actionBanner = el('div', {class: 'waiting-action-banner tone-success'}, [
       el('span', {text: `${actMap[la.action] || la.action} · ${fmtTime(la.updated_at)}`})
     ]);
@@ -2324,9 +2369,9 @@ function renderWaitingCard(item) {
     if (!item.nudge_blocked_reason && item.category !== 'paused_hold') actionBtns.push(el('button', {
       type: 'button',
       class: `btn small ${item.category === 'stuck_dead_wait' ? 'primary' : ''}`,
-      disabled: isBusy || isUnknownLock,
-      text: isBusy ? '处理中...' : '唤醒核查',
-      title: '向该线程发送非越权核查指令，让 Owner 立即检查最新 PR/CI/依赖状态',
+      disabled: isBusy || isUnknownLock || reviewPending,
+      text: reviewPending ? '等待 Hub 核查' : isBusy ? '处理中...' : la?.hub_review ? '请 Hub 复查' : '请 Hub 核查',
+      title: '请项目 Hub 独立核实状态、阻塞原因和接续安排',
       onclick: e => {
         e.stopPropagation();
         runWaitingAction(item, 'nudge');
@@ -2336,7 +2381,7 @@ function renderWaitingCard(item) {
       type: 'button',
       class: `btn ghost small ${isComposerOpen ? 'active' : ''}`,
       disabled: isBusy || isUnknownLock,
-      text: isComposerOpen ? '收起指令框' : '发指令',
+      text: isComposerOpen ? '收起指令框' : '给 Owner 留言',
       onclick: e => {
         e.stopPropagation();
         if (state.waitingComposerOpen.has(key)) state.waitingComposerOpen.delete(key);
@@ -2428,7 +2473,7 @@ function renderWaitingCard(item) {
     }, [
       ta,
       el('div', {class: 'waiting-composer-footer'}, [
-        el('span', {style: 'font-size:12px;color:var(--muted)', text: '以 queue 模式投递给该线程（若存在未决 Hub 决策卡将被后端安全拦截）'}),
+        el('span', {style: 'font-size:12px;color:var(--muted)', text: '直接发给 Owner。需要独立核查时请使用「请 Hub 核查」。'}),
         el('div', {style: 'display:flex;gap:6px'}, [
           el('button', {
             type: 'button',
@@ -2493,13 +2538,15 @@ function renderWaitingCard(item) {
       renderMain();
     }
   }, [
-    outcome && outcome.version === item.updated_at
+    outcome && outcome.version === item.updated_at && !(outcome.status === 'sent' && la?.hub_review)
       ? el('div', {class: 'wake-outcome ' + outcome.status, text: outcome.reason}) : null,
     actionBanner,
     el('div', {class: 'card-badges'}, badges),
     el('h3', {class: 'card-title', text: item.title}),
     el('div', {class: 'waiting-reason-box'}, [
-      el('div', {class: 'waiting-reason-text', text: item.waiting_for}),
+      el('div', {class: 'waiting-reason-text', text: (la?.hub_review ? '扫描依据 · ' : '') + item.waiting_for}),
+      item.nudge_blocked_reason === 'nudge_hub_unavailable'
+        ? el('small', {class:'wake-chip tone-warning', text:nudgeBlockLabel(item.nudge_blocked_reason)}) : null,
       item.category === 'stuck_dead_wait' && item.batch_nudge_blocked_reason
         ? el('small', {class: 'wake-chip tone-warning', text: nudgeBlockLabel(item.batch_nudge_blocked_reason)}) : null,
       isExpanded ? el('div', {class: 'waiting-wake-row'}, wakeChips) : null
@@ -2614,9 +2661,9 @@ function renderMain() {
     const filters = [
       ['all', `全部 (${list.length})`],
       ['answers', unread.length ? `回复 · ${unread.length} 未读` : '回复'],
-      ['submittable', `可提交 (${list.filter(c => !c.read_only && (!c.submission || c.submission.status === 'conflict')).length})`],
+      ['submittable', `可提交 (${list.filter(c => !c.read_only && (!c.submission || ['conflict','failed_before_send'].includes(c.submission.status))).length})`],
       ['read_only', `仅预览 (${list.filter(c => c.read_only).length})`],
-      ['in_flight', `已投递 (${list.filter(c => c.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(c.submission.status)).length})`]
+      ['in_flight', `处理中 (${list.filter(c => c.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(c.submission.status)).length})`]
     ];
     toolbar.appendChild(el('div', {class: 'filter-pills'}, filters.map(([id, label]) => el('button', {
       type: 'button',
@@ -2657,7 +2704,7 @@ function renderMain() {
         return;
       }
     }
-    if (state.decisionFilter === 'submittable') list = list.filter(c => !c.read_only && (!c.submission || c.submission.status === 'conflict'));
+    if (state.decisionFilter === 'submittable') list = list.filter(c => !c.read_only && (!c.submission || ['conflict','failed_before_send'].includes(c.submission.status)));
     else if (state.decisionFilter === 'read_only') list = list.filter(c => c.read_only);
     else if (state.decisionFilter === 'in_flight') list = list.filter(c => c.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(c.submission.status));
     if (state.search.trim()) {
@@ -2774,7 +2821,7 @@ function renderMain() {
     }
 
     if (state.waitingError) content.appendChild(el('div', {class: 'waiting-banner tone-warning',
-      text: '列表刷新失败，当前显示缓存。请重新扫描后再批量唤醒。'}));
+      text: '列表刷新失败，当前显示缓存。请重新扫描后再批量提交 Hub。'}));
 
     // Diagnostic banners (partial coverage, confidential withheld, schedules unavailable, project sync errors)
     const pStatuses = Array.isArray(wd?.projects) ? wd.projects : [];
@@ -2939,17 +2986,20 @@ function renderMain() {
       content.appendChild(el('div', {class: 'empty-state', text: '暂无提交记录。'}));
       return;
     }
+    const phase = status => ({queued:'排队中', reserved:'排队中', sending:'投递中', dispatched:'已送达 Hub', unknown:'待核对',
+      failed_before_send:'未发出', settled:'已处理', conflict:'冲突', partial_or_conflict:'部分冲突',
+      resolved_externally:'已在其他入口处理', reconciled_manual:'已人工核对'})[status] || status;
     for (const s of subs) {
       content.appendChild(el('div', {class: 'card'}, [
         el('div', {class: 'card-badges'}, [
           el('span', {class: 'badge tone-accent', text: s.project_id}),
-          el('span', {class: `badge tone-${s.status === 'settled' ? 'success' : s.status === 'unknown' ? 'warning' : 'info'}`, text: s.status}),
+          el('span', {class: `badge tone-${s.status === 'settled' ? 'success' : s.status === 'unknown' ? 'warning' : 'info'}`, text: phase(s.status)}),
           el('span', {style: 'font-size:12px;color:var(--muted)', text: fmtTime(s.created_at)})
         ]),
         el('ul', {class: 'sec-list'}, (s.items || []).map(it => el('li', {
           text: it.choice_num === 'question'
-            ? `[${it.outcome_reason === 'answered' ? '已回复' : it.status}] 提问 · ${it.note}`
-            : `[${it.status}] ${it.event_key} → 选项 ${it.choice_num}: ${it.choice_label}${it.outcome_reason ? ` (${it.outcome_reason})` : ''}`
+            ? `[${it.outcome_reason === 'answered' ? '已回复' : phase(it.status)}] 提问 · ${it.note}`
+            : `[${phase(it.status)}] ${it.event_key} → 选项 ${it.choice_num}: ${it.choice_label}${it.outcome_reason ? ` (${it.outcome_reason})` : ''}`
         })))
       ]));
     }
@@ -3018,14 +3068,15 @@ async function startT3OAuth() {
 
 function renderSubmitBar() {
   const bar = $('submit-bar');
-  const count = state.selections.size;
+  const active = [...state.selections.values()].filter(s => !state.posting.has(cardKey(s)));
+  const count = active.length;
   document.body.classList.toggle('has-submit-bar', count > 0);
   if (count === 0) {
     bar.classList.add('hidden');
     return;
   }
-  const selectedPids = new Set([...state.selections.values()].map(s => s.project_id));
-  const questions = [...state.selections.values()].filter(s => noteIsQuestion(s.note, s.note_mode)).length;
+  const selectedPids = new Set(active.map(s => s.project_id));
+  const questions = active.filter(s => noteIsQuestion(s.note, s.note_mode)).length;
   const missingTransport = [...selectedPids].some(pid => {
     const p = state.projects.find(x => x.id === pid);
     return p && !p.transport_ready;
@@ -3064,10 +3115,51 @@ function revealFocusedNote() {
 
 window.visualViewport?.addEventListener('resize', revealFocusedNote);
 
+// Persist only the unresolved click ID and a fingerprint, never draft text.
+const pendingRequests = new Map();
+async function submissionIdentity(selections) {
+  const text = JSON.stringify(selections);
+  let key = text;
+  let storage;
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    key = 'cc-request-' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+    storage = window.sessionStorage;
+  } catch {}
+  let id = pendingRequests.get(key);
+  try { id ||= storage?.getItem(key); } catch {}
+  id ||= genClientActionId();
+  pendingRequests.set(key, id);
+  try { storage?.setItem(key, id); } catch {}
+  return {id, clear() {
+    pendingRequests.delete(key);
+    try { storage?.removeItem(key); } catch {}
+  }};
+}
+
+function updateAfterPost() {
+  if ($('content').contains(document.activeElement) && document.activeElement.matches('textarea,input,select')) {
+    state.pendingRenderMain = true;
+  } else renderMain();
+  renderSubmitBar();
+}
+
+let queueTimer;
+function refreshQueueSoon() {
+  if (queueTimer) return;
+  queueTimer = setTimeout(async () => {
+    queueTimer = null;
+    if ($('app-shell').classList.contains('hidden')) return;
+    if (state.activeTab === 'submissions') await loadSubmissions().catch(() => {});
+    await loadOverview().catch(() => {});
+    if (state.allDecisions.some(c => ['reserved','sending'].includes(c.submission?.status))) refreshQueueSoon();
+  }, 2200);
+}
+
 async function submitSelections() {
   // Touch browsers can keep the note focused when the submit button is tapped.
   if (document.activeElement?.classList.contains('card-note-input')) document.activeElement.blur();
-  const selections = [...state.selections.values()].map(s => noteIsQuestion(s.note, s.note_mode)
+  const selections = [...state.selections.values()].filter(s => !state.posting.has(cardKey(s))).map(s => noteIsQuestion(s.note, s.note_mode)
     ? {...s, choice_num: 'question', about_choice_num: s.choice_num === 'custom' ? null : s.choice_num, edited_draft: null}
     : s);
   if (selections.some(s => s.choice_num === 'question' && !s.note?.trim())) {
@@ -3075,51 +3167,50 @@ async function submitSelections() {
     return;
   }
   if (selections.length === 0) return;
-  const btn = $('btn-submit-sel');
-  btn.disabled = true;
-  btn.textContent = '提交中...';
+  // Isolate this click synchronously. A second selection in the same project
+  // belongs to the next round, even if its response arrives first.
+  for (const selection of selections) state.posting.set(cardKey(selection), selection);
+  updateAfterPost();
+  let request, uncertain = false;
   try {
-    const res = await api('/api/submissions', {method: 'POST', body: {selections}});
-    const results = res.results || [];
-    const dispatchedPids = new Set(results.filter(r => r.status === 'dispatched' || r.status === 'unknown').map(r => r.project_id));
-    for (const [k, s] of [...state.selections.entries()]) {
-      if (dispatchedPids.has(s.project_id)) {
-        state.selections.delete(k);
-        if (!noteIsQuestion(s.note, s.note_mode)) state.draftEdits.delete(k);
-        state.noteEdits.delete(k);
+    request = await submissionIdentity(selections);
+    if (state.posting.get(cardKey(selections[0])) !== selections[0]) return;
+    const res = await api('/api/submissions', {method: 'POST', body: {request_id:request.id, selections}});
+    if (state.posting.get(cardKey(selections[0])) !== selections[0]) return;
+    if (!Array.isArray(res.results) || !res.results.length) throw Error('missing_acceptance');
+    const results = res.results;
+    const accepted = new Map(results.filter(r => ['queued','dispatched','unknown'].includes(r.status)).map(r => [r.project_id,r]));
+    let count = 0;
+    for (const sel of selections) {
+      const k = cardKey(sel), result = accepted.get(sel.project_id);
+      if (!result || state.posting.get(k) !== sel) continue;
+      count++;
+      state.selections.delete(k);
+      if (sel.choice_num !== 'question') state.draftEdits.delete(k);
+      state.noteEdits.delete(k);
+      const card = state.allDecisions.find(c => cardKey(c) === k);
+      if (card && !res.replayed && sel.presentation_digest === card.presentation_digest) {
+        card.submission = {...sel, submission_id: result.submission_id,
+          status: result.status === 'queued' ? 'reserved' : result.status};
       }
     }
-    const dispatched = results.filter(r => r.status === 'dispatched').length;
-    const unknown = results.filter(r => r.status === 'unknown').length;
-    const conflicts = results.filter(r => r.status === 'conflict').length;
-    const failed = results.filter(r => r.status === 'failed_before_send').length;
-    const parts = [];
-    if (dispatched) parts.push(selections.every(s => s.choice_num === 'question')
-      ? '问题已发出，回复会出现在待决中心' : `${dispatched} 个项目已送达 Hub`);
-    if (conflicts) parts.push(`${conflicts} 个项目冲突未提交（已保留勾选）`);
-    if (failed) parts.push(`${failed} 个项目发送前失败（已保留勾选）`);
-    if (unknown) parts.push(`${unknown} 个项目状态未知请核对`);
-    showToast(`提交结果：${parts.join('，') || '无变更'}`, conflicts || failed || unknown ? 5000 : 3200);
-    await loadOverview();
-    // Poll quickly after dispatch so cards disappear promptly once Hub writes its receipt.
-    if (dispatched > 0) {
-      for (const delayMs of [5000, 12000, 22000]) {
-        setTimeout(() => {
-          api('/api/sync', {method: 'POST'}).then(() => loadOverview()).catch(() => {});
-        }, delayMs);
-      }
-    }
+    request.clear();
+    const failed = selections.length - count;
+    showToast((res.replayed ? '已核对上次提交，未重复发送' : count + ' 项已入队，可继续提交') +
+      (failed ? ' · ' + failed + ' 项有冲突，请核对' : ''), failed ? 5000 : 2400);
   } catch (err) {
-    const msg = humanizeSubmitError(err);
-    showToast(`提交失败：${msg}`, 6000);
-    const reasons = (err?.data?.details || []).map(d => String(d?.reason || ''));
-    if (reasons.some(r => r === 'presentation_digest_mismatch' || r === 'card_not_in_open_queues' || r === 'choice_out_of_range' || r.startsWith('read_only_card:'))) {
-      await loadOverview().catch(() => {});
-    }
+    uncertain = submissionUncertain(err);
+    if (!uncertain) request?.clear();
+    showToast(uncertain ? '入队结果待核对，请查看提交记录。原样重试会复用请求编号。' : '提交失败：' + humanizeSubmitError(err), 5000);
   } finally {
-    btn.disabled = false;
-    btn.textContent = '提交已选决策';
-    renderSubmitBar();
+    releasePosting(state, selections, uncertain);
+    if ($('app-shell').classList.contains('hidden')) return;
+    // Invalidate reads started before acceptance. Never await transport or
+    // sync here. Background reads preserve the next card's editing focus.
+    overviewSeq++;
+    updateAfterPost();
+    loadOverview().catch(() => {});
+    refreshQueueSoon();
   }
 }
 
@@ -3227,6 +3318,7 @@ $('btn-logout').addEventListener('click', async () => {
   stopRefreshTimer();
   await api('/api/auth/logout', {method: 'POST'}).catch(() => {});
   state.csrfToken = null;
+  state.posting.clear();
   state.selections.clear();
   state.waitingData = null;
   state.waitingDataScope = null;

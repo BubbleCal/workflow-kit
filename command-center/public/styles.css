@@ -2503,3 +2503,22 @@ button.dash-info { color: var(--muted); font-size: 12px; }
 }
 .md.md-plain { white-space: pre-wrap; }
 #boot-status .btn { display: flex; align-items: center; justify-content: center; min-height: 46px; font-size: 15px; text-decoration: none; }
+
+.decision-card.queued-row { padding: 0; background: var(--surface); }
+.queued-toggle {
+  width: 100%;
+  min-height: 52px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 10px 14px;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+}
+.queued-title { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.queued-open { color: var(--accent); font-size: 13px; }
+.waiting-action-banner a { color: var(--accent); white-space: nowrap; }

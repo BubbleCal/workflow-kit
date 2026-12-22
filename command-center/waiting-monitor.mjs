@@ -622,7 +622,7 @@ export function classifyWaitingThread(thread, {
     // Step 1: Hard terminal failure
     category = 'stuck_dead_wait';
     waitingFor = `线程状态为 ${status}（异常中断/失败），已停止推进（${ageLabel}前）`;
-    suggestedAction = '点「一键唤醒核查」让 Owner 排查恢复，或确认后「结案」';
+    suggestedAction = '请 Hub 独立核实卡点并安排接续，或确认后「结案」';
   } else if (waitingForInput || inboxDecisions.length > 0) {
     // Step 2: Human action required (BEFORE any inferred dead-wait!)
     category = 'waiting_user';
@@ -675,7 +675,7 @@ export function classifyWaitingThread(thread, {
     if (completeEvidence) {
       category = 'stuck_dead_wait';
       waitingFor = `监控的 PR（${closedPrsWatched.map(shortPrLabel).join(', ')}）已合并/关闭，但线程未唤醒（假等待 · ${ageLabel}）`;
-      suggestedAction = '点「一键唤醒核查」让 Owner 完成收尾与结案';
+      suggestedAction = '请 Hub 核对合并结果和剩余收尾工作';
     } else {
       category = 'waiting_external';
       evidenceIncomplete = true;
@@ -687,7 +687,7 @@ export function classifyWaitingThread(thread, {
     if (completeEvidence) {
       category = 'stuck_dead_wait';
       waitingFor = `处于 waiting 状态但无任何活跃 PR watch / 定时器 / 后台任务（死等 · ${ageLabel}）`;
-      suggestedAction = '点「一键唤醒核查」立即叫醒 Owner 检查状态并推进或结案';
+      suggestedAction = '请 Hub 核对最新状态，确认下一步和跟进安排';
     } else {
       category = 'waiting_external';
       evidenceIncomplete = true;
@@ -699,7 +699,7 @@ export function classifyWaitingThread(thread, {
     if (completeEvidence) {
       category = 'stuck_dead_wait';
       waitingFor = `Draft 已停留 ${ageLabel}，仍有 PR 监听，但未发现明确的下一步（${watchedOpenPrs.map(shortPrLabel).join(', ')}）`;
-      suggestedAction = 'PR 监听仍在，未发现明确的下一步。请单条核查，不参与批量唤醒';
+      suggestedAction = 'PR 监听仍在，未发现明确的下一步。请单条核查，不参与批量核查';
     } else {
       category = 'waiting_external';
       evidenceIncomplete = true;
@@ -717,9 +717,9 @@ export function classifyWaitingThread(thread, {
       waitingFor = `等待我方 PR 审批 / CI（${prNames} · 已等 ${ageLabel}）`;
       if (ageHours >= 18) {
         stalledWarning = true;
-        suggestedAction = '已等待超 18 小时，点「一键唤醒核查」确认是否 CI/审批已就绪但漏唤醒';
+        suggestedAction = '已等待超 18 小时，点「请 Hub 核查」确认是否 CI/审批已就绪但漏唤醒';
       } else {
-        suggestedAction = '等待 Review 或 CI，必要时可点「唤醒」核查最新状态';
+        suggestedAction = '等待 Review 或 CI，必要时可点「请 Hub 核查」核查最新状态';
       }
     } else {
       waitingFor = `等待关联 PR 进展（${prNames} · ${ageLabel}）`;
@@ -731,10 +731,10 @@ export function classifyWaitingThread(thread, {
       category = 'stuck_dead_wait';
       if (openPrs.length > 0) {
         waitingFor = `有未关闭 PR（${openPrs.map(shortPrLabel).join(', ')}）但已停止监控且未结案（已静置 ${ageLabel}）`;
-        suggestedAction = '点「一键唤醒核查」重连 PR 状态，或确认无需继续后「结案」';
+        suggestedAction = '点「请 Hub 核查」重连 PR 状态，或确认无需继续后「结案」';
       } else {
         waitingFor = `线程停在 ${status} 已 ${ageLabel}，无定时唤醒/PR监控且未结案`;
-        suggestedAction = '看下方最后回复：已完成则点「结案」，需继续推进则点「唤醒」';
+        suggestedAction = '看下方最后回复：已完成则点「结案」，需继续推进则点「请 Hub 核查」';
       }
     } else {
       category = 'waiting_external';
@@ -1015,6 +1015,7 @@ export async function syncProjectWaitingThreads(project, store, transport, {
       return {project_id: project.id, ok: false, error: err?.code || 'transport_not_configured'};
     }
 
+    await collectHubReviews(project, store, effectivePolicy, transport, client, nowMs).catch(() => {});
     // 1) Paginate unsettled threads (preserving numeric cursors cleanly across >2500-thread workspaces!)
     const fetchedById = new Map();
     let cursor = startCursor;
@@ -1381,7 +1382,7 @@ export function buildWaitingOverviewPayload(projects, store, {projectId = null} 
     const snap = store.getWaitingSnapshot(p.id);
     const policyInvalid = Boolean(currentPolicy?.policy_error) || Boolean(snap?.policy_error);
     const hashMismatch = Boolean(snap?.payload && currentPolicy?.policy_hash && snap.policy_hash !== currentPolicy.policy_hash);
-    const latestActions = store.getLatestWaitingActionsMap(p.id);
+    const latestActions = store.getLatestWaitingActionsMap(p.id, reviewBinding(p, currentPolicy));
 
     if (policyInvalid || hashMismatch) {
       projectStatuses.push({
@@ -1399,6 +1400,7 @@ export function buildWaitingOverviewPayload(projects, store, {projectId = null} 
     const pItems = Array.isArray(snap?.payload?.items) ? snap.payload.items : [];
     for (const it of pItems) {
       const merged = {...it, latest_action: latestActions.get(it.thread_id) ?? it.latest_action ?? null};
+      if (!reviewBinding(p, currentPolicy)) merged.nudge_blocked_reason ||= 'nudge_hub_unavailable';
       items.push(merged);
       if (merged.category in aggCounts) aggCounts[merged.category]++;
     }
@@ -1505,18 +1507,54 @@ function stillStuck(project, store, policy, listed, read, excerpt, expected, now
   return true;
 }
 
-function formatNudgeMessage(note) {
-  const lines = [
-    '[COMMAND_CENTER_NUDGE]',
-    '用户通过 Command Center「阻塞与等待」视图发起状态核查唤醒。请立即执行：',
-    '1. 核查当前 PR / CI / 前置依赖 / 后台任务的最新实时状态（勿假设之前的 watch 自动触发了唤醒）。',
-    '2. 仅在现有已授权范围内推进或收尾结案；如涉及需要用户拍板/新边界的事项，请按规范向 Hub 发送 `[INBOX_HANDOFF]`，严禁越权执行未授权改动。',
-    '3. 若已完成、已暂停或无继续等待价值，请清理无效 watch/资源并明确说明结案或下一步阻塞原因，勿继续无唤醒源地死等。'
-  ];
-  if (note) {
-    lines.push('', `用户补充说明：${note}`);
+function reviewBinding(project, policy) {
+  if (!project.hub_thread_id || project.hub_thread_id !== policy?.review_hub_id) return null;
+  return JSON.stringify([project.project_id, policy.native_environment_id, project.hub_thread_id, policy.policy_hash]);
+}
+
+const reviewTag = id => '[CC_HUB_CHECK:' + id + ']';
+const outcomes = new Set(['resumed','watching','dependency','decision','hold','done','unresolved']);
+
+function formatHubCheck(project, threadId, actionId) {
+  return [
+    reviewTag(actionId),
+    'Yang 在 Command Center 请求本项目 Hub 独立核查停滞任务。不要让 Owner 自查后原地等待。',
+    '目标（仅作标识） ' + JSON.stringify({project_id:project.project_id,thread_id:threadId}),
+    '先用 t3_thread_read 和实时任务状态核实归属、最近进展、前置条件、审批、hold、PR、CI、watch 和定时器。只处理该任务。',
+    '能推进且已有授权时，给原 Owner 明确下一步并核实已接续，或恢复确实缺失的跟进。真实等待说明依赖、负责人和下一次检查。需要 Yang 决策走本项目待决流程。',
+    '遵守保密和原有权限。不得绕过 hold、审批或待决，不重复派工、不因本次核查直接结案、交易、发布或外发。无法核实就说明缺口。',
+    '最终回复用一句话说明证据、处理和下一步。最后单独一行返回 [CC_HUB_RESULT:' + actionId + ':CODE]。',
+    '将 CODE 替换为真实结果之一：resumed 已接续，watching 已核实跟进，dependency 等依赖，decision 待决，hold 暂停，done 已完成，unresolved 未解决。'
+  ].join('\n');
+}
+
+// Inspect only the exact Hub run. Expose a closed vocabulary, never Hub text.
+export async function collectHubReviews(project, store, policy, transport, client, nowMs) {
+  const binding = reviewBinding(project, policy);
+  if (!binding) return;
+  const rows = store.pendingHubReviews(project.id, binding, nowMs - 24 * 3600_000);
+  if (!rows.length) return;
+  const hub = project.hub_thread_id;
+  const read = await transport.readThread(project, hub, {client, limit:100, runLimit:50, maxCharsPerItem:4000});
+  if (read?.thread?.threadId !== hub || read.thread.projectId !== project.project_id ||
+      !Array.isArray(read.items) || !Array.isArray(read.recentRuns)) return;
+  const items = read.items.filter(i => i.sourceThreadId === hub && i.visibility === 'local' && !i.subagentId);
+  const complete = i => i?.status === 'completed' && i.textTruncated === false && typeof i.text === 'string';
+  for (const row of rows) {
+    const receipt = JSON.parse(row.receipt_json || 'null');
+    const request = items.find(i => i.type === 'user_message' && i.runId && complete(i) &&
+      i.text.startsWith(reviewTag(row.action_id) + '\n') &&
+      (!receipt?.messageId || receipt.messageId === i.messageId));
+    if (!request || !read.recentRuns.some(run => run.runId === request.runId && run.status === 'completed')) continue;
+    const reply = items.filter(i => i.type === 'assistant_message' && i.runId === request.runId &&
+      i.position > request.position).sort((a,b) => b.position-a.position)[0];
+    // A truncated or unfinished final correction invalidates earlier markers.
+    if (!complete(reply)) continue;
+    const tag = reply.text.trim().split(/\r?\n/).at(-1);
+    const prefix = '[CC_HUB_RESULT:' + row.action_id + ':';
+    const code = tag?.startsWith(prefix) && tag.endsWith(']') && tag.slice(prefix.length,-1);
+    if (outcomes.has(code)) store.finishHubReview(row.action_id, binding, code);
   }
-  return lines.join('\n');
 }
 
 /**
@@ -1563,6 +1601,7 @@ export async function executeWaitingAction(project, store, transport, {
     return {status: 503, body: {error: 'transport_not_configured'}};
   }
 
+  if (action === 'nudge' && cleanNote) return {status:400, body:{error:'nudge_note_not_supported'}};
   const stuckOnly = expectedStuckAt !== null;
   if (stuckOnly) {
     if (action !== 'nudge' || cleanNote || parseIsoMs(expectedStuckAt) === null) {
@@ -1570,7 +1609,7 @@ export async function executeWaitingAction(project, store, transport, {
     }
     // The receipt is already scoped by project and thread. Share it across
     // browser tabs, interrupted batches and retries of this exact version.
-    clientActionId = 'stuck:' + parseIsoMs(expectedStuckAt);
+    clientActionId = 'hub-stuck:' + parseIsoMs(expectedStuckAt);
   }
   const effectiveClientActionId = typeof clientActionId === 'string' && clientActionId.trim()
     ? clientActionId.trim().slice(0, 128)
@@ -1582,6 +1621,9 @@ export async function executeWaitingAction(project, store, transport, {
       (rec.snooze_hours ?? null) === (normalizedSnoozeHours ?? null);
     if (!samePayload) {
       return {status: 409, body: {ok: false, error: 'client_action_id_payload_mismatch'}};
+    }
+    if (rec.status === 'completed' && action === 'nudge' && !rec.review_binding) {
+      return {status:409,body:{error:'action_already_reconciled_new_id_required'}};
     }
     if (rec.status === 'completed') {
       return {
@@ -1767,6 +1809,17 @@ export async function executeWaitingAction(project, store, transport, {
     listed = await readWakeEvidence(project, transport, client, tid, now).catch(() => null);
     return listed && listed.updatedAt === expectedStuckAt;
   };
+  const reserve = (auth) => {
+    const binding = action === 'nudge' ? reviewBinding(project, auth.policy) : null;
+    if (action === 'nudge' && !binding) return {ok:false, reason:'nudge_hub_unavailable'};
+    return store.reserveWaitingAction({
+      actionId, clientActionId: effectiveClientActionId, projectId: project.id,
+      threadId: tid, action, note: cleanNote, snoozedUntil, snoozeHours: normalizedSnoozeHours,
+      expectedPolicyHash: auth.policy.policy_hash, reviewBinding: binding,
+      rejectActionsSince: stuckOnly ? parseIsoMs(expectedStuckAt) : null,
+      expectedSyncSeq: auth.appliedSyncSeq
+    });
+  };
   let resv;
 
   if (project.host !== 'ssh') {
@@ -1795,19 +1848,7 @@ export async function executeWaitingAction(project, store, transport, {
     const err = validateLiveNativeRead(liveRead, auth2.policy);
     if (err) return err;
 
-    resv = store.reserveWaitingAction({
-      actionId,
-      clientActionId: effectiveClientActionId,
-      projectId: project.id,
-      threadId: tid,
-      action,
-      note: cleanNote,
-      snoozedUntil,
-      snoozeHours: normalizedSnoozeHours,
-      expectedPolicyHash: auth2.policy.policy_hash,
-      rejectActionsSince: stuckOnly ? parseIsoMs(expectedStuckAt) : null,
-      expectedSyncSeq: auth2.appliedSyncSeq
-    });
+    resv = reserve(auth2);
   } else {
     // SSH PROJECT PATH:
     // 1) Initial live remote policy + Hub Decision Guard check BEFORE native read
@@ -1859,19 +1900,7 @@ export async function executeWaitingAction(project, store, transport, {
     }
 
     // 4) Durable atomic reservation fenced by BOTH expectedPolicyHash AND expectedSyncSeq inside BEGIN IMMEDIATE!
-    resv = store.reserveWaitingAction({
-      actionId,
-      clientActionId: effectiveClientActionId,
-      projectId: project.id,
-      threadId: tid,
-      action,
-      note: cleanNote,
-      snoozedUntil,
-      snoozeHours: normalizedSnoozeHours,
-      expectedPolicyHash: freshPolicy.policy_hash,
-      rejectActionsSince: stuckOnly ? parseIsoMs(expectedStuckAt) : null,
-      expectedSyncSeq: auth2.appliedSyncSeq
-    });
+    resv = reserve(auth2);
   }
 
   if (!resv.ok) {
@@ -1886,13 +1915,15 @@ export async function executeWaitingAction(project, store, transport, {
   try {
     let receipt;
     if (action === 'nudge' || action === 'message') {
-      const msg = action === 'nudge' ? formatNudgeMessage(cleanNote) : cleanNote;
+      const msg = action === 'nudge' ? formatHubCheck(project, tid, actionId) : cleanNote;
+      const destination = action === 'nudge' ? project.hub_thread_id : tid;
       receipt = await transport.sendThreadMessage(project, {
-        threadId: tid,
+        threadId: destination,
         message: msg,
         clientRequestId: resv.record.client_request_id,
         client
       });
+      if (receipt?.threadId && receipt.threadId !== destination) throw Error('delivery_mismatch');
     } else {
       receipt = await transport.organizeThread(project, {
         threadId: tid,
