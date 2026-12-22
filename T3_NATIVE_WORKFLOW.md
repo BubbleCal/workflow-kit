@@ -45,6 +45,22 @@ capability-frontier tracking), see [AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md](AUTONOMO
 Task owners queue decisions and substantive completions to the hub; they do not
 open native Ask cards.
 
+### Workflow Maintenance placement
+
+Keep the dedicated `roles.maintenance` thread pinned in that project's
+`features.side_chat_group` (the existing `<Project> Chats` ID and name).
+Apply this rule on setup, replacement, recovery and grouping audits, before
+generic standing-service grouping. Verify the project and role binding first.
+If the group differs, ungroup only that thread if necessary, then group and
+pin it. Read back the group ID, pin and schedule binding. Leave a correctly
+placed thread alone.
+
+Placement preserves the standing service role and schedule. A shared Hub
+stays in its Hub group. If Maintenance is absent, disabled or shares another
+role's thread, keep that topology and apply this default when a dedicated
+thread is enabled. Never select tasks by title or move product maintenance
+workers into Chats.
+
 ## Human approval scope
 
 Follow the instance's latest verified direct human approval policy. Under

@@ -127,6 +127,7 @@ Once confirmed, **execute provisioning end-to-end immediately**:
      3. 严禁在当前【工作中心】线程亲自干执行活：禁止编辑业务/产品代码、禁止跑编译/测试/压测、禁止直接开/审/合 PR、禁止做长耗时深度代码排查或云资源变更——即使用户说“帮我修个 bug / 加个功能 / 干个活 / 我们直接改”而未明说“开新线程”，在【工作中心】内提出任何执行任务均视为**显式授权并要求你调用 `t3_thread_launch` 启动独立执行线程（Worker）**（代码改动任务配独立 worktree `workspaceStrategy`，按本项目模型路由与 Review Gate 执行，并在回复中给出新线程的可点击 `link`）。
      4. 若用户追问或补充的是已有任务的活，用 `t3_thread_send(mode: "queue")` 转发给原规范 owner，不另建重复线程。
      ```
+   - Keep a dedicated workflow Maintenance thread pinned in this project's Chats group when creating or restoring it. Follow [Workflow Maintenance placement](T3_NATIVE_WORKFLOW.md#workflow-maintenance-placement) and include this rule in the instance's grouping registry and Maintenance instructions.
    - Create and read back verified threads for every **enabled** standing service (`discovery`, `maintenance`, `architecture_steward`, `release_train`, `meeting_prep`, etc.) using the user's chosen models and Full access.
 2. **Record Interview Provenance & Run `t3 init`**:
    - Save `<instance>/setup-interview.json` with the confirmed blueprint, detected environment summary, and verbatim user confirmation message ID (`source_message_id`).

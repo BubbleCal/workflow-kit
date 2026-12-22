@@ -23,7 +23,10 @@ into natural, intuitive language rather than mechanically forwarding them). When
 upgrading a split instance, automatically merge by retaining
 `roles.decision_report_inbox` (`决策与汇报`), renaming it to `工作中心`, and
 unpinning/settling the retired old `roles.main`. Discovery and Maintenance are
-optional services. By default on every scheduled pass, Maintenance automatically
+optional services. During existing grouping audits, check [Workflow Maintenance
+placement](T3_NATIVE_WORKFLOW.md#workflow-maintenance-placement). Keep the
+dedicated Maintenance thread pinned in its own project's Chats group.
+By default on every scheduled pass, Maintenance automatically
 performs a **read-only check for upstream `workflow-kit` updates** following
 [UPGRADE_PROTOCOL.md](UPGRADE_PROTOCOL.md): it runs `t3 upgrade-plan --target-commit <upstream_sha>`
 and, without mutating local workflow files first, queues one deduplicated
