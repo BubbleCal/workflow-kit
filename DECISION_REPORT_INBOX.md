@@ -121,6 +121,60 @@ deadlines and approval boundaries.
   Bundle related nonurgent service news at its normal digest time. A mandatory
   receipt goes to its prescribed destination once, without an extra public ack.
 
+### Material reports in Command Center
+
+When the user needs to see a verified result but has nothing to decide, the
+Hub must publish it to Command Center in the same single-writer inbox update.
+A chat reply, an archive entry or a successful sync alone does not establish
+delivery. Keep the source evidence under the existing project protocol.
+Keep routine progress, clean auto-closures, confidential/excluded items and
+anything already delivered or pending as an actionable card out of this feed.
+
+Upsert by stable event key into a top-level `web_reports` array in
+`decision-inbox.json`. Preserve it through other inbox writes and history
+rotation. Use the original receipt time and a short user-facing summary.
+Never include credentials, internal paths, drafts, raw HTML or approval options.
+
+```json
+{"event_key":"sample:result:1","kind":"completion","requires_yang_action":false,
+ "web_report":true,"source_refs":["sample"],"received_at":"2026-12-22T11:30:00Z","task_id":"sample",
+ "title":"Offline analysis complete","tldr":"The sample cannot establish a speedup.",
+ "summary":"The reference measurements moved together across trials.",
+ "next_action":"Keep the acceptance threshold unchanged."}
+```
+
+Before summarizing, preserve all policy-relevant references from the original
+handoff in the required nonempty `source_refs` string array. Include all task,
+issue and exclusion IDs (also those in links or removed evidence) and carry
+them forward on corrections. This private field is never sent to the browser.
+Do not publish when provenance is unclear or the source is excluded.
+
+Use one compact record per event. Provide a one-line `tldr` of at most 95
+characters and optional Markdown `summary`, `next_action`, and `charts` (up
+to three line charts, each with `type: "line"`, title, unit, 2–60 nonempty
+x_labels and 1–4 named series with matching finite numeric values). Include
+the actual data behind material charts. Local files are never fetched.
+Correct the same event in place. A changed result becomes unread. For
+withdrawal, replace it with `{"event_key":"sample:result:1","web_report":false}`
+and **retain the tombstone**. No user approval or read mark is implied.
+
+Keep publications through outages. Never rotate by age or count. To compact a
+published entry, first verify the exact entry against the live Command Center
+database on its host, with a private JSON copy of the single source record.
+
+```sh
+node command-center/check-report.mjs <project-id> < private-record.json
+```
+
+Only a matching `ok: true` and unchanged source at atomic rewrite permit
+removing that publication. With no host verification, retain it. Do not
+compact tombstones. The committed copy survives rotation, including the read
+state, and supersedes legacy records. Keep records small, review accumulated
+size before the 8 MiB source or 6 MiB aggregate SSH limit and reconcile
+verified entries early. Report a failed or absent delivery through the
+project's existing operational exception path. Never retry by fabricating a
+decision, marking read, or sending the original task again.
+
 ### When to interrupt
 
 Keep the active question(s) pinned logically. In batch HTML card mode

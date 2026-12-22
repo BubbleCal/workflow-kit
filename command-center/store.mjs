@@ -1,3 +1,4 @@
+import {ingestReports} from './material-reports.mjs';
 import {createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
@@ -153,6 +154,26 @@ export class CommandCenterStore {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_active
         ON chat_progress(binding, thread_id) WHERE status IN ('pending', 'unknown');
       CREATE INDEX IF NOT EXISTS idx_chat_answers ON chat_progress(binding, thread_id, requested_at);
+
+      CREATE TABLE IF NOT EXISTS material_report_evidence (
+        scope TEXT NOT NULL,
+        event_key TEXT NOT NULL,
+        source_hash TEXT NOT NULL,
+        evidence TEXT NOT NULL,
+        PRIMARY KEY(scope,event_key,source_hash)
+      );
+
+      CREATE TABLE IF NOT EXISTS material_reports (
+        scope TEXT NOT NULL,
+        event_key TEXT NOT NULL,
+        id TEXT NOT NULL UNIQUE,
+        revision TEXT NOT NULL,
+        explicit INTEGER NOT NULL,
+        source_json TEXT,
+        received_at INTEGER NOT NULL,
+        read_at INTEGER,
+        PRIMARY KEY(scope,event_key)
+      );
 
       CREATE TABLE IF NOT EXISTS web_answer_cards (
         item_id TEXT PRIMARY KEY REFERENCES web_submission_items(item_id) ON DELETE CASCADE,
@@ -424,7 +445,14 @@ export class CommandCenterStore {
       const nextIssued = Math.max(curIssued, appliedSeq);
 
       // Preserve last-known-good JSON when a transient sync error occurs.
-      const nextInbox = inbox !== undefined ? (inbox ? JSON.stringify(inbox) : null) : (prev?.inbox_json ?? null);
+      let decisionInbox = inbox;
+      if (inbox && (inbox.web_reports !== undefined || inbox.recent_completions?.length)) {
+        const error = !syncError && ingestReports(this.db,projectId,policy,inbox);
+        const {web_reports, recent_completions, ...rest} = inbox;
+        if (error) rest.report_error = error;
+        decisionInbox = rest;
+      }
+      const nextInbox = decisionInbox !== undefined ? (decisionInbox ? JSON.stringify(decisionInbox) : null) : (prev?.inbox_json ?? null);
       const nextWebState = webState !== undefined ? (webState ? JSON.stringify(webState) : null) : (prev?.web_state_json ?? null);
       const nextDashboard = dashboard !== undefined ? (dashboard ? JSON.stringify(dashboard) : null) : (prev?.dashboard_json ?? null);
       const nextPolicy = policy !== undefined ? (policy ? JSON.stringify(policy) : null) : (prev?.policy_json ?? null);

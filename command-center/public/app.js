@@ -19,6 +19,7 @@ const state = {
   projects: [],
   allDecisions: [],
   answers: [],
+  reports: [],
   answerHistory: null,
   replyDisclosure: new Map(),
   progress: null,
@@ -265,9 +266,11 @@ let overviewSeq = 0;
 async function loadOverview({forceDashboards = false} = {}) {
   const seq = ++overviewSeq;
   const history = state.activeTab === 'decisions' && state.decisionFilter === 'answers';
+  const reportHistory = state.decisionFilter === 'reports';
   let data;
   try {
-    data = await api(history ? '/api/overview?progress_history=1' : '/api/overview');
+    data = await api(history ? '/api/overview?progress_history=1' :
+      reportHistory ? '/api/overview?report_history=1' : '/api/overview');
   } catch (err) {
     if (seq === overviewSeq) clearProgress();
     throw err;
@@ -284,6 +287,7 @@ async function loadOverview({forceDashboards = false} = {}) {
   }
   state.allDecisions = data.all_decisions || [];
   state.answers = data.answers || [];
+  state.reports = data.reports || [];
   state.waitingSummary = data.waiting_summary ?? null;
   state.oauthConfigured = Boolean(data.oauth_configured);
   state.serverTime = data.server_time;
@@ -408,11 +412,11 @@ function updateDecisionsBadge() {
   const count = state.selectedProject === 'all'
     ? state.allDecisions.length
     : state.allDecisions.filter(c => c.project_id === state.selectedProject).length;
-  const unread = state.answers.length + (state.progress?.answers.filter(r => !r.read_at).length || 0);
+  const unread = state.reports.filter(r=>r.read_at==null).length + state.answers.length + (state.progress?.answers.filter(r => !r.read_at).length || 0);
   const tab = $('answers-count');
   if (tab) {
     tab.classList.toggle('hidden', !unread);
-    tab.textContent = unread ? `${formatBadgeCount(unread)} 回复` : '';
+    tab.textContent = unread ? `${formatBadgeCount(unread)} 未读` : '';
   }
   if (count > 0 || unread) {
     mBadge.textContent = formatBadgeCount(count + unread);
@@ -817,7 +821,9 @@ async function switchTab(tabName) {
 function renderNav() {
   const nav = $('project-nav');
   nav.innerHTML = '';
-  const totalPending = state.allDecisions.length;
+  const reports = state.reports.filter(r=>r.read_at==null);
+  const totalPending = state.allDecisions.length + reports.length;
+  const countFor = p => p.pending_count + reports.filter(r=>r.project_id===p.id).length;
   nav.appendChild(el('button', {
     type: 'button',
     class: `nav-item ${state.selectedProject === 'all' ? 'active' : ''}`,
@@ -836,7 +842,7 @@ function renderNav() {
       onclick: () => selectProject(p.id)
     }, [
       el('span', {class: 'nav-left'}, [el('span', {class: dotClass}), el('span', {class: 'nav-name', text: p.name})]),
-      el('span', {class: `count-pill ${p.pending_count > 0 ? 'hot' : ''}`, text: p.pending_count})
+      el('span', {class: `count-pill ${countFor(p) > 0 ? 'hot' : ''}`, text: countFor(p)})
     ]));
   }
 
@@ -873,7 +879,7 @@ function renderNav() {
     strip.appendChild(mkChip('all', '全部', totalPending, null));
     for (const p of state.projects) {
       const dotCls = p.sync_error ? 'dot err' : (p.stale ? 'dot stale' : 'dot');
-      strip.appendChild(mkChip(p.id, p.name, p.pending_count, dotCls));
+      strip.appendChild(mkChip(p.id, p.name, countFor(p), dotCls));
     }
     if (state.lastStripProject !== state.selectedProject) {
       state.lastStripProject = state.selectedProject;
@@ -993,6 +999,8 @@ function decisionSection(sec) {
 // Unlike ordinary answer history, chat content must be replaced with every
 // policy-checked overview. Never carry a private excerpt across auth changes.
 function clearProgress() {
+  state.reports = [];
+  document.querySelectorAll('[data-report]').forEach(node => node.remove());
   state.progress = null;
   document.querySelectorAll('[data-chat-content]').forEach(node => node.remove());
 }
@@ -1237,6 +1245,112 @@ function decisionReplies(card) {
     answerBody(r, 'inline')
   ])), Boolean(query && replies.some(r => replyMatches(r, query)))));
   return slot;
+}
+
+function reportChart(chart) {
+  const plot = el('figure', {class:'report-chart'});
+  plot.appendChild(el('figcaption', {text:chart.title}));
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 340 138');
+  svg.setAttribute('aria-hidden','true');
+  const add = (tag,attrs,label) => {
+    const n = document.createElementNS(ns,tag);
+    for (const [k,v] of Object.entries(attrs)) n.setAttribute(k,v);
+    if (label != null) n.textContent = label;
+    svg.appendChild(n);
+  };
+  const values = chart.series.flatMap(s=>s.values);
+  const lo = Math.floor(Math.min(...values)), hi = Math.max(lo+1,Math.ceil(Math.max(...values)));
+  const x = i => 50 + 260*i/(chart.x_labels.length-1);
+  const y = v => 107 - (v-lo)*95/(hi-lo);
+  for (const v of [lo,(hi+lo)/2,hi]) {
+    add('line',{x1:46,y1:y(v),x2:316,y2:y(v),stroke:'var(--border)'});
+    add('text',{x:41,y:y(v)+4,'text-anchor':'end'},v+chart.unit);
+  }
+  chart.x_labels.forEach((label,i)=>{
+    if (chart.x_labels.length<=4 || [0,Math.floor(chart.x_labels.length/2),chart.x_labels.length-1].includes(i))
+      add('text',{x:x(i),y:128,'text-anchor':'middle'},label);
+  });
+  const colors=['var(--accent)','var(--warning)','var(--success)','var(--danger)'];
+  const legend=el('div',{class:'report-legend'});
+  chart.series.forEach((s,i)=>{
+    const color=colors[i];
+    add('polyline',{points:s.values.map((v,j)=>[x(j),y(v)].join(',')).join(' '),
+      stroke:color,'stroke-width':2,fill:'none','stroke-dasharray':i%2?'5 3':'none'});
+    s.values.forEach((v,j)=>add('circle',{cx:x(j),cy:y(v),r:2.6,fill:color}));
+    legend.appendChild(el('span',{style:'color:'+color,text:s.name}));
+  });
+  plot.append(svg,legend,el('details',{},[
+    el('summary',{text:'查看数据'}),
+    renderTable({headers:['Panel',...chart.series.map(s=>s.name)],rows:chart.x_labels.map((label,i)=>
+      [label,...chart.series.map(s=>s.values[i]+chart.unit)])})
+  ]));
+  return plot;
+}
+
+function reportCard(r) {
+  const project = state.projects.find(p=>p.id===r.project_id);
+  const details = [];
+  if (r.summary && r.summary!==r.tldr) details.push(markdown(r.summary));
+  if (r.next_action) details.push(el('p',{class:'report-next',text:'下一步 · '+r.next_action}));
+  for (const chart of r.charts) details.push(reportChart(chart));
+  return el('article',{class:'report-item'},[
+    el('div',{class:'report-meta'},[
+      el('span',{class:r.read_at == null ? 'badge tone-accent' : '',text:r.read_at == null ? '未读汇报' : '已读汇报'}),
+      el('span',{text:project?.name || r.project_id}),
+      el('time',{text:dashboardTime(r.received_at)})
+    ]),
+    el('h3',{text:r.title}),
+    r.tldr ? el('p',{class:'report-lead',text:r.tldr}) : null,
+    details.length ? replyDisclosure('report:'+r.id,el('summary',{text:r.charts.length ?
+      '查看详情 · '+r.charts.length+' 张图' : '查看详情'}),details,Boolean(state.search.trim())) : null,
+    r.read_at == null ? el('button',{type:'button',class:'btn ghost report-read',text:'标为已读',onclick:async e=>{
+      const button=e.currentTarget;
+      button.disabled=true;
+      try {
+        await api('/api/reports/'+r.id+'/read',{method:'POST'});
+        await loadOverview();
+      } catch {
+        button.disabled=false;
+        showToast('未能确认已读状态，正在刷新汇报');
+        await loadOverview().catch(()=>{});
+      }
+    }}) : null
+  ]);
+}
+
+function showReports(allProjects=false) {
+  state.decisionFilter='reports';
+  state.search='';
+  if (allProjects) selectProject('all');
+  else renderMain();
+  loadOverview().catch(()=>showToast('汇报加载失败，请刷新'));
+}
+
+function renderReports(content, scoped) {
+  const history=state.decisionFilter==='reports';
+  const query=searchText(state.search.trim());
+  const matching=scoped.filter(r=>(history || r.read_at==null) &&
+    (!query || [r.title,r.task_id,r.tldr,r.summary,r.next_action,...r.charts.map(c=>c.title)]
+      .some(s=>searchText(s).includes(query))));
+  const globalUnread=state.reports.filter(r=>r.read_at==null).length;
+  if (globalUnread>scoped.filter(r=>r.read_at==null).length ||
+      (globalUnread && !history && state.decisionFilter!=='all')) {
+    content.appendChild(el('button',{class:'btn answer-notice',type:'button','data-report':'notice',
+      text:'全部项目有 '+globalUnread+' 条未读汇报 · 查看',onclick:()=>showReports(true)}));
+  }
+  if (!history && state.decisionFilter!=='all') return;
+  if (!matching.length) {
+    if (history) content.appendChild(el('div',{class:'empty-state',text:'暂无匹配的汇报。'}));
+    return;
+  }
+  const box=el('section',{class:'report-list','data-report':'list'});
+  if (!history) box.appendChild(el('button',{class:'report-index',type:'button',onclick:()=>showReports()},[
+    el('span',{text:'重要汇报 · '+matching.length+' 条未读'}),el('span',{text:'查看全部 →'})
+  ]));
+  for (const r of history || query ? matching : matching.slice(0,1)) box.appendChild(reportCard(r));
+  content.appendChild(box);
 }
 
 function renderAnswerCard(reply) {
@@ -2673,7 +2787,9 @@ function renderMain() {
     if (proj.hub_link) meta.appendChild(el('a', {href: proj.hub_link, text: '打开 Hub ↗'}));
     if (proj.side_chat_link) meta.appendChild(el('a', {href: proj.side_chat_link, text: `${proj.side_chat_name} ↗`}));
   } else {
-    meta.appendChild(el('span', {text: `共 ${state.projects.length} 个项目 · ${state.allDecisions.length} 项待决`}));
+    const reportCount=state.reports.filter(r=>r.read_at==null).length;
+    meta.appendChild(el('span', {text: `共 ${state.projects.length} 个项目 · ${state.allDecisions.length} 项待决`+
+      (reportCount ? ` · ${reportCount} 条未读汇报` : '')}));
   }
 
   for (const btn of $('main-tabs').querySelectorAll('.tab')) {
@@ -2726,10 +2842,13 @@ function renderMain() {
 
   if (state.activeTab === 'decisions') {
     let list = proj ? state.allDecisions.filter(c => c.project_id === proj.id) : state.allDecisions;
+    const reports=state.reports.filter(r=>!proj || r.project_id===proj.id);
+    const reportCount=reports.filter(r=>r.read_at==null).length;
     const allReplies = [...state.answers, ...(state.progress?.answers || [])];
     const unread = allReplies.filter(r => !r.read_at && (!proj || r.project_id === proj.id));
     const filters = [
-      ['all', `全部 (${list.length})`],
+      ['all', `全部 (${list.length+reportCount+unread.length})`],
+      ['reports', reportCount ? `汇报 · ${reportCount} 未读` : '汇报'],
       ['answers', unread.length ? `回复 · ${unread.length} 未读` : '回复'],
       ['submittable', `可提交 (${list.filter(c => !c.read_only && (!c.submission || ['conflict','failed_before_send'].includes(c.submission.status))).length})`],
       ['read_only', `仅预览 (${list.filter(c => c.read_only).length})`],
@@ -2740,6 +2859,7 @@ function renderMain() {
       class: `pill ${state.decisionFilter === id ? 'active' : ''}`,
       text: label,
       onclick: () => {
+        if (id==='reports') return showReports();
         state.decisionFilter = id;
         renderMain();
         if (id === 'answers') { loadAnswers(); loadOverview().catch(() => {}); }
@@ -2749,10 +2869,15 @@ function renderMain() {
       class: 'search-input',
       type: 'search',
       value: state.search,
-      placeholder: '搜索工单、决定或追问回复',
+      placeholder: '搜索工单、决定、汇报或回复',
       oninput: e => { state.search = e.target.value; renderMain(); }
     }));
 
+    const unavailable=state.projects.filter(p=>(p.report_error || p.sync_error) && (!proj || p.id===proj.id));
+    if (unavailable.length) content.appendChild(el('div',{class:'card tone-warning',role:'status',
+      text:unavailable.map(p=>p.name).join('、')+' 的汇报同步异常，可能缺少最新消息。'}));
+    renderReports(content,reports);
+    if (state.decisionFilter==='reports') return;
     const history = state.decisionFilter === 'answers';
     const unreadCount = allReplies.filter(r => !r.read_at).length;
     if (unreadCount > unread.length || (unread.length && !history && state.decisionFilter !== 'all')) {

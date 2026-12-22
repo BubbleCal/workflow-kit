@@ -187,6 +187,10 @@ function trimInboxForSnapshot(inbox) {
   if (!isPlainObject(inbox)) return inbox;
   return {
     schema_version: inbox.schema_version ?? 2,
+    ...(inbox.web_reports !== undefined ? {web_reports: inbox.web_reports} : {}),
+    ...(Array.isArray(inbox.recent_completions) ? {
+      recent_completions: inbox.recent_completions.filter(r => r?.authenticated_intake === true)
+    } : {}),
     updated_at: inbox.updated_at ?? null,
     active_item: inbox.active_item ?? null,
     active_batch: Array.isArray(inbox.active_batch) ? inbox.active_batch : [],
@@ -401,7 +405,7 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     'import json, os, sys',
     'MAX_BYTES = 8 * 1024 * 1024',
     'MAX_POLICY_BYTES = 2 * 1024 * 1024',
-    'INBOX_KEYS = ("schema_version", "updated_at", "active_item", "active_batch", "open_decisions", "pending_completions")',
+    'INBOX_KEYS = ("schema_version", "updated_at", "active_item", "active_batch", "open_decisions", "pending_completions", "web_reports")',
     'specs = json.load(sys.stdin)',
     'out = {}',
     'for s in specs:',
@@ -442,7 +446,10 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     '            bad = True',
     '        if bad:',
     '          rec[k] = None; rec[k + "_err"] = "invalid_inbox_structure"; continue',
+    '        recent = data.get("recent_completions")',
     '        data = {ik: data.get(ik) for ik in INBOX_KEYS if ik in data}',
+    '        if isinstance(recent, list):',
+    '          data["recent_completions"] = [r for r in recent if isinstance(r, dict) and r.get("authenticated_intake") is True]',
     '      elif k == "dashboard_config":',
     '        if not isinstance(data, dict):',
     '          rec[k] = None; rec[k + "_err"] = "not_object"; continue',
@@ -460,7 +467,17 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     '    except Exception:',
     '      rec[k] = None; rec[k + "_err"] = "parse_error"',
     '  out[s["id"]] = rec',
-    'sys.stdout.write(json.dumps(out))'
+    // Protect the decision and receipt path from an oversized report backlog.
+    'encoded = json.dumps(out, separators=(",", ":"))',
+    'if len(encoded) > 6 * 1024 * 1024:',
+    '  for rec in out.values():',
+    '    inbox = rec.get("inbox")',
+    '    if isinstance(inbox, dict) and (inbox.get("recent_completions") or inbox.get("web_reports")):',
+    '      inbox.pop("recent_completions", None)',
+    '      inbox.pop("web_reports", None)',
+    '      inbox["report_error"] = "report_backlog_oversized"',
+    '  encoded = json.dumps(out, separators=(",", ":"))',
+    'sys.stdout.write(encoded)'
   ].join('\n');
   const remotePyB64 = Buffer.from(remotePy, 'utf8').toString('base64');
   const remoteCmd = `python3 -c "import base64;exec(base64.b64decode('${remotePyB64}'))"`;

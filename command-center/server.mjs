@@ -1,3 +1,4 @@
+import {visibleReports, markReportRead} from './material-reports.mjs';
 import {randomUUID, timingSafeEqual} from 'node:crypto';
 import {existsSync, readFileSync, statSync} from 'node:fs';
 import http from 'node:http';
@@ -544,7 +545,10 @@ export function createCommandCenterServer({
       const items = [];
       const allDecisions = [];
       const answers = [];
+      const reports = [];
+      const history = urlObj.searchParams.get('report_history') === '1';
       for (const p of projects) {
+        reports.push(...visibleReports(p,store,{history}));
         const snap = store.getProjectOverviewRow(p.id);
         const {cards, unread} = decisionFeed(p, snap, store);
         allDecisions.push(...cards);
@@ -557,6 +561,7 @@ export function createCommandCenterServer({
           hub_link: p.environment_id && p.hub_thread_id ? `t3-thread://v2/${p.environment_id}/${p.hub_thread_id}` : null,
           side_chat_name: p.side_chat_group_name ?? `${p.name} Chats`,
           side_chat_link: p.environment_id && p.side_chat_thread_id ? `t3-thread://v2/${p.environment_id}/${p.side_chat_thread_id}` : null,
+          report_error: snap?.inbox?.report_error ?? null,
           pending_count: cards.length,
           submittable_count: submittableCount,
           has_dashboard: Boolean(snap?.has_dashboard),
@@ -573,6 +578,7 @@ export function createCommandCenterServer({
         oauth_configured: Boolean(oauthManager && oauthManager.defaultMcpUrl),
         projects: items,
         all_decisions: allDecisions,
+        reports: reports.sort((a,b)=>b.received_at-a.received_at),
         progress: progress.view({history: urlObj.searchParams.get('progress_history') === '1'}),
         answers: answers.sort((a, b) => b.answered_at - a.answered_at),
         waiting_summary: buildCompactWaitingSummary(projects, store)
@@ -718,6 +724,13 @@ export function createCommandCenterServer({
     if (req.method === 'GET' && pathname === '/api/answers') {
       const answers = projects.flatMap(p => store.listAnswers(p.id, {includeRead: true}));
       sendJson(res, 200, {answers: answers.sort((a, b) => b.answered_at - a.answered_at)}, req);
+      return;
+    }
+
+    const reportRead = pathname.match(/^\/api\/reports\/([a-f0-9-]{36})\/read$/);
+    if (req.method === 'POST' && reportRead) {
+      const ok = markReportRead(projects,store,reportRead[1]);
+      sendJson(res, ok ? 200 : 404, {ok});
       return;
     }
 

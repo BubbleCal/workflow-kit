@@ -2552,3 +2552,28 @@ button.dash-info { color: var(--muted); font-size: 12px; }
   font-size: 14px;
 }
 .concern-ack input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--primary); }
+
+/* Reports are informational. No selectable options or submit controls. */
+.report-list { display:grid; gap:12px; min-width:0; margin-bottom:16px }
+.report-index { display:flex; align-items:center; justify-content:space-between; width:100%; text-align:left; padding:10px 14px; min-height:44px; font-size:14px; font-weight:650; color:var(--accent); border:1px solid var(--border); background:var(--accent-soft); border-radius:12px; cursor:pointer }
+.report-item { position:relative; background:var(--surface); padding:16px 18px; border:1px solid var(--border); border-radius:14px; overflow-wrap:anywhere; min-width:0; line-height:1.6 }
+.report-meta,.report-legend { display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap; color:var(--muted); font-size:13px }
+.report-item h3 { margin:10px 0 4px; font-size:17px; line-height:1.45 }
+.report-lead { margin:4px 0 10px; color:var(--text); font-size:15px; max-width:72ch }
+.report-item .reply-disclosure { margin:6px 0; background:transparent; border:0; padding:0 }
+.report-item summary { cursor:pointer; padding:10px 0; font-weight:600; color:var(--accent); font-size:14px }
+.report-item .md,.report-next { max-width:78ch; font-size:15px; line-height:1.75 }
+.report-next { border-left:3px solid var(--accent); padding:4px 12px }
+.report-chart { margin:18px 0 6px; max-width:660px; font-size:14px; font-weight:600 }
+.report-chart svg { width:100%; display:block; margin-top:8px; font:11px var(--font); fill:var(--muted) }
+.report-legend { font-size:12px }
+.report-legend span::before { content:'● '; }
+.report-item .report-read { min-height:44px; margin-top:4px }
+@media (min-width:680px) {
+  .report-item .report-read { position:absolute; right:14px; top:8px }
+  .report-meta { padding-right:112px }
+}
+@media (max-width:679px) {
+  .report-item { padding:13px; }
+  .report-item .report-read { width:100% }
+}
