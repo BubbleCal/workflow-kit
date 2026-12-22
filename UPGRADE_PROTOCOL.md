@@ -35,6 +35,13 @@ including a partial upgrade. Then replan for the current version. Unchosen
 migrations retain their normal applicability. Never translate a prior number
 through the newer menu.
 
+For `2026-12-22-independent-quality-challenge`, wire the actual dispatch,
+owner, reviewer and acceptance instructions following [the installed steps](QUALITY_PLAYBOOK.md#installed-workflow).
+Activation sets the installation cutover time once. Verify an old owner's
+normal path, a new assignment with missing evidence, and a compared revision.
+Keep local gate modes and older decision menus. No migration grants permission
+to run extra agents, mutate existing decisions or change external systems.
+
 ## Structured Upgrade Manifest (`UPGRADE_MIGRATIONS.json`)
 
 Every notable workflow update is registered in [UPGRADE_MIGRATIONS.json](UPGRADE_MIGRATIONS.json) with:

@@ -130,7 +130,8 @@ test('upgrade-plan reads manifest from targetCommit via git show, deduplicates b
     '2026-12-08-velocity-prepush-and-two-step-gate2',
     '2026-12-13-hub-inbox-clarity',
     '2026-12-14-hub-inbox-batch-cards',
-    '2026-12-22-quality-playbook'
+    '2026-12-22-quality-playbook',
+    '2026-12-22-independent-quality-challenge'
   ]);
   assert.ok(plan1.inbox_handoff);
   assert.equal(preflightHandoff(plan1.inbox_handoff.payload, {taskType: 'exempt'}).ok, true);
@@ -601,5 +602,22 @@ test('pre-playbook finalized partial receipts release old menus while new same-c
       assert.equal(planUpgrade(instanceRoot,options).should_notify,false);
       assert.throws(()=>recordUpgrade(instanceRoot,{notified_commit:targetCommit},options),/pending upgrade menu/);
     }
+  }
+});
+
+test('independent proposal rollout is an explicit scoped choice with an activation timestamp', t=>{
+  const id='2026-12-22-independent-quality-challenge';
+  for(const profile of ['code','general']) {
+    const {instanceRoot,writeProof}=makeInstance(t,{profile,features:{quality_playbook:{enabled:true},review_gate:{mode:'off'}}});
+    const plan=planUpgrade(instanceRoot);
+    assert.ok(plan.decision_required.some(m=>m.id===id));
+    const before=Date.now();
+    recordUpgrade(instanceRoot,{source_message_id:'accept-quality',verbatim_text:'1',native_proof:writeProof('accept-quality','1'),
+      applied:[{id,chosen_option:'1'}]});
+    const cfg=JSON.parse(readFileSync(join(instanceRoot,'t3-workflow.json'),'utf8'));
+    assert.equal(cfg.features.quality_challenge.enabled,true);
+    assert.ok(Date.parse(cfg.features.quality_challenge.enabled_at)>=before);
+    assert.equal(cfg.features.review_gate.mode,'off');
+    assert.deepEqual(planUpgrade(instanceRoot).applicable_ids,plan.applicable_ids.filter(x=>x!==id));
   }
 });

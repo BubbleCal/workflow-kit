@@ -391,6 +391,43 @@
           }
         }
       ]
+    },
+    {
+      "id": "2026-12-22-independent-quality-challenge",
+      "introduced_in": "0.11.0",
+      "title": "Require an independent proposal and a comparison on real tasks",
+      "mode": "decision_required",
+      "summary": "Register new assignments, compare a different mechanism before choosing, test it on a held-back case and check evidence at delivery. Preserve existing review and approval modes.",
+      "when": {
+        "not_feature_enabled": "quality_challenge"
+      },
+      "apply_steps": [
+        "Wire the owner launch and acceptance instructions in QUALITY_PLAYBOOK.md. Set the activation time at installation and preserve existing owner receipts."
+      ],
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Adopt proactive quality checks in existing task steps",
+          "effect": {
+            "features": {
+              "quality_playbook": {
+                "enabled": true
+              },
+              "quality_challenge": {
+                "enabled": true
+              }
+            }
+          }
+        },
+        {
+          "id": "2",
+          "label": "Keep current task quality policy",
+          "effect": {
+            "decline": true
+          }
+        }
+      ]
     }
   ]
 }

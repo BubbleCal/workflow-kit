@@ -1,3 +1,4 @@
+import {challengeEnabled,qualityAcceptance} from './quality-challenge.mjs';
 import {domainProfile, decisionGates, roleBindings} from './domain-profile.mjs';
 import {originalSourceIndex} from './policy-store.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -89,7 +90,12 @@ export class T3NativeLedger {
     if(i.source_task_id)need(parent?.owner&&parent.data.project_id===this.config.project_id&&!Object.values(this.roles).includes(parent.owner.thread_id),'Followup admission requires a bound original owner in this project');
     const source=human(i.native_proof,{threads:[parent?parent.owner.thread_id:this.roles.main],project_id:this.config.project_id,excluded:this.config.authority?.agent_authored_message_ids??[],message_id:i.source_message_id,text:i.verbatim_text});
     const data={title:i.title??i.objective,objective:i.objective,requirements:i.requirements,constraints:i.constraints??[],project_id:i.project_id,workspace:i.workspace,source,...(parent?{source_task_id:parent.task_id}:{})};
-    const old=this.task(i.canonical_key);if(old){const comparable=v=>({...v,source:{...v.source,evidence_ref:null}});need(hash(comparable(old.data))===hash(comparable(data)),'Existing task contract is immutable; discuss a scoped amendment');return {created:false,task:old};}
+    const old=this.task(i.canonical_key);
+    if (challengeEnabled(this.config) && (!old || old.data.quality_tier)) {
+      data.quality_tier=i.quality_tier ?? old?.data.quality_tier;
+      need(['routine','standard','high_value','product'].includes(data.quality_tier),'Assign quality_tier at intake');
+    }
+    if(old){const comparable=v=>({...v,source:{...v.source,evidence_ref:null}});need(hash(comparable(old.data))===hash(comparable(data)),'Existing task contract is immutable; discuss a scoped amendment');return {created:false,task:old};}
     return this.insertTask(i.canonical_key,data);
   });}
   registerReview(i){return this.atomic(()=>{
@@ -141,7 +147,7 @@ export class T3NativeLedger {
     const review={kind:i.review_kind,read_only:true,target_url:target.href,candidate_id:i.candidate_id,candidate_version:c.version,source_url:c.source_url,request_evidence_ref:i.request_evidence_ref,request_text:i.request_text??null,
       ...(i.review_kind==='pull_request'?{follow_up:{after:'authorized_comment_or_request_changes_without_approval',owner:'original_thread',wait:'native_PR_watch',events:['renewed_review_readiness','reply_to_own_feedback'],consume_existing_replies_first:true,feedback_send_completes_review:false,auto_settle:'Never',readiness_only_wake_guaranteed:false}}:{})};
     const objective=`Review ${target.href} and report evidence-backed findings and recommendations to Yang in this task's own conversation`;
-    return this.insertTask(key,{title:i.title??objective,objective,requirements:['Read the current target and relevant context','Deliver a substantive summary, findings, tradeoffs and recommendations in the original owner thread','Ask Yang in the owner thread before any approve, external feedback or follow-up implementation'],constraints:['Read-only assessment only; do not edit product code or the reviewed document','Do not approve, comment, publish, merge or implement without separate human authority','Use one independent ordinary task conversation; Discovery cannot execute this review'],project_id:this.config.project_id,workspace:this.config.project_root,source,review});
+    return this.insertTask(key,{...(challengeEnabled(this.config)?{quality_tier:'routine'}:{}),title:i.title??objective,objective,requirements:['Read the current target and relevant context','Deliver a substantive summary, findings, tradeoffs and recommendations in the original owner thread','Ask Yang in the owner thread before any approve, external feedback or follow-up implementation'],constraints:['Read-only assessment only; do not edit product code or the reviewed document','Do not approve, comment, publish, merge or implement without separate human authority','Use one independent ordinary task conversation; Discovery cannot execute this review'],project_id:this.config.project_id,workspace:this.config.project_root,source,review});
   });}
   bind(i){return this.atomic(()=>{
     const task=this.task(i.task_id),r=nativeRead(i.native_proof),t=r.thread;
@@ -165,6 +171,13 @@ export class T3NativeLedger {
     if(data.next_action_at)need(Number.isFinite(Date.parse(data.next_action_at))&&/(Z|[+-]\d\d:\d\d)$/.test(data.next_action_at),'Next action time needs an explicit timezone');
     const old=this.db.prepare('SELECT * FROM task_reports WHERE report_key=?').get(i.report_key);
     if(old){const {native_evidence_ref,...prior}=JSON.parse(old.data);need(old.task_id===task.task_id&&hash(prior)===hash(data),'Owner report key is immutable');return {recorded:false,task:this.task(task.task_id)};}
+    if(i.outcome==='complete' && challengeEnabled(this.config)){
+      const result=qualityAcceptance(this.root,this.config,{
+        owner_thread_id:task.owner.thread_id,task_id:task.task_id,quality_tier:i.quality_tier,
+        quality_revision:i.quality_revision,quality_result:i.quality_result,head_sha:i.head_sha
+      },{createdAt:task.created_at,registeredTier:task.data.quality_tier});
+      need(result.ok,'Quality evidence required: '+(result.errors||[]).join(', '));
+    }
     this.db.prepare('INSERT INTO task_reports VALUES (?,?,?)').run(i.report_key,task.task_id,encode({...data,native_evidence_ref:i.native_proof.evidence_ref}));
     this.db.prepare('UPDATE tasks SET state=? WHERE task_id=?').run(i.outcome==='complete'?'reported_complete':i.outcome,task.task_id);
     return {recorded:true,task:this.task(task.task_id),business_acceptance:false};

@@ -1006,6 +1006,9 @@ export function recordUpgrade(instanceRoot, record, {migrationsPath = DEFAULT_MI
     for (const {entry, spec, chosenOpt, auth} of verifiedAppliedEntries) {
       if (isPlainObject(chosenOpt.effect?.features)) {
         features = mergeFeatures(features, chosenOpt.effect.features);
+        if (chosenOpt.effect.features.quality_challenge?.enabled) {
+          features.quality_challenge = {enabled:true, enabled_at:now};
+        }
       }
       const row = {
         id: spec.id,

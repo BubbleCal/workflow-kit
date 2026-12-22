@@ -29,6 +29,11 @@ function validateFeatures(features, roles) {
   if (features === undefined) return;
   if (!isPlainObject(features)) throw Error('features must be an object');
 
+  if (features.quality_challenge !== undefined &&
+      (!isPlainObject(features.quality_challenge) || typeof features.quality_challenge.enabled !== 'boolean')) {
+    throw Error('features.quality_challenge.enabled must be a boolean');
+  }
+
   if (features.quality_playbook !== undefined &&
       (!isPlainObject(features.quality_playbook) || typeof features.quality_playbook.enabled !== 'boolean')) {
     throw Error('features.quality_playbook.enabled must be a boolean');
@@ -138,6 +143,9 @@ export function initInstance(root, spec, {requiredProfile = null} = {}) {
     hub_inbox_batch_cards: {enabled: true, batch_size: 3, auto_top_up: true},
     ...config.features
   };
+  config.features.quality_challenge = config.features.quality_playbook.enabled &&
+    config.features.quality_challenge?.enabled !== false
+    ? {enabled:true, enabled_at:new Date().toISOString()} : {enabled:false};
   validateSetupInterview(config.setup_interview);
 
   const db = 't3-workflow.sqlite', inbox = 'decision-inbox.json', manifest = 't3-workflow.json';

@@ -7,14 +7,15 @@ A reviewer must be able to see what improved and what the choice costs.
 ## Short instruction for project entry points
 
 <!-- quality-defaults:start -->
-Treat the first correct result as a candidate. Keep narrow fixes lightweight.
-For open-ended work set a concrete success test, hard constraints and one or
-two priorities. Compare a minimal change, a first-principles design and an
-ambitious alternative under the same constraints. Choose one and explain the
-tradeoff. Seek an independent alternative for high-impact or product work.
-Review correctness and excellence separately. Use the result, refine the
-weakest part, recheck it and explain when further work stops paying off.
-Apply the installed project's quality playbook, review mode and permissions.
+Before committing to an open-ended solution, proactively propose a stronger
+alternative, even if the user supplied a workable approach. Challenge one
+expensive assumption. Name the operation, state, user step or risk you can
+eliminate. Predict where the alternative wins and where it loses. Respect
+explicit scope and keep narrow fixes small. For consequential work, get an
+independent idea from the neutral problem before showing the owner plan.
+Compare both on the same real case and on a second case held back from the
+proposal. Adopt the winner, refine it and verify again. Explain the decisive
+evidence and remaining cost. Follow local quality checks and approval rules.
 <!-- quality-defaults:end -->
 
 ## Dispatch
@@ -57,16 +58,26 @@ closed gates, changing pending cards or repeating valid experiments.
    limits on coding and benchmarks. Discard infeasible paths with a reason.
    Pick one direction, say why each other one loses, and name the cost accepted.
    Combine mechanisms only when the result beats each on the same criteria.
-3. For high_value and product work obtain an independent alternative. When
-   permitted and worth the cost, give a separate allowed Worker the neutral
-   brief in parallel, with no preferred solution or shared drafts. A fresh
-   Gate 1 reviewer's independent design can serve this purpose. Keep one
-   accountable owner. Never create a duplicate task or use a reserved reviewer
-   as a helper. When independent help is unavailable, compare a concrete
-   external or prior independent design and disclose the limitation.
+3. For high_value and product work obtain **one independent proposal before
+   the owner commits to a design**. Give a permitted independent Worker or
+   the domain Critic only the generated challenger object. No shared draft,
+   owner preference, proposed diff, solution path or held-back example.
+   The owner records the returned proposal and its source. The independent
+   participant does not write to the instance. Do not repurpose a reserved
+   Gate reviewer for proposal generation. If helpers are unavailable or
+   prohibited, test a concrete independently developed reference design and
+   state the limitation. Never call self-critique independent review.
+4. Set a small exploration budget in the original plan. One mechanism,
+   one deciding check and one held-back case usually suffice. Prefer a
+   counterexample or a sketch over a second implementation. When the proposal
+   and baseline are equivalent, ask what could be removed or borrow a
+   different mechanism from a comparable system. Never invent a straw man.
+   If the original is still strongest, keep it and say what could overturn it.
 
 ## Review without anchoring
 
+The pre-design proposal above is separate from the formal review verdict.
+Run formal Gate 1 where configured only after design evidence is ready.
 Start the first applicable reviewer or Critic with only the original need,
 constraints, success test and priorities. Give a neutral path for the second
 step. The reviewer records their own solution and failure test **before**
@@ -114,27 +125,108 @@ reason, material compromise and remaining limitation in normal delivery.
   change the recommendation, uncertainty and the cost of being wrong.
   Keep the domain's Critic, approval and execution boundaries intact.
 
-## Working evidence
+## Make the alternative compete
 
-Use the existing private task report. High_value and product owners run the
-following from the kit with one small JSON brief. Standard work may reuse
-the checker. Run design before Gate 1 or choosing a direction, and delivery
-before Step 2A or equivalent acceptance. Bind delivery to the actual staged
-tree, report revision or artifact digest supplied independently by the
-reviewer. Recheck changed artifacts. Step 2B retains exact-head verification.
-A clean structural check grants no approval and cannot establish truth.
+Do this before accepting the first feasible direction. A user request for a
+specific implementation remains binding. If an alternative exceeds scope,
+present the opportunity and its evidence without silently expanding the task.
+An owner should bring Yang a better choice without waiting to be asked.
+
+| Domain | Candidate to beat | Move worth trying | Concrete disqualifier |
+| --- | --- | --- | --- |
+| UI | Add another dashboard filter | Show the next authorized intervention next to the blocker, without navigation | A paused task looks actionable, or a long name hides the reason |
+| Code | Retry a timed-out mutation | Eliminate a second send right with a durable transition | A crash after the first effect can still create a duplicate |
+| Performance | Tune request concurrency | Remove a read or pass using information already in memory | The tail regresses under production concurrency at the same recall |
+| Research | Repeat the strongest consensus | Explain the evidence under a contrary hypothesis or the no-action case | Independent primary evidence rules the alternative out |
+
+For example, a mobile queue may be asynchronous while two large submitted
+cards still push the next task off screen. Try compact, expandable receipt
+rows. Compare time to next action and a held-back case with an uncertain
+delivery. Preserve visible recovery controls if collapsing that case hides
+risk. The useful innovation is removing work from the user's path.
+
+Report the result as a short decision. State the new idea, the decisive
+observation and what was adopted or rejected. A proposal can improve the
+original by exposing a failure even if the alternative loses. Do not require
+novelty, a numerical win or an extra approval.
+
+## Installed workflow
+
+For instances with `features.quality_challenge.enabled`, the owner uses the
+following commands from the kit. Hub and Discovery include the absolute kit
+and instance paths, original scope, tier, success test and canonical task ID
+in each dispatch, including direct requests and follow-ups. The owner runs
+start after binding and before designing. Use the same task ID and original
+owner thread ID on every step. When registering a native task include
+`quality_tier`. Keep one canonical owner. Do not change role permissions.
 
 ```sh
-node workflow.mjs t3 quality-check --stage brief --file "$report"
-node workflow.mjs t3 quality-check --stage design --file "$report"
-node workflow.mjs t3 quality-check --stage delivery --file "$report" --revision "$artifact"
+qcheck() { node workflow.mjs t3 quality-check --instance "$instance" "$@"; }
+qcheck --stage start --file intake.json
+qcheck --stage challenge --file independent.json
+qcheck --stage design --file plan.json
+qcheck --stage delivery --file report.json --revision "$artifact"
+qcheck --stage acceptance --file handoff-fields.json
+node workflow.mjs t3 quality-summary --instance "$instance"
 ```
 
-Only share the neutral `brief` projection first. Check it for hints and private
-data. The command reads one local file and reports missing fields. Keep each
-value short. Evidence can point to existing results. Reviewers open and check
-the references. Use the primary domain for the checker and apply all relevant
-checks above. Example with synthetic UI observations follows.
+- **Start** uses `task_id`, `owner_thread_id`, `tier`, `domain`, `problem` and
+  `floor`. Add `target` and `priorities` for non-routine work and `failure_case`
+  for high_value or product. Share **only** the returned `challenger` object
+  after checking for sensitive text or hints in the question itself.
+- **Routine** ends here with the normal focused verification. **Standard**
+  compares mechanisms inline. Include `quality_result` in the final handoff
+  with the alternative, decisive observation and tradeoff. No additional
+  files or helpers for either tier. Use `--file -` for JSON on stdin.
+- **Challenge** for high_value and product uses the IDs, `brief_id`,
+  `source_kind` (worker, critic or reference), `source_ref` and the answer's
+  `assumption`, `mechanism`, `prediction`, `cost`, `test` and `loses_if`.
+  References require `limitation`. Select the held-back case independently.
+  Freeze the proposal before revealing the plan. Keep reference evidence
+  available for inspection. Do not fabricate a challenger or measurements.
+- **Design** extends intake with the three options, choice, why, tradeoff and
+  domain fields below, plus `comparison_method` and `held_back_case`. Declare
+  the baseline, common inputs and what would switch the choice. A changed
+  design must pass this stage again. Respect pre-coding and benchmark gates.
+- **Delivery** extends design with the evidence below. Use the exact recorded
+  mechanism in `independent_alternative`. Add `trial` with `owner_result`,
+  `challenger_result`, `held_back_result`, `decision` (adopt, retain or combine),
+  `effect` (changed, failure_found or confirmed), `decision_reason` and
+  `evidence_ref`. Combining requires `combination_result` versus both parents.
+  Use measured results or clearly labeled qualitative evidence. If a safe
+  comparison is impossible, report the gap through the existing decision or
+  blocker route. Never authorize production experiments via these checks.
+- **Acceptance** checks the IDs and `quality_revision` or `head_sha` (equal if
+  both present). Include the revision in completion and review_ready handoffs.
+  Run delivery again for the final verified head when the staged tree becomes
+  a commit. A report may use its immutable artifact digest. The reviewer or
+  domain lead checks the actual revision, sources, independence and substance.
+  In off mode the owner performs that verification. The normal handoff CLI
+  and native complete report check this evidence automatically. Use standalone
+  acceptance for direct work or domain paths without engineering preflight.
+  A structural pass alone grants no authority.
+- **Feedback** is optional after a known user outcome. Use the same IDs,
+  revision, `source_ref`, boolean `first_pass`, integer `rework_rounds` and
+  optional `extra_minutes`, `extra_tokens` in `--stage feedback`. Record one
+  observation per assignment. Summaries count assignments by tier and domain,
+  separating proposal outcomes from user outcomes. Unknown costs have zero
+  samples. No new scheduled collection or publication.
+
+Records in `<instance>/quality-evidence/` are private and scoped to the project,
+owner and task. Identical repeats are safe. Start and challenge are immutable.
+Keep live identity distinct from a new task. A pre-cutover task with no record
+may use its verified native creation time. Never backdate a record or fill it
+from a completed review. Decisions, emergency blockers and routine exempt
+service chores keep their normal channels. Unresolved final handoffs must
+supply the instance path. Existing verification, CI and approval rules remain.
+
+## Standalone checks and base report example
+
+Without an instance, `quality-check --stage brief|design|delivery` still checks
+a file read-only. Use this for drafting and legacy work. It does not register
+a task or create a delivery receipt. The following synthetic UI example
+shows the base report. For recorded work extend it with the fields above.
+See [the runnable comparison](docs/quality-example.mjs) for the complete flow.
 
 ```json
 {

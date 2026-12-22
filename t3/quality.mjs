@@ -4,9 +4,9 @@ const tiers = ['routine', 'standard', 'high_value', 'product'];
 const domains = ['ui', 'code', 'performance', 'general'];
 const directions = ['conservative', 'first_principles', 'ambitious'];
 const record = x => x !== null && typeof x === 'object' && !Array.isArray(x);
-const normalize = s => s.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]+/gu, '');
+export const normalize = s => s.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]+/gu, '');
 const placeholder = /^(?:todo|tbd|pending|na|none|unknown|ok|pass|better|improved|balanced|tradeoff|更好|平衡|无|待定|待补|通过|已优化)$/u;
-const substantive = v => typeof v === 'string' && !!normalize(v) && !placeholder.test(normalize(v));
+export const substantive = v => typeof v === 'string' && !!normalize(v) && !placeholder.test(normalize(v));
 
 export function checkQuality(doc, {stage, revision} = {}) {
   if (!['brief', 'design', 'delivery'].includes(stage)) throw Error('Expected brief, design or delivery');

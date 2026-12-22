@@ -4,6 +4,12 @@ Standard task-level quality & architecture gate for every installed workflow ins
 
 ## Quality at the existing gates
 
+When independent challenges are enabled, require the owner to collect a
+blind proposal from a permitted independent source before design. This
+precedes Gate 1. Verify what the trial would falsify and how the held-back
+case differs. At delivery inspect both outcomes and what changed. A read-only
+reviewer never writes evidence or supplies a retroactive challenge.
+
 When [QUALITY_PLAYBOOK.md](QUALITY_PLAYBOOK.md) is in force, provide only
 the neutral brief and instructions for opening the plan in the first review
 prompt. Form an independent approach and failure test before reading the

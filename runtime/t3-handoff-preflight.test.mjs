@@ -375,12 +375,13 @@ links: https://github.com/example/repo/pull/99
     assert.equal(out.ok,true);
     assert.equal(process.exitCode,0);
 
-    // 4. Standard CLI with no t3-workflow.json anywhere -> preserves legacy pass (exit 0)
+    // 4. Without an instance, a completion has no reliable policy or enrollment scope.
     process.chdir(dirNoConfig);
     process.exitCode=0;
     await t3Main(['preflight-handoff','--file',join(dirNoConfig,'merged.txt')],{output:v=>{out=v;}});
-    assert.equal(out.ok,true);
-    assert.equal(process.exitCode,0);
+    assert.equal(out.ok,false);
+    assert.ok(out.blockers.some(b=>b.code==='quality_instance_required'));
+    assert.equal(process.exitCode,2);
   }finally{
     process.chdir(prevCwd);
     process.exitCode=prevExit;

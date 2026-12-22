@@ -98,6 +98,12 @@ validity/recall checks in benchmarks without replacing correctness CI. Reuse
 compatible available task-managed VMs and preserve resource/cleanup/access and
 product gates. Do not replay completed work just to change its recorded location.
 
+For `features.quality_challenge.enabled`, include the quality tier on new
+ledger registrations. Dispatch the [installed steps](QUALITY_PLAYBOOK.md#installed-workflow)
+to all owners including direct tasks. Register task and owner before design.
+Require an independent proposal before exposing the plan for high_value and
+product work. Check the actual outcome even when the original solution wins.
+
 For projects with `features.quality_playbook.enabled`, use
 [QUALITY_PLAYBOOK.md](QUALITY_PLAYBOOK.md) at intake, design and delivery.
 Hub, Discovery and direct owners carry the original goal, non-negotiable

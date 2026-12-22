@@ -23,6 +23,12 @@ Keep contracts, source provenance, human authority, policies and action receipts
 without treating a local recorded outcome/attention label as T3 state. Use the
 actual native controls. Preserve paused collectors and exact owner resumptions.
 
+Proactively find a stronger mechanism before committing to an open design.
+On enabled instances register the original assignment with `t3 quality-check
+--stage start --instance <root> --file <intake.json>`. For product and high-value
+work first solicit a blind challenge, then test both paths on a real case
+and a held-back case. Use the actual result to choose what to ship.
+
 Apply [QUALITY_PLAYBOOK.md](QUALITY_PLAYBOOK.md) to your own work and
 include it in new task briefs. Name the floor, the outcome to beat and the
 tradeoff. For open designs compare conservative, first-principles and ambitious

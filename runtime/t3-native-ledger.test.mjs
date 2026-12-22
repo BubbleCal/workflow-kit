@@ -255,3 +255,54 @@ test('sync_terminal reconciles settled/completed/cancelled tasks idempotently wi
   assert.throws(()=>runT3Ledger(f.root,{op:'sync_terminal',task_id:t1.task_id,state:'assigned',evidence_ref:ev}),/Terminal sync state/);
   assert.throws(()=>runT3Ledger(f.root,{op:'sync_terminal',task_id:t1.task_id,state:'settled',evidence_ref:join(f.root,'missing.json')}),/existing nonempty file/);
 });
+
+test('enrolled ledger tasks preserve assigned tier and block incomplete reports without affecting progress or earlier work',async t=>{
+  const {qualityStep}=await import('../t3/quality-challenge.mjs');
+  const f=fixture(t);
+  const features={quality_playbook:{enabled:true},quality_challenge:{enabled:true,enabled_at:'2026-01-01T00:00:00Z'}};
+  f.ledger.config.features=features;
+  assert.throws(()=>f.register(),/quality_tier/);
+  const task=f.ledger.register({...f.request,quality_tier:'standard',native_proof:f.human()}).task;
+  assert.equal(task.data.quality_tier,'standard');
+  assert.throws(()=>f.ledger.register({...f.request,quality_tier:'routine',native_proof:f.human()}),/immutable/);
+  f.bind(task.task_id);
+  const runId='reviewed';
+  const message={type:'assistant_message',messageId:'result',runId,text:'Reviewed the change',textTruncated:false};
+  const payload={task_id:task.task_id,expected_version:task.version,report_key:'report-1',outcome:'complete',
+    summary:message.text,evidence_refs:['report-file'],message_id:message.messageId,
+    native_proof:f.proof('owner',[message])};
+  writeFileSync(payload.native_proof.evidence_ref,JSON.stringify({thread:{projectId:'project',threadId:'owner'},
+    items:[message],recentRuns:[{runId,status:'completed'}]}));
+  assert.throws(()=>f.ledger.report(payload),/quality_start_required/);
+  assert.equal(f.ledger.report({...payload,report_key:'progress',outcome:'progress'}).recorded,true);
+  const doc={owner_thread_id:'owner',task_id:task.task_id,tier:'standard',domain:'code',problem:'Reduce duplication',
+    floor:'Keep behavior',priorities:['fewer states'],target:'Delete a shared flag'};
+  for(const changes of [{tier:'routine'},{owner_thread_id:'different'},{task_id:task.canonical_key}]){
+    assert.equal(qualityStep(f.root,f.ledger.config,{...doc,...changes},{stage:'start'}).ok,false);
+  }
+  assert(qualityStep(f.root,f.ledger.config,doc,{stage:'start'}).ok);
+  assert.throws(()=>f.ledger.report({...payload,quality_tier:'routine'}),/quality_tier_mismatch/);
+  assert.throws(()=>f.ledger.report(payload),/quality_result_required/);
+  const done={...payload,quality_result:'Use one guarded transition to prevent a double wake.'};
+  assert.equal(f.ledger.report(done).recorded,true);
+  assert.equal(f.ledger.report(done).recorded,false);
+});
+
+test('one-task owners cannot substitute a new ID and late-bound legacy owners keep the task creation date',async t=>{
+  const {qualityStep,qualityAcceptance}=await import('../t3/quality-challenge.mjs');
+  const f=fixture(t);
+  const old=f.register();
+  const config=f.ledger.config;
+  config.task_admission={independent_task_threads:true};
+  config.features={quality_challenge:{enabled:true,enabled_at:new Date(old.created_at+1).toISOString()}};
+  f.bind(old.task_id);
+  const oldFields={task_id:old.task_id,owner_thread_id:'owner'};
+  const unexpected=()=>{throw Error('The ledger must be authoritative for a bound task');};
+  assert.equal(qualityAcceptance(f.root,config,oldFields,{lookupOwner:unexpected}).mode,'existing_task');
+  const current=f.ledger.register({...f.request,canonical_key:'new-scope',quality_tier:'product',native_proof:f.human()}).task;
+  f.ledger.bind({task_id:current.task_id,thread_id:'new-owner',environment_id:'environment',native_proof:f.proof('new-owner')});
+  const unrelated={task_id:'PR-002',owner_thread_id:'new-owner',tier:'routine',domain:'code',problem:'Small change',floor:'Preserve behavior'};
+  assert.equal(qualityStep(f.root,config,unrelated,{stage:'start'}).ok,false);
+  assert.equal(qualityAcceptance(f.root,config,unrelated,{lookupOwner:unexpected}).ok,false);
+  assert.equal(qualityAcceptance(f.root,config,{...oldFields,owner_thread_id:'new-owner'}).ok,false);
+});

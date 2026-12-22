@@ -194,3 +194,18 @@ test('quality defaults also preserve gate2_only and an explicit playbook opt-out
     assert.equal(features.review_gate.mode,'gate2_only');
   }
 });
+
+test('independent challenge respects explicit opt-outs and does not accept backdated setup',async t=>{
+  const dir=makeTemp(t);
+  for(const [n,settings] of [{quality_playbook:{enabled:false}},{quality_challenge:{enabled:false}},
+    {quality_challenge:{enabled:true,enabled_at:'2000-01-01T00:00:00Z'}}].entries()){
+    const spec=baseSpec(),instance=join(dir,'quality-'+n),file=instance+'.json';
+    Object.assign(spec.features,settings);
+    writeFileSync(file,JSON.stringify(spec));
+    const before=Date.now();
+    await t3Main(['init','--instance',instance,'--file',file],{output:()=>{}});
+    const cfg=JSON.parse(readFileSync(join(instance,'t3-workflow.json'),'utf8'));
+    assert.equal(cfg.features.quality_challenge.enabled,n===2);
+    if(n===2) assert.ok(Date.parse(cfg.features.quality_challenge.enabled_at)>=before);
+  }
+});

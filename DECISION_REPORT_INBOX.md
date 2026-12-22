@@ -443,6 +443,13 @@ evidence in the instance and share only general rules and synthetic tests.
 
 ## Owner rules (Codex and Antigravity)
 
+- Carry [the registered assignment](QUALITY_PLAYBOOK.md#installed-workflow)
+  through Hub and Discovery dispatch. Use the instance path for final handoffs.
+  Check the real owner, task and quality tier at intake and preflight. Include
+  `quality_result` for standard work and `quality_revision` for high_value or
+  product. Give Yang a concise explanation of what better approach was tried
+  and why the evidence changed or upheld the choice. Keep working files private.
+
 - On [quality playbook](QUALITY_PLAYBOOK.md) projects, carry the success
   test into dispatch. At acceptance verify the actual outcome and material
   tradeoff. For high_value and product work verify the checked delivery brief
