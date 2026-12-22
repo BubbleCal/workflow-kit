@@ -1,4 +1,4 @@
-import {nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
+import {inDecisionStatus, ossQueue, nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
 
 // Upgrade only visible message text when Markdown arrives after the first render.
 let {blocks, markdown, plainMarkdown, replySections} = textRenderer;
@@ -14,6 +14,7 @@ const state = {
   csrfToken: null,
   selectedProject: 'all', // 'all' or project.id
   activeTab: 'decisions', // 'decisions' | 'dashboard' | 'submissions'
+  ossRepo: '',
   decisionFilter: 'all', // 'all' | 'submittable' | 'read_only' | 'in_flight'
   search: '',
   projects: [],
@@ -246,6 +247,7 @@ function showAuthGate() {
   stopNudges();
   state.batch = null;
   state.answers = [];
+  state.ossRepo = '';
   state.answerHistory = null;
   state.replyDisclosure.clear();
   closeMobileSidebar();
@@ -755,6 +757,7 @@ function selectProject(projectId, {scrollTop = true, skipIfSame = false} = {}) {
     return;
   }
   const reselect = state.selectedProject === projectId;
+  if (!reselect) state.ossRepo = '';
   state.selectedProject = projectId;
   state.waitingRequestSeq++;
   state.waitingLoading = state.waitingRefreshing = false;
@@ -1208,20 +1211,51 @@ function concernBody(reply) {
   ]);
 }
 
+function matchesDecision(c) {
+  const q = searchText(state.search.trim());
+  return !q || [c.title, c.tldr, c.task_id, c.event_key, c.sections, c.tables, c.source, c.options]
+    .some(field => searchText(JSON.stringify(field ?? '')).includes(q)) ||
+    c.replies?.some(r => replyMatches(r, q));
+}
+
+function repoSelectionKeys() {
+  if (!state.ossRepo || state.selectedProject !== 'oss') return null;
+  if (state.activeTab !== 'decisions') return new Set();
+  const cards = state.allDecisions.filter(c=>c.project_id === 'oss');
+  return new Set(ossQueue(cards,state.ossRepo,state.decisionFilter,matchesDecision).visible.map(cardKey));
+}
+
+function repoSelector({counts,total}) {
+  const options = [['', '全部仓库', total], ...[...counts.keys()].sort((a,b)=>a.localeCompare(b,'en'))
+    .map(name=>[name,name,counts.get(name)])];
+  return el('select', {
+    class:'filter-select repo-select' + (state.ossRepo ? ' active' : ''),
+    'aria-label':'按仓库筛选待决', onchange:e=>{
+      state.ossRepo = e.target.value;
+      renderMain();
+      window.scrollTo({top:0,behavior:'instant'});
+      $('toolbar').querySelector('.repo-select')?.focus({preventScroll:true});
+    }
+  }, options.map(([value,label,n]) => el('option',{value, selected:value===state.ossRepo, text:label+' ('+n+')'})));
+}
+
 // A new selection must explicitly acknowledge this exact concern. Questions
 // never spend or confer authority, including when an option provides context.
 function eligibleSelections() {
   const live = new Map(state.allDecisions.map(c => [cardKey(c),c]));
   const active = [], held = [];
+  const keys = repoSelectionKeys();
+  let hidden = 0;
   for (const [key,s] of state.selections) {
     if (state.posting.has(key)) continue;
+    if (keys && !keys.has(key)) { hidden++; continue; }
     const card = live.get(key);
     if (!card || card.read_only || card.presentation_digest !== s.presentation_digest ||
         (!noteIsQuestion(s.note,s.note_mode) &&
           ((card.recheck_id ?? null) !== (s.recheck_id ?? null) || (card.recheck_id && !card.recheck)))) held.push(s);
     else active.push(s);
   }
-  return {active,held};
+  return {active,held,hidden};
 }
 
 function decisionReplies(card) {
@@ -1362,6 +1396,7 @@ function renderAnswerCard(reply) {
   const project = state.projects.find(p => p.id === reply.project_id);
   const jump = (ask = false) => {
     state.decisionFilter = 'all';
+    state.ossRepo = '';
     state.search = '';
     const key = cardKey(reply);
     if (ask) {
@@ -1886,6 +1921,7 @@ function dashboardTime(ts) {
 }
 
 function openQueue(id, kind) {
+  state.ossRepo = '';
   Object.assign(state, queueScope(kind));
   selectProject(id);
 }
@@ -2534,6 +2570,7 @@ function renderWaitingCard(item) {
       text: `去待决中心 (${item.inbox_decisions?.length || 1})`,
       onclick: e => {
         e.stopPropagation();
+        state.ossRepo = '';
         state.selectedProject = item.project_id;
         state.activeDashViewIdx = state.dashboardViews.get(item.project_id) ?? 0;
         state.activeTab = 'decisions';
@@ -2842,17 +2879,20 @@ function renderMain() {
 
   if (state.activeTab === 'decisions') {
     let list = proj ? state.allDecisions.filter(c => c.project_id === proj.id) : state.allDecisions;
+    const isHistory = ['reports','answers'].includes(state.decisionFilter);
+    const byRepo = proj?.id === 'oss'
+      ? ossQueue(list,state.ossRepo,state.decisionFilter,isHistory ? ()=>true : matchesDecision) : null;
+    if (byRepo) list = byRepo.scoped;
     const reports=state.reports.filter(r=>!proj || r.project_id===proj.id);
     const reportCount=reports.filter(r=>r.read_at==null).length;
     const allReplies = [...state.answers, ...(state.progress?.answers || [])];
     const unread = allReplies.filter(r => !r.read_at && (!proj || r.project_id === proj.id));
     const filters = [
-      ['all', `全部 (${list.length+reportCount+unread.length})`],
+      ['all', `全部 (${list.length+(state.ossRepo ? 0 : reportCount+unread.length)})`],
       ['reports', reportCount ? `汇报 · ${reportCount} 未读` : '汇报'],
       ['answers', unread.length ? `回复 · ${unread.length} 未读` : '回复'],
-      ['submittable', `可提交 (${list.filter(c => !c.read_only && (!c.submission || ['conflict','failed_before_send'].includes(c.submission.status))).length})`],
-      ['read_only', `仅预览 (${list.filter(c => c.read_only).length})`],
-      ['in_flight', `处理中 (${list.filter(c => c.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(c.submission.status)).length})`]
+      ...[['submittable','可提交'], ['read_only','仅预览'], ['in_flight','处理中']].map(([id,label])=>
+        [id, label+' ('+list.filter(c=>inDecisionStatus(c,id)).length+')'])
     ];
     toolbar.appendChild(el('div', {class: 'filter-pills'}, filters.map(([id, label]) => el('button', {
       type: 'button',
@@ -2865,18 +2905,25 @@ function renderMain() {
         if (id === 'answers') { loadAnswers(); loadOverview().catch(() => {}); }
       }
     }))));
-    toolbar.appendChild(el('input', {
+    const search = el('input', {
       class: 'search-input',
       type: 'search',
       value: state.search,
-      placeholder: '搜索工单、决定、汇报或回复',
+      placeholder: byRepo && !isHistory ? '搜索待决' : '搜索工单、决定、汇报或回复',
       oninput: e => { state.search = e.target.value; renderMain(); }
-    }));
+    });
+    toolbar.appendChild(byRepo && !isHistory ? el('div',{class:'repo-tools'},[repoSelector(byRepo),search]) : search);
 
+    if (byRepo && state.ossRepo && !isHistory) {
+      toolbar.appendChild(el('div',{id:'repo-held',class:'repo-notice',hidden:true}));
+    }
     const unavailable=state.projects.filter(p=>(p.report_error || p.sync_error) && (!proj || p.id===proj.id));
     if (unavailable.length) content.appendChild(el('div',{class:'card tone-warning',role:'status',
       text:unavailable.map(p=>p.name).join('、')+' 的汇报同步异常，可能缺少最新消息。'}));
-    renderReports(content,reports);
+    const repoFiltered = byRepo && !isHistory && state.ossRepo;
+    if (!repoFiltered) renderReports(content,reports);
+    else if (reportCount || unread.length) content.appendChild(el('div',{class:'repo-notice',
+      text:'仓库仅筛选待决，未读消息请查看「汇报」和「回复」。'}));
     if (state.decisionFilter==='reports') return;
     const history = state.decisionFilter === 'answers';
     const unreadCount = allReplies.filter(r => !r.read_at).length;
@@ -2885,7 +2932,7 @@ function renderMain() {
         text: `全部项目有 ${unreadCount} 条新回复 · 查看`,
         onclick: () => { state.decisionFilter = 'answers'; selectProject('all'); loadAnswers(); loadOverview().catch(() => {}); }}));
     }
-    if (history || state.decisionFilter === 'all') {
+    if (history || (state.decisionFilter === 'all' && !repoFiltered)) {
       const replies = new Map(unread.map(r => [r.item_id, r]));
       if (history) for (const r of [...(state.answerHistory || []), ...(state.progress?.answers || [])]) {
         if ((!proj || proj.id === r.project_id) && !replies.has(r.item_id)) replies.set(r.item_id, r);
@@ -2899,16 +2946,11 @@ function renderMain() {
         return;
       }
     }
-    if (state.decisionFilter === 'submittable') list = list.filter(c => !c.read_only && (!c.submission || ['conflict','failed_before_send'].includes(c.submission.status)));
-    else if (state.decisionFilter === 'read_only') list = list.filter(c => c.read_only);
-    else if (state.decisionFilter === 'in_flight') list = list.filter(c => c.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(c.submission.status));
-    if (state.search.trim()) {
-      const q = searchText(state.search.trim());
-      list = list.filter(c => [c.title, c.tldr, c.task_id, c.event_key, c.sections, c.tables, c.source, c.options]
-        .some(field => searchText(JSON.stringify(field ?? '')).includes(q)) ||
-        c.replies?.some(r => replyMatches(r, q)));
+    list = byRepo ? byRepo.visible : list.filter(c=>inDecisionStatus(c,state.decisionFilter) && matchesDecision(c));
+    if (list.length === 0 && byRepo && state.ossRepo) {
+      content.appendChild(el('div', {class:'empty-state', text:'当前仓库没有匹配的待决卡片。'}));
+      return;
     }
-
     if (list.length === 0) {
       if (!content.childElementCount) content.appendChild(el('div', {class: 'empty-state', text: '当前筛选下没有待决卡片。'}));
     } else {
@@ -3201,6 +3243,7 @@ function renderMain() {
   }
   } finally {
     restoreViewState();
+    renderSubmitBar();
   }
 }
 
@@ -3264,7 +3307,12 @@ async function startT3OAuth() {
 
 function renderSubmitBar() {
   const bar = $('submit-bar');
-  const {active,held} = eligibleSelections();
+  const {active,held,hidden} = eligibleSelections();
+  const heldNotice = $('repo-held');
+  if (heldNotice) {
+    heldNotice.hidden = !hidden;
+    heldNotice.textContent = hidden ? `已保留筛选外的 ${hidden} 项选择，本次不会提交` : '';
+  }
   for (const node of document.querySelectorAll('.decision-card .concern-ack')) {
     const sel = state.selections.get(node.closest('.decision-card').dataset.key);
     node.hidden = !sel || noteIsQuestion(sel.note,sel.note_mode);
@@ -3302,6 +3350,8 @@ function renderSubmitBar() {
     $('submit-summary').textContent = held.length + ' 项待复核' + (count ? ' · 仅提交其他 ' + count + ' 项' : ' · 尚未执行');
     if (count) submitBtn.textContent = '仅提交其他 ' + count + ' 项';
   }
+  if (hidden) $('submit-summary').textContent += ' · 另有 '+hidden+' 项已隐藏，不提交';
+  $('btn-clear-sel').textContent = state.ossRepo ? '清空当前' : '清空选择';
   bar.classList.remove('hidden');
   revealFocusedNote();
 }
@@ -3533,8 +3583,11 @@ $('btn-logout').addEventListener('click', async () => {
 });
 
 $('btn-clear-sel').addEventListener('click', () => {
-  state.selections.clear();
-  state.noteEdits.clear();
+  const keys = repoSelectionKeys();
+  for (const map of [state.selections, state.noteEdits]) {
+    if (keys) for (const key of keys) map.delete(key);
+    else map.clear();
+  }
   renderMain();
   renderSubmitBar();
 });

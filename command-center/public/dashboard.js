@@ -162,3 +162,65 @@ export function submissionUncertain(err) {
   if (err.status === 503 && ['validation_failed','signing_key_not_configured','queue_write_failed'].includes(err.data?.error)) return false;
   return !err.status || err.status === 408 || err.status >= 500;
 }
+
+// OSS decisions may point to a personal fork, or have only a local file.
+// Prefer the task's primary repository over incidental links in the evidence.
+const ossNames = new Map([['arrow-rs','arrow-rs'], ['datafusion','DataFusion'], ['opendal','OpenDAL']]);
+function repositoryName(owner, slug) {
+  const name = slug.toLowerCase().replace(/\.git$/, '');
+  const org = owner.toLowerCase();
+  if (org === 'apache' || org === 'bubblecal') {
+    if (ossNames.has(name)) return ossNames.get(name);
+    if (org === 'bubblecal' && name === 'workflow-kit') return name;
+  }
+  return org + '/' + name;
+}
+
+export function ossRepository(card) {
+  const primary = /^([\w.-]+)\/([\w.-]+)(?=$|[#:\s/])/.exec(card.task_id || '');
+  if (primary) return repositoryName(primary[1],primary[2]);
+
+  const title = /^(?:apache\/)?(arrow-rs|datafusion|opendal)(?=$|[^\w.-])/i.exec(card.title?.trim() || '');
+  if (title) return ossNames.get(title[1].toLowerCase());
+  const linked = new Set();
+  for (const link of card.links || []) {
+    const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)(?=$|[/?#])/i.exec(link.url || '');
+    if (match) linked.add(repositoryName(match[1],match[2]));
+  }
+  if (linked.size === 1) return [...linked][0];
+  if (!linked.size) {
+    for (const key of [card.task_id, card.event_key]) {
+      const prefix = /^(?:oss-discovery:)?(arrow-rs|datafusion|opendal)(?:$|[:#-])/i.exec(key || '');
+      if (prefix) return ossNames.get(prefix[1].toLowerCase());
+    }
+  }
+  return '未归类';
+}
+
+export function inDecisionStatus(card, filter) {
+  const status = card.submission?.status;
+  if (filter === 'submittable') return !card.read_only && (!card.submission || ['conflict','failed_before_send'].includes(status));
+  if (filter === 'read_only') return card.read_only;
+  if (filter === 'in_flight') return ['reserved','sending','dispatched','unknown'].includes(status);
+  return filter === 'all';
+}
+
+// Each repository count includes the current status and search. Status counts
+// include the current repository and search. Keep an emptied selection visible.
+export function ossQueue(cards, repo, filter, matches) {
+  const counts = new Map();
+  if (repo) counts.set(repo,0);
+  const scoped = [];
+  let total = 0;
+  for (const card of cards) {
+    const key = ossRepository(card);
+    if (!counts.has(key)) counts.set(key,0);
+    if (!matches(card)) continue;
+    if (inDecisionStatus(card,filter)) {
+      counts.set(key, counts.get(key)+1);
+      total++;
+    }
+    if (!repo || key === repo) scoped.push(card);
+  }
+  return {counts,total,scoped,visible:scoped.filter(c=>inDecisionStatus(c,filter))};
+}
