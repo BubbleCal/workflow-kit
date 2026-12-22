@@ -111,6 +111,10 @@ floor, one or two priorities and a concrete success test into each brief.
 Use the instance's review mode and check the tradeoff and refinement evidence
 at acceptance. Keep existing owner, scheduling and human authority boundaries.
 
+At each decision, apply [independent judgment](QUALITY_PLAYBOOK.md#when-to-challenge-a-decision).
+Hub and owner both check for concrete material mistakes before side effects.
+Use the existing decision channel and preserve unrelated progress.
+
 Each independent task has one original ordinary owner thread. Preserve its
 project, provider, model/options, effective Full access, contract, historical
 holds and uncertain action receipts. A native creation/send ACK is not evidence

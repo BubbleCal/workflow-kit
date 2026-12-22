@@ -78,6 +78,7 @@ test('t3 init initializes a code instance with enabled services, policies and in
   assert.equal(out.role_topology, 'unified_hub');
   assert.deepEqual(out.missing_standard_roles, []);
   assert.equal(out.verification_policy.mode, 'local_and_ci');
+  assert.equal(out.features.decision_recheck.enabled, true);
   assert.equal(out.features.quality_playbook.enabled, true);
   assert.equal(out.features.discovery.enabled, true);
   assert.equal(out.features.hub_inbox_clarity.enabled, true);

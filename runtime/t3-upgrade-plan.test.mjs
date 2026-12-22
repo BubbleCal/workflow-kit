@@ -131,7 +131,8 @@ test('upgrade-plan reads manifest from targetCommit via git show, deduplicates b
     '2026-12-13-hub-inbox-clarity',
     '2026-12-14-hub-inbox-batch-cards',
     '2026-12-22-quality-playbook',
-    '2026-12-22-independent-quality-challenge'
+    '2026-12-22-independent-quality-challenge',
+    '2026-12-22-decision-recheck'
   ]);
   assert.ok(plan1.inbox_handoff);
   assert.equal(preflightHandoff(plan1.inbox_handoff.payload, {taskType: 'exempt'}).ok, true);

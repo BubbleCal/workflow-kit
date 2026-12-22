@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {gzipSync} from 'node:zlib';
 import {
   MAX_BATCH_LIFETIME_MS,
+  recheckKey,
   classifyWebCard,
   resolveBundleChoice,
   signWebBatch
@@ -231,6 +232,7 @@ export function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
         read_only: classified.read_only,
         read_only_reason: classified.read_only_reason,
         presentation_digest: classified.presentation_digest,
+        recheck_id: (snapshot.rechecks ?? snapshot.web_state?.rechecks)?.[recheckKey(raw.event_key,classified.presentation_digest)]?.id ?? null,
         title: disp?.title ?? raw.title ?? raw.task_id ?? raw.event_key,
         // Preserve complete text for tabs opened before the server upgrade.
         tldr: brief.tldr || brief.original_lines.join(''),
@@ -280,7 +282,9 @@ export function decisionFeed(project, snapshot, store) {
     const card = byEvent.get(reply.event_key);
     if (card?.presentation_digest && card.project_id === reply.project_id &&
         card.presentation_digest === reply.presentation_digest) {
-      card.replies.push(reply);
+      if (reply.answer.kind === 'decision_recheck' && card.recheck_id === reply.submission_id + ':' + reply.item_id) {
+        card.recheck = reply;
+      } else card.replies.push(reply);
     }
   }
   return {cards, unread};
@@ -808,6 +812,11 @@ export function createCommandCenterServer({
           continue;
         }
         const question = choiceNum === 'question' || noteIsQuestion(rawNote, sel.note_mode);
+        const recheck = snap.web_state?.rechecks?.[recheckKey(ek, expectedDigest)];
+        if (!question && (sel.recheck_id ?? null) !== (recheck?.id ?? null)) {
+          validationErrors.push({project_id:pid,event_key:ek,reason:'decision_recheck_required'});
+          continue;
+        }
         const about = choiceNum === 'question' ? sel.about_choice_num : choiceNum === 'custom' ? null : choiceNum;
         let opt, parent;
         if (question) {
@@ -871,6 +880,8 @@ export function createCommandCenterServer({
           expected_head_sha: rawCard.head_sha ?? rawCard.target_commit ?? null,
           expected_revision_ids: Array.isArray(rawCard.revision_ids) ? [...rawCard.revision_ids].sort() : null,
           choice_num: opt.num,
+          ...(!question ? {recheck_supported:true} : {}),
+          ...(!question && recheck ? {recheck_id:recheck.id} : {}),
           ...(question && about != null ? {about_choice_num: about} : {}),
           ...(parent ? {previous_answer: {item_id: parent.item_id, question: parent.question, tldr: parent.answer.tldr}} : {}),
           choice_label: opt.label,

@@ -18,6 +18,56 @@ proposal. Adopt the winner, refine it and verify again. Explain the decisive
 evidence and remaining cost. Follow local quality checks and approval rules.
 <!-- quality-defaults:end -->
 
+## When to challenge a decision
+
+<!-- decision-check:start -->
+Exercise independent judgment even after the user has chosen an option.
+If an important premise looks wrong, check it and say so plainly. For a
+likely misclick, material conflict with the user's goal or overlooked serious
+consequence, pause only the affected action and its dependents. State the
+choice, evidence, concrete impact and safer alternative. Ask one focused
+question through the permitted channel. Continue unrelated work. Respect
+an informed answer while facts and scope stay unchanged. Never silently
+substitute your preference or repeat a routine approval request.
+<!-- decision-check:end -->
+
+Apply this to the dispatcher, Hub, original owner, direct conversations and
+reviewers. At intake and immediately before an effect, compare the actual
+target, version, amount, units, audience, timing, reversibility and downstream
+effects with the user's objective and constraints. Verify what you can first.
+A short reply, an unpopular choice or disagreement with the recommended option
+is not by itself evidence of a mistake.
+
+- **Clear and informed**. Proceed within existing authority. A low-impact
+  disagreement merits at most a brief caveat alongside the result.
+- **Material doubt**. Speak up before forwarding, acknowledging, closing,
+  spending, publishing, destructive changes or another consequential effect.
+  Identify the specific mismatch or credible unaddressed downside. Distinguish
+  facts from inference and state uncertainty. Explain what waiting costs if
+  relevant. Offer a safer path and one narrow choice. Keep the action parked
+  until a fresh explicit answer addresses the risk. Silence, marking read,
+  replay, asking a question and a timeout never count as agreement.
+- **Changed or invalid authority**. Respect the existing hold, expiry,
+  evidence and approval rules. An acknowledgment cannot repair a stale
+  version, authorize a different target or override a hard safety requirement.
+  Present the current terms through the normal route when needed.
+
+Example: the user asked for a one-time recovery and selected an irreversible
+capacity increase. Explain that the selection keeps charging every month,
+give the verified amount and the cost of delaying recovery, then ask whether
+the user intended the recurring increase. If the recurring cost was already
+clearly discussed and accepted, proceed without asking again.
+
+Use the existing decision channel. A side chat may state an objection
+directly. A project owner uses the Hub when required. Keep the original
+instructions and evidence, and record the concern against the specific
+decision and revision. If independent items are safe, continue them.
+If an effect might already have happened, reconcile it before any retry.
+Do not represent uncertainty as an unexecuted action. After an informed
+choice recheck the premises at execution and reopen only for a material
+change. The [Web return path](DECISION_REPORT_INBOX.md#return-a-choice-for-reconsideration)
+does not create a second approval gate for ordinary work.
+
 ## Dispatch
 
 The Hub, Discovery or other dispatcher passes the original ask and constraints

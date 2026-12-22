@@ -42,6 +42,12 @@ normal path, a new assignment with missing evidence, and a compared revision.
 Keep local gate modes and older decision menus. No migration grants permission
 to run extra agents, mutate existing decisions or change external systems.
 
+For `2026-12-22-decision-recheck`, install [decision judgment](QUALITY_PLAYBOOK.md#when-to-challenge-a-decision)
+and the [Hub return path](DECISION_REPORT_INBOX.md#return-a-choice-for-reconsideration).
+Preserve the current decision channel, holds, active claims and prior menus.
+Record sending before any effect. Never reclassify earlier approvals or
+rerun outstanding work as an installation step.
+
 ## Structured Upgrade Manifest (`UPGRADE_MIGRATIONS.json`)
 
 Every notable workflow update is registered in [UPGRADE_MIGRATIONS.json](UPGRADE_MIGRATIONS.json) with:

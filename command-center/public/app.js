@@ -300,6 +300,7 @@ async function loadOverview({forceDashboards = false} = {}) {
   for (const [k, sel] of [...state.selections.entries()]) {
     const live = liveByKey.get(k);
     if (!live || live.read_only || live.presentation_digest !== sel.presentation_digest ||
+        (sel.recheck_id && sel.recheck_id!==live.recheck_id) ||
         (live.submission && ['reserved', 'sending', 'dispatched', 'unknown'].includes(live.submission.status))) {
       state.selections.delete(k);
     }
@@ -1182,6 +1183,39 @@ function answerBody(reply, location) {
   }));
 }
 
+function concernBody(reply) {
+  const a = reply.answer;
+  const choice = a.about_choice;
+  return el('div', {class:'concern-body'}, [
+    el('strong', {text:a.tldr}),
+    el('div', {class:'concern-choice', text:'上次选择 · ' + (choice.num === 'custom' ? '自定义指令' : choice.label)}),
+    ...[['核实到',a.evidence],['影响',a.impact],['建议',a.recommendation]].map(([label,value]) =>
+      el('p', {}, [el('b', {text:label}), el('span', {text:value})])),
+    el('p', {class:'concern-question',text:a.question}),
+    reply.question || reply.prior_draft != null ? el('details', {}, [
+      el('summary',{text:'查看上次的备注和草稿'}),
+      reply.question ? el('div',{class:'sec-text',text:reply.question}) : null,
+      reply.prior_draft != null ? el('div',{class:'sec-text',text:reply.prior_draft}) : null
+    ]) : null
+  ]);
+}
+
+// A new selection must explicitly acknowledge this exact concern. Questions
+// never spend or confer authority, including when an option provides context.
+function eligibleSelections() {
+  const live = new Map(state.allDecisions.map(c => [cardKey(c),c]));
+  const active = [], held = [];
+  for (const [key,s] of state.selections) {
+    if (state.posting.has(key)) continue;
+    const card = live.get(key);
+    if (!card || card.read_only || card.presentation_digest !== s.presentation_digest ||
+        (!noteIsQuestion(s.note,s.note_mode) &&
+          ((card.recheck_id ?? null) !== (s.recheck_id ?? null) || (card.recheck_id && !card.recheck)))) held.push(s);
+    else active.push(s);
+  }
+  return {active,held};
+}
+
 function decisionReplies(card) {
   const replies = card.replies || [];
   const slot = el('div', {class: 'reply-slot', 'data-version': card.presentation_digest});
@@ -1197,7 +1231,7 @@ function decisionReplies(card) {
   const id = JSON.stringify([card.project_id, card.event_key, card.presentation_digest, query]);
   slot.appendChild(replyDisclosure(id, heading, replies.map(r => el('section', {class: 'reply-exchange'}, [
     el('time', {text: dashboardTime(r.answered_at) + (r.read_at == null ? ' · 未读' : '')}),
-    el('blockquote', {text: r.question}),
+    r.answer.kind==='decision_recheck' ? el('small',{class:'answer-status',text:'历史复核 · 上次选择未执行'}) : el('blockquote', {text: r.question}),
     r.answer.about_choice ? el('small', {text: `关于选项 ${r.answer.about_choice.num} · ${r.answer.about_choice.label}`}) : null,
     markdown(r.answer.tldr, 'answer-lead'),
     answerBody(r, 'inline')
@@ -1208,7 +1242,9 @@ function decisionReplies(card) {
 function renderAnswerCard(reply) {
   const {answer} = reply;
   const source = state.allDecisions.find(c => cardKey(c) === cardKey(reply));
-  const current = source && source.presentation_digest === reply.presentation_digest;
+  const check = answer.kind === 'decision_recheck';
+  const current = source && source.presentation_digest === reply.presentation_digest &&
+    (!check || source.recheck_id === reply.submission_id + ':' + reply.item_id);
   const project = state.projects.find(p => p.id === reply.project_id);
   const jump = (ask = false) => {
     state.decisionFilter = 'all';
@@ -1227,22 +1263,23 @@ function renderAnswerCard(reply) {
     node.scrollIntoView({block: 'center'});
     if (ask) node.querySelector('.card-note-input')?.focus({preventScroll: true});
   };
-  return el('article', {class: 'card answer-card'}, [
+  return el('article', {class: 'card answer-card' + (check ? ' recheck-card' : '')}, [
     el('div', {class: 'card-badges'}, [
-      el('span', {class: 'badge tone-accent', text: reply.read_at ? '提问回复' : '新回复'}),
+      check ? el('span', {class:'badge tone-warning',text:current ? '请再确认 · 未执行' : '历史复核'})
+        : el('span', {class: 'badge tone-accent', text: reply.read_at ? '提问回复' : '新回复'}),
       el('span', {text: project?.name || reply.project_id}),
       el('time', {text: dashboardTime(reply.answered_at)})
     ]),
     el('h3', {class: 'card-title', text: answer.title}),
-    el('blockquote', {text: reply.question}),
-    answer.about_choice ? el('small', {text: `关于选项 ${answer.about_choice.num} · ${answer.about_choice.label}`}) : null,
-    markdown(answer.tldr, 'answer-lead'),
-    answerBody(reply, 'standalone'),
+    check ? concernBody(reply) : el('blockquote', {text: reply.question}),
+    !check && answer.about_choice ? el('small', {text: `关于选项 ${answer.about_choice.num} · ${answer.about_choice.label}`}) : null,
+    check ? null : markdown(answer.tldr, 'answer-lead'),
+    check ? null : answerBody(reply, 'standalone'),
     !current ? el('p', {class: 'answer-status', text: source ? '原卡已有更新，请以新版本为准。' : '原事项已离开待决队列。'}) : null,
     el('div', {class: 'answer-actions'}, [
       current && !source.read_only && (!source.submission || ['conflict','failed_before_send'].includes(source.submission.status))
         ? el('button', {class: 'btn primary', type: 'button', text: '继续追问', onclick: () => jump(true)}) : null,
-      current ? el('button', {class: 'btn ghost', type: 'button', text: '查看原卡', onclick: () => jump()}) : null,
+      current ? el('button', {class: 'btn ghost', type: 'button', text: check ? '回原卡重新选择' : '查看原卡', onclick: () => jump()}) : null,
       !reply.read_at ? el('button', {
         type: 'button', class: 'btn ghost', text: '标为已读',
         onclick: async e => {
@@ -1422,6 +1459,14 @@ function renderDecisionCard(card) {
         }
         renderMain();
         renderSubmitBar();
+        if (!picked && card.recheck) requestAnimationFrame(() => {
+          const node = [...$('content').querySelectorAll('.decision-card')].find(n => n.dataset.key === key);
+          const ack = node?.querySelector('.concern-ack:not([hidden])');
+          if (!ack) return;
+          const bottom = Math.min(window.innerHeight, $('submit-bar').getBoundingClientRect().top);
+          const offset = ack.getBoundingClientRect().bottom + 16 - bottom;
+          if (offset > 0) window.scrollBy(0, offset);
+        });
       }
     }, [
       el('span', {class: 'opt-num', text: opt.num}),
@@ -1490,7 +1535,27 @@ function renderDecisionCard(card) {
       ...card.original_lines.map(line => el('p', {class: 'sec-text', text: line}))
     ]) : card.tldr ? el('p', {class: 'card-tldr', text: card.tldr}) : null,
     decisionReplies(card),
+    card.recheck_id ? el('section',{class:'decision-concern'},[
+      el('span',{class:'badge tone-warning',text:isLocked ? '复核中的事项' : '请再确认 · 上次选择未执行'}),
+      card.recheck ? concernBody(card.recheck) : el('p',{text:'正在同步复核依据，请稍后刷新。'})
+    ]) : null,
     el('div', {class: 'card-options'}, optNodes),
+    canPick && card.recheck ? el('label',{class:'concern-ack',hidden:!sel || noteIsQuestion(sel.note,sel.note_mode)},[
+      el('input',{type:'checkbox',checked:sel?.recheck_id===card.recheck_id,onchange:e=>{
+        const current = state.selections.get(key);
+        const live = state.allDecisions.find(c=>cardKey(c)===key);
+        if (!current || !live || live.recheck_id!==card.recheck_id ||
+            current.presentation_digest!==card.presentation_digest || noteIsQuestion(current.note,current.note_mode)) {
+          e.target.checked=false;
+          showToast('请核对最新提示和选项');
+          return;
+        }
+        if (e.target.checked) current.recheck_id=card.recheck_id;
+        else delete current.recheck_id;
+        renderSubmitBar();
+      }}),
+      el('span',{text:'已了解上述影响，按本次选择提交'})
+    ]) : null,
     canPick ? (() => {
       const savedNote = state.noteEdits.get(key);
       const currentNote = sel?.note ?? (savedNote && savedNote.digest === card.presentation_digest ? savedNote.text : '');
@@ -1539,6 +1604,7 @@ function renderDecisionCard(card) {
           const rawCur = state.selections.get(key);
           const cur = (rawCur && rawCur.presentation_digest === card.presentation_digest) ? rawCur : null;
           if (cur) {
+            delete cur.recheck_id;
             cur.note = val;
             cur.note_mode = mode.value;
             if (cur.choice_num === 'custom' && !val.trim()) {
@@ -1626,7 +1692,11 @@ function renderDecisionCard(card) {
           }
           state.draftEdits.set(key, {digest: card.presentation_digest, text: e.target.value});
           const cur = state.selections.get(key);
-          if (cur && cur.presentation_digest === card.presentation_digest) cur.edited_draft = e.target.value;
+          if (cur && cur.presentation_digest === card.presentation_digest) {
+            cur.edited_draft = e.target.value;
+            delete cur.recheck_id;
+            renderSubmitBar();
+          }
         },
         onblur: () => {
           if (state.pendingRenderMain) {
@@ -2993,11 +3063,11 @@ function renderMain() {
       content.appendChild(el('div', {class: 'card'}, [
         el('div', {class: 'card-badges'}, [
           el('span', {class: 'badge tone-accent', text: s.project_id}),
-          el('span', {class: `badge tone-${s.status === 'settled' ? 'success' : s.status === 'unknown' ? 'warning' : 'info'}`, text: phase(s.status)}),
+          el('span', {class: `badge tone-${s.status === 'settled' ? 'success' : s.status === 'unknown' ? 'warning' : 'info'}`, text: s.items?.some(i=>i.outcome_reason==='decision_recheck') ? '含复核项' : phase(s.status)}),
           el('span', {style: 'font-size:12px;color:var(--muted)', text: fmtTime(s.created_at)})
         ]),
         el('ul', {class: 'sec-list'}, (s.items || []).map(it => el('li', {
-          text: it.choice_num === 'question'
+          text: it.outcome_reason==='decision_recheck' ? '[已退回复核 · 未执行] ' + it.choice_label : it.choice_num === 'question'
             ? `[${it.outcome_reason === 'answered' ? '已回复' : phase(it.status)}] 提问 · ${it.note}`
             : `[${phase(it.status)}] ${it.event_key} → 选项 ${it.choice_num}: ${it.choice_label}${it.outcome_reason ? ` (${it.outcome_reason})` : ''}`
         })))
@@ -3022,6 +3092,7 @@ function humanizeSubmitError(err) {
       const tag = card?.title ? `「${card.title.slice(0, 28)}」` : (d?.event_key ? `「${String(d.event_key).slice(0, 24)}」` : '');
       let text = r || 'validation_failed';
       if (r === 'transport_not_configured') text = '尚未连接 T3 OAuth 授权';
+      else if (r === 'decision_recheck_required') text = '请查看最新复核提示，确认本次选择';
       else if (r === 'presentation_digest_mismatch') text = '卡片内容已更新，已自动刷新请核对后再提交';
       else if (r === 'card_not_in_open_queues') text = '卡片已不在待决队列中（可能已在 Hub 处理）';
       else if (r === 'note_too_long') text = '备注超出 4000 字上限';
@@ -3068,10 +3139,15 @@ async function startT3OAuth() {
 
 function renderSubmitBar() {
   const bar = $('submit-bar');
-  const active = [...state.selections.values()].filter(s => !state.posting.has(cardKey(s)));
+  const {active,held} = eligibleSelections();
+  for (const node of document.querySelectorAll('.decision-card .concern-ack')) {
+    const sel = state.selections.get(node.closest('.decision-card').dataset.key);
+    node.hidden = !sel || noteIsQuestion(sel.note,sel.note_mode);
+    node.querySelector('input').checked = Boolean(sel?.recheck_id);
+  }
   const count = active.length;
-  document.body.classList.toggle('has-submit-bar', count > 0);
-  if (count === 0) {
+  document.body.classList.toggle('has-submit-bar', count + held.length > 0);
+  if (count + held.length === 0) {
     bar.classList.add('hidden');
     return;
   }
@@ -3083,6 +3159,8 @@ function renderSubmitBar() {
   });
   const submitBtn = $('btn-submit-sel');
   const connectBarBtn = $('btn-connect-t3-bar');
+  submitBtn.disabled = count === 0;
+  if (!count) submitBtn.textContent = '请先确认影响';
   if (!submitBtn.disabled) submitBtn.textContent = questions === count ? '发送提问' : questions ? '提交所选' : '提交已选决策';
   if (missingTransport && state.oauthConfigured) {
     $('submit-summary').textContent = `已选 ${count} 项决策（覆盖 ${selectedPids.size} 个项目）· 需先完成一次 T3 OAuth 授权才能投递给 Hub`;
@@ -3094,6 +3172,10 @@ function renderSubmitBar() {
       : `已选 ${count} 项决策（覆盖 ${selectedPids.size} 个项目）· 未选卡片保持待决不提交`;
     submitBtn.classList.remove('hidden');
     connectBarBtn.classList.add('hidden');
+  }
+  if (held.length) {
+    $('submit-summary').textContent = held.length + ' 项待复核' + (count ? ' · 仅提交其他 ' + count + ' 项' : ' · 尚未执行');
+    if (count) submitBtn.textContent = '仅提交其他 ' + count + ' 项';
   }
   bar.classList.remove('hidden');
   revealFocusedNote();
@@ -3159,7 +3241,7 @@ function refreshQueueSoon() {
 async function submitSelections() {
   // Touch browsers can keep the note focused when the submit button is tapped.
   if (document.activeElement?.classList.contains('card-note-input')) document.activeElement.blur();
-  const selections = [...state.selections.values()].filter(s => !state.posting.has(cardKey(s))).map(s => noteIsQuestion(s.note, s.note_mode)
+  const selections = eligibleSelections().active.map(s => noteIsQuestion(s.note, s.note_mode)
     ? {...s, choice_num: 'question', about_choice_num: s.choice_num === 'custom' ? null : s.choice_num, edited_draft: null}
     : s);
   if (selections.some(s => s.choice_num === 'question' && !s.note?.trim())) {

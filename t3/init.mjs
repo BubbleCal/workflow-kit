@@ -29,6 +29,11 @@ function validateFeatures(features, roles) {
   if (features === undefined) return;
   if (!isPlainObject(features)) throw Error('features must be an object');
 
+  if (features.decision_recheck !== undefined &&
+      (!isPlainObject(features.decision_recheck) || typeof features.decision_recheck.enabled !== 'boolean')) {
+    throw Error('features.decision_recheck.enabled must be a boolean');
+  }
+
   if (features.quality_challenge !== undefined &&
       (!isPlainObject(features.quality_challenge) || typeof features.quality_challenge.enabled !== 'boolean')) {
     throw Error('features.quality_challenge.enabled must be a boolean');
@@ -138,6 +143,7 @@ export function initInstance(root, spec, {requiredProfile = null} = {}) {
   validateApprovalBoundaries(config.approval_boundaries);
   validateFeatures(config.features, roles);
   config.features = {
+    decision_recheck: {enabled: true},
     quality_playbook: {enabled: true},
     hub_inbox_clarity: {enabled: true},
     hub_inbox_batch_cards: {enabled: true, batch_size: 3, auto_top_up: true},

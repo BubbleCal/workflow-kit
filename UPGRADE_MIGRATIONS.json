@@ -428,6 +428,40 @@
           }
         }
       ]
+    },
+    {
+      "id": "2026-12-22-decision-recheck",
+      "introduced_in": "0.11.1",
+      "title": "Let the Hub flag a material decision mistake before execution",
+      "mode": "decision_required",
+      "summary": "For a material overlooked risk, ask one focused question and hold the affected choice. Preserve original authority, version checks and independent actions.",
+      "when": {
+        "not_feature_enabled": "decision_recheck"
+      },
+      "apply_steps": [
+        "Install decision judgment in the local Hub and owner instructions and use the verified non-executing Web recheck route."
+      ],
+      "default_option": "1",
+      "options": [
+        {
+          "id": "1",
+          "label": "Enable selective decision checks",
+          "effect": {
+            "features": {
+              "decision_recheck": {
+                "enabled": true
+              }
+            }
+          }
+        },
+        {
+          "id": "2",
+          "label": "Keep existing review flow",
+          "effect": {
+            "decline": true
+          }
+        }
+      ]
     }
   ]
 }

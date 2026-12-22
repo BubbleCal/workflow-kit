@@ -251,7 +251,10 @@ export class T3NativeLedger {
       return {answered:true,delivery:'in_thread',source,native:null,execution_verified:false};
     }
     const key=`decision-result:${c.case_id}:${c.revision}:${source.message_id}`;
-    const prompt=`[workflow-decision:${c.case_id}:${c.revision}]\nActual human answer: ${source.text}\nSelected option: ${i.option_id}\nSource: ${source.thread_id}/${source.message_id}\nOriginal evidence: ${source.evidence_ref}\nApply only within the current contract and exact decision scope; reevaluate stale artifact/head assumptions. Continue the original task and preserve other holds.`;
+    const caution=this.config.features?.decision_recheck?.enabled
+      ? '\nBefore any effect, check for a material conflict with the user’s goal or overlooked consequence. If present pause that action and return one evidence-backed clarification through the permitted decision channel. Respect prior informed choices and all holds.'
+      : '';
+    const prompt=`[workflow-decision:${c.case_id}:${c.revision}]\nActual human answer: ${source.text}\nSelected option: ${i.option_id}\nSource: ${source.thread_id}/${source.message_id}\nOriginal evidence: ${source.evidence_ref}\nApply only within the current contract and exact decision scope; reevaluate stale artifact/head assumptions. Continue the original task and preserve other holds.`+caution;
     const payload={threadId:task.owner.thread_id,environmentId:task.owner.environment_id,message:prompt,mode:'queue',clientRequestId:'workflow-decision:'+hash(key)};
     this.db.prepare("INSERT OR IGNORE INTO result_deliveries VALUES (?,?,?,'prepared',NULL)").run(key,c.case_id,encode(payload));
     if(this.nativeControl)this.db.prepare('UPDATE decisions SET answer=? WHERE case_id=?').run(encode(answer),c.case_id);

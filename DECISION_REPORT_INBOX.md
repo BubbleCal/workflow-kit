@@ -264,7 +264,10 @@ defaults to enabled for new code and general instances (`auto_top_up` defaults t
      ```sh
      node workflow.mjs t3 inbox-parse-batch-reply --instance <root> --reply "<verbatim>"
      ```
-   - On `resolve`, execute every chosen slot in the same turn (revalidating live
+   - On `resolve`, check [material doubt](QUALITY_PLAYBOOK.md#when-to-challenge-a-decision)
+     for each slot before any effect. Keep a disputed slot and its dependents
+     pending with frozen choices and ask once. In the same turn process each
+     clear, independent choice (revalidating live
      head/state, forwarding to each canonical `owner_thread_id`, updating
      `decision-inbox.json` atomically), forward any per-slot `followups`, keep
      `remaining_slots` open at the head of the queue, and immediately render the
@@ -365,6 +368,8 @@ two lightweight rules:
      reconcile it instead of replacing its outcome with an answer.
    - A subsequent verified submission acknowledges only replies already stored
      in Command Center. Never prune an undelivered answer to save space.
+   - Check [material concerns](#return-a-choice-for-reconsideration) before
+     acting, even on a numeric selection without a note. Resolve questions first.
    - For each remaining authorized action record `t3 web-batch-record-forward --state sending`,
      revalidate live PR/ticket state and apply exact kind-specific routing
      (forwarding the user's choice, optional `note`, and any `edited_draft` to
@@ -379,6 +384,38 @@ two lightweight rules:
    - `service-signal-v1`, legacy `company_signal`/`doc_comment_reply`, cross-thread
      `impacted_threads`, bundled Maintenance `routing_targets`, and workflow
      upgrade cards remain read-only in Command Center V1 and are handled in Hub.
+
+### Return a choice for reconsideration
+
+Check [material doubts](QUALITY_PLAYBOOK.md#when-to-challenge-a-decision)
+before dispatch, including explicit numbers with no note. Keep existing
+approval, freshness and replay requirements. For an affected fresh Web
+choice with `can_recheck`, before **any** effect, write a private JSON file
+with a one-line `tldr` (up to 95 characters) and four concrete strings of
+at most 500 characters each. Use `evidence` for the verified mismatch,
+`impact` for the consequence, `recommendation` for the safer choice and
+`question` for the narrow confirmation. Use the user's language.
+
+```sh
+node workflow.mjs t3 web-batch-recheck --instance "$instance" \
+  --submission-id "$submission" --item-id "$item" --file "$concern"
+```
+
+Verify a nonterminal receipt with reason `decision_recheck`. This stops
+that particular attempt. Keep the original item, frozen choices and draft.
+Do not forward, acknowledge, settle, upgrade or apply it. Continue independent
+items. Require the current concern ID and a fresh selection on that exact
+presentation. Marking a warning read or asking a follow-up never clears it.
+A fresh informed submission under unchanged facts needs no further check
+for the same concern. Reevaluate any material change, including a new target,
+draft or cost. Acknowledging a warning does not authorize other actions.
+
+Before any authorized effect, including a local ACK or upgrade, durably
+record `sending` on the item or its individual recipient as appropriate.
+On a failed recheck, legacy or resumed claim, expire or reconcile through
+the existing protocol using verified evidence. Never delete locks or
+pretend nothing ran. Escalate any remaining doubt via the normal Hub
+decision channel without executing the disputed action.
 
 ### Submission queue and waiting investigations
 

@@ -196,6 +196,9 @@ function verifyHumanAuthority(
     } else if (!hasClaim && !hasVerifiedReceipt) {
       throw new Error('Command Center upgrade proof has no active Hub claim or verified receipt');
     }
+    if (hasClaim && claim.requires_sending && claim.status !== 'sending') {
+      throw Error('Record sending before applying a web upgrade');
+    }
     const stateRecord = hasClaim ? claim : rec;
     const stateCommit = normalizeCommitSha(stateRecord?.expected_head_sha ?? stateRecord?.target_commit);
     if (!stateCommit || !commitMatches(stateCommit, expectedNotifiedCommit) || !commitMatches(stateCommit, signedCommit)) {

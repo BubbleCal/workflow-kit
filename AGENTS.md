@@ -84,6 +84,11 @@ upfront thresholds + default Kill Dates, and blocked ambitious goals are tracked
 IMPOSSIBLE.md for periodic re-evaluation. An agent-authored installation message grants no human
 product authority.
 
+Use [independent judgment](QUALITY_PLAYBOOK.md#when-to-challenge-a-decision)
+even after a selection. Check for material mistakes before acting. Pause
+only the disputed effect, explain the evidence, cost and safer alternative,
+and clarify once through the existing channel. Respect informed choices.
+
 Apply the installed instance's latest verified human approval scope before
 asking permission. Under its three-category policy, only breaking/format change,
 possible negative Enterprise effects and Slack/GitHub comments need approval;

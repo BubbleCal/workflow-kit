@@ -486,7 +486,8 @@ export class CommandCenterStore {
 
   getProjectOverviewRow(projectId) {
     const row = this.db.prepare(
-      'SELECT project_id, inbox_json, synced_at, sync_error, (dashboard_json IS NOT NULL) AS has_dashboard FROM project_snapshots WHERE project_id = ?'
+      `SELECT project_id, inbox_json, synced_at, sync_error, (dashboard_json IS NOT NULL) AS has_dashboard,
+        json_extract(web_state_json, '$.rechecks') AS rechecks FROM project_snapshots WHERE project_id = ?`
     ).get(projectId);
     if (!row) return null;
     return {
@@ -494,6 +495,7 @@ export class CommandCenterStore {
       inbox: row.inbox_json ? JSON.parse(row.inbox_json) : null,
       synced_at: row.synced_at,
       sync_error: row.sync_error,
+      rechecks: row.rechecks ? JSON.parse(row.rechecks) : {},
       has_dashboard: Boolean(row.has_dashboard)
     };
   }
@@ -705,8 +707,10 @@ export class CommandCenterStore {
 
     // Include `resolved_externally` so a late authoritative Hub receipt (e.g. `conflict` or `forwarded`)
     // always overrides a tentative disappearance classification!
+    // A late concern can also answer a manually released numeric choice without a note.
+    // Only authoritative answer cards can supersede manual resolution below.
     const activeItems = this.db.prepare(
-      "SELECT * FROM web_submission_items WHERE project_id = ? AND (status IN ('dispatched', 'unknown', 'resolved_externally') OR (status = 'reconciled_manual' AND note IS NOT NULL))"
+      "SELECT * FROM web_submission_items WHERE project_id = ? AND status IN ('dispatched', 'unknown', 'resolved_externally', 'reconciled_manual')"
     ).all(projectId);
 
     const updItem = this.db.prepare(
@@ -725,7 +729,12 @@ export class CommandCenterStore {
         if (rec.answer_card) {
           // Persist first, so a crash before rollup can only repeat an
           // idempotent insert. A reply must belong to this exact submission.
-          if (rec.outcome !== 'nonterminal' || !row.note ||
+          const check = rec.reason === 'decision_recheck';
+          if (check !== (rec.answer_card.kind === 'decision_recheck')) continue;
+          if (check && (row.choice_num === 'question' || rec.owner_thread_id !== row.owner_thread_id ||
+              rec.answer_card.about_choice?.num !== row.choice_num ||
+              !['evidence','impact','recommendation','question'].every(k => typeof rec.answer_card[k] === 'string' && rec.answer_card[k].trim()))) continue;
+          if (rec.outcome !== 'nonterminal' || (!check && !row.note) ||
               rec.submission_id !== row.submission_id || rec.item_id !== row.item_id ||
               rec.event_key !== row.event_key || rec.presentation_digest !== row.presentation_digest ||
               typeof rec.answer_card.tldr !== 'string' || !rec.answer_card.tldr.trim()) continue;
@@ -808,7 +817,8 @@ export class CommandCenterStore {
     const versions = relatedTo.filter(c => c.project_id === projectId && c.presentation_digest)
       .map(c => [c.event_key, c.presentation_digest]);
     return this.db.prepare(`
-      SELECT a.item_id, a.answer_json, a.answered_at, a.read_at,
+      SELECT a.item_id, a.answer_json, a.answered_at, a.read_at, i.submission_id,
+             CASE WHEN i.outcome_reason='decision_recheck' THEN i.edited_draft END AS prior_draft,
              i.project_id, i.event_key, i.presentation_digest, i.note AS question
       FROM web_answer_cards a JOIN web_submission_items i ON a.item_id = i.item_id
       WHERE i.project_id = ? AND (? OR a.read_at IS NULL OR

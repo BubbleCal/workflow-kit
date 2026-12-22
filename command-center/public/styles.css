@@ -2522,3 +2522,33 @@ button.dash-info { color: var(--muted); font-size: 12px; }
 .queued-title { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .queued-open { color: var(--accent); font-size: 13px; }
 .waiting-action-banner a { color: var(--accent); white-space: nowrap; }
+
+/* A recheck explains one material concern. Receipt, consent and action stay separate. */
+.answer-card.recheck-card { border-inline-start-color: var(--warning); }
+.decision-concern {
+  margin: 12px 0;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  background: var(--warning-soft);
+}
+.concern-body { overflow-wrap: anywhere; line-height: 1.6; font-size: 14px; }
+.concern-body strong { display: block; font-size: 16px; margin: 8px 0; }
+.concern-choice { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+.concern-body p { display: flex; align-items: baseline; gap: 10px; margin: 5px 0; white-space: pre-wrap; }
+.concern-body b { flex: none; min-width: 3em; color: var(--warning); }
+.concern-body .concern-question { margin-top: 12px; font-weight: 650; }
+.concern-body summary { cursor: pointer; padding: 8px 0; color: var(--accent); }
+.concern-ack:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+  min-height: 48px;
+  padding: 10px 12px;
+  background: var(--warning-soft);
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.concern-ack input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--primary); }

@@ -139,6 +139,14 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     if(!res.ok)process.exitCode=2;
     output(res);return;
   }
+  if(command==='web-batch-recheck'){
+    const instance=option('instance'),submissionId=option('submission-id'),itemId=option('item-id'),file=option('file');
+    if(!instance||!submissionId||!itemId||!file)throw Error('Use t3 web-batch-recheck --instance <root> --submission-id <id> --item-id <id> --file <concern.json>');
+    const {requestDecisionRecheck}=await import('./web-decision-batch.mjs');
+    const res=requestDecisionRecheck(resolve(instance),{submissionId,itemId,concern:JSON.parse(readFileSync(resolve(file),'utf8'))});
+    if(!res.ok)process.exitCode=2;
+    output(res);return;
+  }
   if(command==='web-batch-answer'){
     const instance=option('instance'),submissionId=option('submission-id'),itemId=option('item-id'),file=option('file');
     if(!instance||!submissionId||!itemId||!file)throw Error('Use t3 web-batch-answer --instance <root> --submission-id <id> --item-id <id> --file <answer.json>');
@@ -564,6 +572,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 inbox-check-web-cards --instance <root> [--file <proposed.json> --out <new-file> [--backfill]]',
     't3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]',
     't3 inbox-top-up-plan --instance <root> [--batch-size <1..5>]',
+    't3 web-batch-recheck --instance <root> --submission-id <id> --item-id <id> --file <concern.json>',
     't3 web-batch-answer --instance <root> --submission-id <id> --item-id <id> --file <answer.json>',
     't3 web-batch-claim --instance <root> (--submission-id <id> | --file <original.json>) [--expired-only]',
     't3 web-batch-record-forward --instance <root> --submission-id <id> --item-id <id> [--target-key <key>|--target-thread <tid>] --state sending|forwarded|settled|nonterminal|skipped|conflict|inconclusive',

@@ -714,17 +714,72 @@ function withLock(targetPath, fn, {staleMs = 30000, waitMs = 5000} = {}) {
 
 function loadState(statePath) {
   if (!existsSync(statePath)) {
-    return {schema_version: 1, updated_at: null, claims: {}, receipts: {}, acked_items: {}, seen_submissions: {}};
+    return {schema_version: 1, updated_at: null, claims: {}, receipts: {}, acked_items: {}, seen_submissions: {}, rechecks: {}};
   }
   const parsed = JSON.parse(readFileSync(statePath, 'utf8'));
   return {
     schema_version: 1,
     updated_at: parsed.updated_at ?? null,
+    rechecks: record(parsed.rechecks) ? parsed.rechecks : {},
     claims: record(parsed.claims) ? parsed.claims : {},
     receipts: record(parsed.receipts) ? parsed.receipts : {},
     acked_items: record(parsed.acked_items) ? parsed.acked_items : {},
     seen_submissions: record(parsed.seen_submissions) ? parsed.seen_submissions : {}
   };
+}
+
+// A concern belongs to a single version of one decision. Reading the warning
+// or asking about it never authorizes the original action.
+export function recheckKey(eventKey, digest) {
+  return sha256Hex(canonicalJson([eventKey, digest]));
+}
+
+export function requestDecisionRecheck(root, {submissionId, itemId, concern, nowMs = Date.now()}) {
+  const fields = ['tldr','evidence','impact','recommendation','question'];
+  if (!text(submissionId) || !text(itemId) || !record(concern) ||
+      fields.some(k => !text(concern[k]) || Array.from(concern[k].trim()).length > (k === 'tldr' ? 95 : 500)) ||
+      /[\r\n]/.test(concern.tldr.trim())) return {ok:false, reason:'invalid_concern'};
+  const details = Object.fromEntries(fields.map(k=>[k,concern[k].trim()]));
+  const statePath = join(root,'web-submission-state.json');
+  return withLock(statePath, () => {
+    const st = loadState(statePath);
+    const id = receiptKey(submissionId,itemId);
+    const previous = st.receipts[id] ?? st.acked_items[id];
+    if (previous) {
+      return previous.reason === 'decision_recheck' && previous.concern_hash === sha256Hex(canonicalJson(details))
+        ? {ok:true,unchanged:true,receipt:previous}
+        : {ok:false,reason:'item_already_processed'};
+    }
+    const claim = Object.values(st.claims).find(c=>c.submission_id===submissionId && c.item_id===itemId);
+    if (!claim?.can_recheck || claim.status!=='claimed' || claim.choice_num==='question' ||
+        claim.sending_started_at || claim.owner_message_id || !(Date.parse(claim.expires_at)>nowMs) ||
+        Object.values(claim.targets ?? {}).some(t=>t.sending_started_at || t.owner_message_id ||
+          !['pending','skipped'].includes(t.status))) return {ok:false,reason:'requires_fresh_unsent_choice'};
+    const inbox = JSON.parse(readFileSync(join(root,'decision-inbox.json'),'utf8'));
+    const live = resolveCardInInbox(inbox,claim.event_key);
+    const card = live.found && !live.conflict && classifyWebCard(live.item,{inbox});
+    if (!card || card.read_only || card.presentation_digest!==claim.presentation_digest ||
+        card.routing.owner_thread_id!==claim.owner_thread_id) return {ok:false,reason:'recheck_source_changed'};
+    const key = recheckKey(claim.event_key,claim.presentation_digest);
+    const concernHash = sha256Hex(canonicalJson(details));
+    if (st.rechecks[key]?.concern_hash===concernHash && st.rechecks[key].choice_num===claim.choice_num)
+      return {ok:false,reason:'concern_already_raised'};
+    const choice = {num:claim.choice_num,label:claim.choice_label};
+    const receipt = {
+      submission_id:submissionId, item_id:itemId, event_key:claim.event_key, owner_thread_id:claim.owner_thread_id,
+      presentation_digest:claim.presentation_digest, outcome:'nonterminal', reason:'decision_recheck',
+      recorded_at:new Date(nowMs).toISOString(), owner_message_id:null, concern_hash:concernHash,
+      answer_card:{kind:'decision_recheck', title:claim.source_title || claim.event_key, ...details,
+        about_choice:choice, details:[details.evidence,details.impact,details.recommendation,details.question].join('\n\n')}
+    };
+    st.receipts[id]=receipt;
+    st.rechecks[key]={id,choice_num:claim.choice_num,concern_hash:concernHash,
+      impact:details.impact,question:details.question};
+    delete st.claims[claim.event_key];
+    st.updated_at=receipt.recorded_at;
+    atomicWriteJson(statePath,st);
+    return {ok:true,receipt};
+  });
 }
 
 function findPendingCard(inbox, eventKey) {
@@ -879,6 +934,9 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now(), expir
           return {ok: false, reason: 'stale_revision_ids'};
         }
         const rawChoice = String(item.choice_num).trim();
+        const concern = state.rechecks[recheckKey(item.event_key, item.presentation_digest)];
+        if (rawChoice !== 'question' && (item.recheck_id ?? null) !== (concern?.id ?? null))
+          return {ok:false,reason:'decision_recheck_required'};
         let chosenOpt;
         if (rawChoice === 'question') {
           if (!text(item.note) || item.edited_draft != null) return {ok: false, reason: 'invalid_question'};
@@ -966,6 +1024,10 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now(), expir
             rejected.push(rec);
             continue;
           }
+          if (existingClaim.can_recheck) {
+            existingClaim.can_recheck = false;
+            mutated = true;
+          }
           claimed.push({...existingClaim, resumed: true});
           continue;
         }
@@ -1037,6 +1099,12 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now(), expir
         protocol: liveCheck.question ? 'answer-card' : (liveCheck.classified.protocol ?? null),
         is_upgrade: !liveCheck.question && Boolean(liveCheck.classified.is_upgrade),
         source_title: liveCheck.classified.effective_display.title,
+        ...(item.recheck_supported===true && !liveCheck.question && cfg.features?.decision_recheck?.enabled===true
+          ? {requires_sending:true, can_recheck:true} : {}),
+        ...(item.recheck_id && !liveCheck.question ? {
+          recheck_id:item.recheck_id,
+          recheck_context:state.rechecks[recheckKey(item.event_key,item.presentation_digest)]
+        } : {}),
         ...(liveCheck.question ? {about_choice: liveCheck.context, previous_answer: item.previous_answer ?? null} : {}),
         owner_thread_id: liveCheck.liveOwner,
         expected_head_sha: liveCheck.liveHeadSha ?? item.expected_head_sha ?? null,
@@ -1181,6 +1249,8 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
         atomicWriteJson(statePath, st);
         return {ok: true, target: tgt, claim};
       }
+      if (claim.requires_sending && nextState==='forwarded' && tgt.status!=='sending')
+        return {ok:false,reason:'sending_required'};
       if (nextState === 'forwarded' && tgt.status !== 'sending') {
         const expiresMs = Date.parse(claim.expires_at ?? '');
         if (!Number.isFinite(expiresMs) || nowMs > expiresMs) {
@@ -1294,6 +1364,14 @@ export function recordWebForward(instanceRoot, {submissionId, itemId, state: nex
       }
     }
 
+    if (claim.requires_sending && ['forwarded','settled'].includes(nextState) && claim.status!=='sending' &&
+        !targetList.some(t=>t.status==='forwarded' && t.sending_started_at)) {
+      return {ok:false,reason:'sending_required'};
+    }
+    if (claim.recheck_id && ['forwarded','settled'].includes(nextState)) {
+      const key = recheckKey(eventKey,claim.presentation_digest);
+      if (st.rechecks[key]?.id===claim.recheck_id) delete st.rechecks[key];
+    }
     // Terminal outcome: write unbounded receipt (including per-target receipts) and release active claim lock.
     delete st.claims[eventKey];
     const rec = {
@@ -1339,6 +1417,9 @@ export function ackWebReceipts(instanceRoot, submissionIds, {nowMs = Date.now()}
           submission_id: rec.submission_id,
           item_id: rec.item_id,
           event_key: rec.event_key,
+          ...(rec.reason === 'decision_recheck' ? {
+            owner_thread_id: rec.owner_thread_id, concern_hash: rec.concern_hash
+          } : {}),
           expected_head_sha: rec.expected_head_sha ?? null,
           presentation_digest: rec.presentation_digest ?? null,
           outcome: rec.outcome,
