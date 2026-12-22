@@ -122,11 +122,20 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     output(plan);return;
   }
   if(command==='web-batch-claim'){
-    const instance=option('instance'),file=option('file');
-    if(!instance||!file)throw Error('Use t3 web-batch-claim --instance <root> --file <batch.json>');
-    const {claimWebBatch}=await import('./web-decision-batch.mjs');
-    const envelope=JSON.parse(readFileSync(resolve(file),'utf8'));
-    const res=claimWebBatch(resolve(instance),envelope);
+    const instance=option('instance'),file=option('file'),id=option('submission-id');
+    const expiredOnly=args.includes('--expired-only');
+    const flags=args.slice(1).filter(arg=>arg.startsWith('--'));
+    if(!instance || instance.startsWith('--') || Boolean(file)===Boolean(id) || (file||id).startsWith('--') ||
+       flags.length!==(expiredOnly?3:2) || args.length!==(expiredOnly?6:5))throw Error('Use t3 web-batch-claim --instance <root> (--submission-id <id> | --file <original.json>) [--expired-only]');
+    const root=resolve(instance);
+    let res;
+    if(id){
+      const {claimHubBatch}=await import('./web-batch-source.mjs');
+      res=claimHubBatch(root,id,{expiredOnly});
+    }else{
+      const {claimWebBatch}=await import('./web-decision-batch.mjs');
+      res=claimWebBatch(root,JSON.parse(readFileSync(resolve(file),'utf8')),{expiredOnly});
+    }
     if(!res.ok)process.exitCode=2;
     output(res);return;
   }
@@ -526,7 +535,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]',
     't3 inbox-top-up-plan --instance <root> [--batch-size <1..5>]',
     't3 web-batch-answer --instance <root> --submission-id <id> --item-id <id> --file <answer.json>',
-    't3 web-batch-claim --instance <root> --file <batch.json>',
+    't3 web-batch-claim --instance <root> (--submission-id <id> | --file <original.json>) [--expired-only]',
     't3 web-batch-record-forward --instance <root> --submission-id <id> --item-id <id> [--target-key <key>|--target-thread <tid>] --state sending|forwarded|settled|nonterminal|skipped|conflict|inconclusive',
     't3 web-batch-ack --instance <root> --submission-id <id>',
     't3 inbox-parse-batch-reply (--instance <root> | --batch-file <batch.json>) --reply "<text>" [--no-reserve-replay]',

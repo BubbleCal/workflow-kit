@@ -1272,6 +1272,7 @@ function renderDecisionCard(card) {
   const canPick = !card.read_only && !isLocked;
   const isExpanded = state.expandedCards.has(key);
   const asking = sub?.choice_num === 'question';
+  const expiredBeforeClaim = isConflict && sub.outcome_reason === 'submission_expired_before_claim';
 
   const badges = [];
   if (state.selectedProject === 'all') {
@@ -1285,6 +1286,8 @@ function renderDecisionCard(card) {
       class: `badge tone-${sub.status === 'unknown' ? 'warning' : 'success'}`,
       text: sub.status === 'unknown' ? '状态未知 · 待核对' : asking ? '等待回复' : '已提交 · 等待回执'
     }));
+  } else if (expiredBeforeClaim) {
+    badges.push(el('span', {class: 'badge tone-warning', text: canPick ? '提交过期 · 已解锁' : '提交过期'}));
   } else if (isConflict) {
     badges.push(el('span', {class: 'badge tone-danger', text: `提交冲突 · 已解锁 (${sub.outcome_reason || 'stale'})`}));
   }
@@ -1305,6 +1308,12 @@ function renderDecisionCard(card) {
         el('span', {text: bannerText})
       ]),
       sub.note ? el('div', {class: 'submitted-note', text: asking ? sub.note : `附带备注：${sub.note}`}) : null
+    ]);
+  } else if (expiredBeforeClaim) {
+    submittedBanner = el('div', {class: 'submitted-banner tone-warning'}, [
+      el('span', {text: (asking ? '上次提问未处理。' : '上次提交过期，操作未执行。') +
+        (!canPick ? '当前卡片只读。' : asking ? '请核对原问题后重新提问。' : '请核对当前内容后重新选择。')}),
+      sub.note ? el('div', {class: 'submitted-note', text: (asking ? '原问题：' : '原备注：') + sub.note}) : null
     ]);
   } else if (isConflict) {
     submittedBanner = el('div', {class: 'submitted-banner tone-danger'}, [

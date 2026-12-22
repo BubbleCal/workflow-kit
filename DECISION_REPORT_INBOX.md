@@ -323,9 +323,28 @@ two lightweight rules:
      snapshots do not permit rewriting them. Never trigger a decision or
      external delivery as a side effect of a readability repair.
 2. **Silent, verified `[WEB_DECISION_BATCH]` execution**:
-   - Save the incoming JSON envelope to a temporary file and run
-     `node workflow.mjs t3 web-batch-claim --instance <root> --file <tmp.json>`
-     first. Never act on an unsigned, invalid, or unverified payload.
+   - Run `node workflow.mjs t3 web-batch-claim --instance <root> --submission-id <id>`
+     on the Hub host. The ID comes from the incoming message. The command
+     reads the configured Hub via local `t3 thread show` and checks the exact
+     user-role envelope through the existing verifier. Only act on verified
+     claim results. Never transcribe, repair or reconstruct signed JSON, use
+     the latest message implicitly or retry a send based on a lookup error.
+     For a verified upgrade, use the returned private `evidence_ref` verbatim.
+   - If lookup fails after checking 32, 256 and 2048 messages, or the CLI is
+     unavailable, stop. The Command Center operator can read the exact
+     `web_submissions.signed_envelope_json` for the unique submission, project
+     and Hub from the authoritative store in read-only mode. Check all three
+     bindings against the request and instance, preserve the original bytes in
+     a private file (0600), and transfer only to the intended Hub using an
+     approved private route. The Hub runs the same command with
+     `--file <original.json>` instead of `--submission-id`. Keep the original
+     for any upgrade proof. Never guess on missing, ambiguous or invalid data.
+   - For an **expired, never claimed** submission add `--expired-only` to
+     record only expiration conflicts and unlock the cards on the next sync.
+     Verify zero claims and zero sends. The guard refuses live or previously
+     processed batches. Do not manually unlock, answer, mark read or resubmit.
+     For interrupted work use normal verified recovery and reconcile uncertain
+     sends as described below.
    - **Questions go back to Command Center.** Before any action inspect each
      claimed item individually. A `choice_num` of `question` means answer only.
      An option in `about_choice` supplies context, never authorization. Read

@@ -2,11 +2,13 @@ import {existsSync, readFileSync} from 'node:fs';
 import {T3McpClient} from '../runtime/t3-transport.mjs';
 
 export function formatWebDecisionBatchMessage(envelope) {
+  const id = envelope.payload.submission_id;
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id)) throw Error('invalid_submission_id');
   return [
     '[WEB_DECISION_BATCH]',
     'This is an Ed25519-signed batch decision submitted by the user via Workflow Command Center.',
     'Mandatory Hub execution protocol:',
-    '1. Save the JSON envelope below to a temporary file and run `node <workflow-kit>/workflow.mjs t3 web-batch-claim --instance <instance_root> --file <tmp.json>` first.',
+    '1. Run `node <workflow-kit>/workflow.mjs t3 web-batch-claim --instance <instance_root> --submission-id ' + id + '` first. This reads the original Hub message. NEVER transcribe, reconstruct or edit the JSON. Use only verified claim output. On lookup failure stop and request exact-file recovery per DECISION_REPORT_INBOX.md. Never resend or act on an invalid batch.',
     '2. For each `claimed` item handle QUESTIONS FIRST, before any other route:',
     '   - choice_num === "question" is answer-only. Also treat a natural-language question or unclear authorization in any note as a request for clarification before acting. No approval, dispatch, upgrade, acknowledgment or closure. about_choice is context only.',
     '   - Answer in a NEW Command Center card, NEVER only in Hub chat. Verify facts read-only. Write {"tldr":"direct answer in the user language, one line up to 95 characters","details":"optional evidence and caveats"} to a private JSON file. Run `node <workflow-kit>/workflow.mjs t3 web-batch-answer --instance <instance_root> --submission-id <claim.submission_id> --item-id <claim.item_id> --file <answer.json>`, verify ok and answer_card, then continue to the next item. Keep the original inbox card, active batch and frozen choices untouched. If blocked answer with the precise gap. Never use web-batch-record-forward for a question.',
@@ -15,7 +17,7 @@ export function formatWebDecisionBatchMessage(envelope) {
     '   - `protocol === "service-signal-v1"`: branch on `choice_action` (`acknowledge` -> ack preserving pending revisions + `--state settled`; `show_evidence` -> attach/send evidence without closing card + `--state nonterminal`; `forward_to_owner` or `custom_note` -> forward to `owner_thread_id` + `--state forwarded`).',
     '   - Maintenance blocked-task bundles (`routing_targets` present): NEVER forward raw `custom` or bundled text directly to Maintenance; instead parse and route member-by-member via `t3 route-blocked-reply --reply <claim.bundle_reply>` (using the exact resolved `claim.bundle_reply` from `web-batch-claim`) and reconcile via `t3 reconcile-blocked-dispatch`, recording per-member `--target-key member:<member_id>` transitions (`sending` -> `forwarded|skipped`) and finalizing the item only once every target is resolved.',
     '   - Other multi-target (`company_signal` / `doc_comment_reply` with `impacted_threads`): for each target in `claim.targets`, run `t3 web-batch-record-forward --target-key <key> --state sending` -> `t3_thread_send(threadId: <tid>, mode: "queue", clientRequestId: <target.client_request_id>)` -> `t3 web-batch-record-forward --target-key <key> --state forwarded --owner-message-id <mid>` (mark uninvolved targets `--state skipped`), then finalize item with `--state forwarded|settled`.',
-    '   - `is_upgrade === true`: save the signed envelope JSON and pass `native_proof: {source: "workflow_command_center.ed25519", evidence_ref: "<saved_envelope.json>"}` with `source_message_id: <item_id>` and exact canonical `verbatim_text` (`"${note}"` when `choice_num === "custom"`, else `"${choice_num} ${note}"` if note present, else `"${choice_num}"`) to `t3 upgrade-record` while the claim is active, then finalize `--state settled`.',
+    '   - `is_upgrade === true`: use the exact evidence_ref file returned by web-batch-claim and pass `native_proof: {source: "workflow_command_center.ed25519", evidence_ref: "<evidence_ref>"}` with `source_message_id: <item_id>` and exact canonical `verbatim_text` (`"${note}"` when `choice_num === "custom"`, else `"${choice_num} ${note}"` if note present, else `"${choice_num}"`) to `t3 upgrade-record` while the claim is active, then finalize `--state settled`.',
     '3. For any `reconcile_sending` item: inspect each sending target thread read-only via `t3_thread_read` before recording `forwarded`, `conflict`, or `inconclusive` (never unlock on inconclusive evidence).',
     '4. End silently (`\\u200b`) without flooding chat once all items are processed.',
     '',

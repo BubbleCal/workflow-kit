@@ -745,7 +745,7 @@ function receiptKey(submissionId, itemId) {
  * state, then atomically claims eligible items or records durable conflict receipts
  * (including post-expiry conflict receipts and crash-recovery `reconcile_sending`).
  */
-export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {}) {
+export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now(), expiredOnly = false} = {}) {
   const wfPath = join(instanceRoot, 't3-workflow.json');
   const inboxPath = join(instanceRoot, 'decision-inbox.json');
   const statePath = join(instanceRoot, 'web-submission-state.json');
@@ -793,6 +793,15 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
     };
 
     const seenSub = state.seen_submissions[payload.submission_id];
+    // Operator recovery must never resume a live question or touch any
+    // previously processed batch. Recheck this under the normal state lock.
+    if (expiredOnly && (!v.expired || seenSub || payload.items.some(item =>
+        !item?.item_id || !item.event_key || state.claims[item.event_key] ||
+        state.receipts[receiptKey(payload.submission_id, item.item_id)] ||
+        state.acked_items[receiptKey(payload.submission_id, item.item_id)]))) {
+      return {ok: false, authentic: true, expired: v.expired, reason: 'expected_expired_unseen_batch',
+        claimed: [], reconcile_sending: [], rejected: [], already_terminal: []};
+    }
     if (seenSub && seenSub.payload_hash !== sha256Hex(canonicalJson(payload))) {
       return {ok: false, authentic: true, reason: 'submission_id_payload_conflict', claimed: [], reconcile_sending: [], rejected: [], already_terminal: []};
     }
@@ -820,7 +829,7 @@ export function claimWebBatch(instanceRoot, envelope, {nowMs = Date.now()} = {})
       }
     }
     for (const [key, r] of Object.entries(state.acked_items)) {
-      if (r?.answer_stored && nowMs > Date.parse(r.expires_at) + MAX_CLOCK_SKEW_MS) {
+      if (!expiredOnly && r?.answer_stored && nowMs > Date.parse(r.expires_at) + MAX_CLOCK_SKEW_MS) {
         delete state.acked_items[key];
         mutated = true;
       }

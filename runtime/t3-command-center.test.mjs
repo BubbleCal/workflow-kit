@@ -2,10 +2,11 @@ import {fileURLToPath} from 'node:url';
 import {checkWebCards} from '../t3/web-card-intake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, statSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {recordUpgrade} from '../t3/upgrade.mjs';
+import {claimHubBatch, readHubBatch} from '../t3/web-batch-source.mjs';
 import {
   ackWebReceipts,
   buildEffectiveCardView,
@@ -3593,4 +3594,164 @@ test('confirmed reply ingestion removes only the body while an unexpired questio
   assert.equal(replay.claimed.length, 0);
   assert.equal(replay.already_terminal[0].answer_stored, true);
   assert.equal(replay.already_terminal[0].answer_card, undefined);
+});
+
+test('Hub dispatch resolves the original submission without requiring a model to copy the envelope', t => {
+  const {kp} = makeTempInstance(t);
+  const msg = formatWebDecisionBatchMessage(makeSignedEnvelope(kp, {submissionId:'demo-42'}));
+  assert.match(msg, /web-batch-claim .*--submission-id demo-42/);
+  assert.doesNotMatch(msg, /Save the JSON envelope/);
+});
+
+function recoveryBatch(t, {expired = false, upgrade = false} = {}) {
+  const cards = Array.from({length:5}, (_,i)=>({
+    event_key: upgrade && i === 4 ? 'workflow-upgrade:migrations:test' : 'ticket-'+i,
+    owner_thread_id:'owner-'+i, kind:'decision', title:'Task '+i,
+    options:['1 Acknowledge','2 Defer'], head_sha:'abf12891'
+  }));
+  const {instanceRoot, kp, dir} = makeTempInstance(t,{open_decisions:cards});
+  const items = cards.map((card,i)=>({
+    event_key:card.event_key, item_id:'item-'+i, owner_thread_id:card.owner_thread_id,
+    expected_head_sha:card.head_sha, presentation_digest:buildEffectiveCardView(card).presentation_digest,
+    choice_num:i ? '1' : 'question', choice_label:i ? 'Acknowledge' : 'Ask',
+    note:i ? null : '为什么？ "行"\n```json\n{}\n```'
+  }));
+  const envelope = makeSignedEnvelope(kp, {items, issuedMs:Date.now()-(expired ? 20*60*1000 : 0)});
+  const message = {role:'user', text:formatWebDecisionBatchMessage(envelope)};
+  const page = (...messages)=>({thread:{threadId:'hub-1',projectId:'proj-1'},messages});
+  const statePath = join(instanceRoot,'web-submission-state.json');
+  return {instanceRoot,kp,dir,items,envelope,page,message,statePath};
+}
+
+test('expanded Hub history preserves a mixed batch verbatim and rejects a transcribed digest', t => {
+  const {instanceRoot,envelope,page,message,statePath} = recoveryBatch(t);
+  const wrong = structuredClone(envelope);
+  wrong.payload.items[4].presentation_digest += '1';
+  const invalid = claimWebBatch(instanceRoot,wrong);
+  assert.equal(invalid.reason,'invalid_signature');
+  assert.equal(existsSync(statePath),false);
+  const limits=[];
+  const read=(hub,limit)=>{
+    assert.equal(hub,'hub-1');
+    limits.push(limit);
+    return limit===32 ? page({...message, role:'assistant'}) : page(message,{role:'user',text:'unrelated'});
+  };
+  const claim=claimHubBatch(instanceRoot,'sub-1',{read});
+  assert.deepEqual(limits,[32,256]);
+  assert.equal(claim.claimed.length,5);
+  assert.equal(claim.claimed[0].note,envelope.payload.items[0].note);
+  assert.equal(claim.claimed[0].choice_num,'question');
+  assert.deepEqual(claim.claimed[0].targets,{});
+  assert.equal(claim.evidence_ref,undefined);
+  const before=readFileSync(statePath,'utf8');
+  assert.equal(claimHubBatch(instanceRoot,'sub-1',{read:()=>page(message),expiredOnly:true}).ok,false);
+  assert.equal(readFileSync(statePath,'utf8'),before);
+});
+
+test('scope, ambiguity, wrong IDs and missing/truncated messages never select another submission', t => {
+  const {instanceRoot,page,message,envelope,statePath}=recoveryBatch(t);
+  const read=()=>page(message);
+  assert.throws(()=>readHubBatch(instanceRoot,'sub-1',()=>page(message,message)),/ambiguous/);
+  assert.throws(()=>readHubBatch(instanceRoot,'sub-2',read),/not_found/);
+  assert.throws(()=>readHubBatch(instanceRoot,'sub-1',()=>page({...message,textTruncated:true})),/not_found/);
+  assert.throws(()=>readHubBatch(instanceRoot,'sub-1',()=>page({...message,text:message.text.slice(0,-12)})),/not_found/);
+  for(const field of ['projectId','threadId']){
+    const other=page(message);
+    other.thread[field]='other';
+    assert.throws(()=>readHubBatch(instanceRoot,'sub-1',()=>other),/mismatch/);
+  }
+  const drift=structuredClone(envelope);
+  drift.payload.items[4].presentation_digest+='x';
+  assert.equal(claimHubBatch(instanceRoot,'sub-1',{read:()=>page({role:'user',text:formatWebDecisionBatchMessage(drift)})}).reason,'invalid_signature');
+  assert.equal(existsSync(statePath),false);
+});
+
+test('original private proof is saved for verified upgrades only', t => {
+  const {instanceRoot,message,page,envelope}=recoveryBatch(t,{upgrade:true});
+  const claim=claimHubBatch(instanceRoot,'sub-1',{read:()=>page(message)});
+  assert.equal(claim.claimed[4].is_upgrade,true);
+  assert.equal(statSync(claim.evidence_ref).mode & 0o777,0o600);
+  assert.deepEqual(JSON.parse(readFileSync(claim.evidence_ref,'utf8')),envelope);
+});
+
+test('history beyond the limit recovers using original bytes, expiry receipt sync releases all five items', t => {
+  const {instanceRoot,dir,items,envelope,page,statePath,kp}=recoveryBatch(t,{expired:true,upgrade:true});
+  const inbox=readFileSync(join(instanceRoot,'decision-inbox.json'),'utf8');
+  const store=new CommandCenterStore(join(dir,'cc.sqlite'));
+  t.after(()=>store.close());
+  const submission={projectId:'local',hubThreadId:'hub-1',submissionId:'sub-1',items,signedEnvelope:envelope};
+  assert.equal(store.reserveSubmission(submission).ok,true);
+  store.markSubmissionSending('sub-1');
+  store.markSubmissionDispatched('sub-1',{});
+  const windows=[];
+  assert.throws(()=>claimHubBatch(instanceRoot,'sub-1',{expiredOnly:true,read:(hub,n)=>{windows.push(n);return page()}}),/not_found/);
+  assert.deepEqual(windows,[32,256,2048]);
+  assert.equal(existsSync(statePath),false);
+  const file=join(dir,'original.json');
+  const row=store.db.prepare('SELECT signed_envelope_json FROM web_submissions WHERE project_id=? AND hub_thread_id=? AND submission_id=?').get('local','hub-1','sub-1');
+  writeFileSync(file,row.signed_envelope_json,{mode:0o600});
+  const res=JSON.parse(execFileSync(process.execPath,[fileURLToPath(new URL('../workflow.mjs',import.meta.url)),
+    't3','web-batch-claim','--instance',instanceRoot,'--file',file,'--expired-only'],{encoding:'utf8'}));
+  assert.equal(res.expired,true);
+  assert.deepEqual(res.claimed,[]);
+  assert.deepEqual(res.reconcile_sending,[]);
+  assert.equal(res.evidence_ref,undefined);
+  assert.deepEqual(res.rejected.map(i=>i.reason),Array(5).fill('submission_expired_before_claim'));
+  assert.equal(readFileSync(join(instanceRoot,'decision-inbox.json'),'utf8'),inbox);
+  const state=JSON.parse(readFileSync(statePath,'utf8'));
+  assert.deepEqual(state.claims,{});
+  store.reconcileProject('local',JSON.parse(inbox),state,{webStateSynced:true});
+  assert.deepEqual([...store.getActiveItemsMap('local').values()].map(i=>i.status),Array(5).fill('conflict'));
+  // A successful question keeps the original decision in the open queue.
+  // Late updates to the previous conflict cannot eclipse this retry.
+  const retry={...items[0],item_id:'new-question'};
+  const fresh=makeSignedEnvelope(kp,{submissionId:'sub-2',items:[retry]});
+  assert.equal(store.reserveSubmission({...submission,submissionId:'sub-2',signedEnvelope:fresh,items:[retry]}).ok,true);
+  store.markSubmissionSending('sub-2');
+  store.markSubmissionDispatched('sub-2',{});
+  store.db.prepare('UPDATE web_submission_items SET updated_at=? WHERE item_id=?').run(Date.now()+1000,items[0].item_id);
+  assert.equal(store.getActiveItemsMap('local').get(retry.event_key).status,'dispatched');
+  assert.equal(claimWebBatch(instanceRoot,fresh).claimed[0].choice_num,'question');
+  const answered=recordWebForward(instanceRoot,{submissionId:'sub-2',itemId:retry.item_id,state:'nonterminal',
+    answer:{tldr:'Here is the answer.'},reason:'answered'});
+  assert.equal(answered.ok,true);
+  store.reconcileProject('local',JSON.parse(inbox),JSON.parse(readFileSync(statePath,'utf8')),{webStateSynced:true});
+  const remaining=store.getActiveItemsMap('local');
+  assert.equal(remaining.has(retry.event_key),false);
+  assert.equal(remaining.size,4);
+  assert.equal(store.listAnswers('local').length,1);
+  assert.equal(readFileSync(join(instanceRoot,'decision-inbox.json'),'utf8'),inbox);
+});
+
+test('an interrupted batch keeps its verified question and uncertain send separate on expiry', t => {
+  const {instanceRoot,envelope,statePath}=recoveryBatch(t);
+  assert.equal(claimWebBatch(instanceRoot,envelope).claimed.length,5);
+  recordWebForward(instanceRoot,{submissionId:'sub-1',itemId:'item-1',state:'sending'});
+  const nowMs=Date.now()+20*60*1000;
+  const before=readFileSync(statePath,'utf8');
+  assert.equal(claimWebBatch(instanceRoot,envelope,{expiredOnly:true,nowMs}).ok,false);
+  assert.equal(readFileSync(statePath,'utf8'),before);
+  const result=claimWebBatch(instanceRoot,envelope,{nowMs});
+  assert.deepEqual(result.claimed.map(i=>i.item_id),['item-0']);
+  assert.deepEqual(result.reconcile_sending.map(i=>i.item_id),['item-1']);
+  assert.deepEqual(result.rejected.map(i=>i.reason),Array(3).fill('claim_expired_before_forward'));
+});
+
+test('submission ID CLI reads the configured Hub through the local T3 executable', t => {
+  const {dir,instanceRoot,page,message,statePath}=recoveryBatch(t);
+  const cli=fileURLToPath(new URL('../workflow.mjs',import.meta.url));
+  writeFileSync(join(dir,'t3'), `#!/bin/sh
+[ "$*" = "thread show hub-1 --messages 32 --json" ] || exit 1
+cat <<'END_RESPONSE'
+${JSON.stringify(page(message))}
+END_RESPONSE
+`, {mode:0o700});
+  const run=(...args)=>JSON.parse(execFileSync(process.execPath,[cli,'t3','web-batch-claim','--instance',instanceRoot,...args],
+    {encoding:'utf8',env:{...process.env,PATH:dir+':'+process.env.PATH},stdio:'pipe'}));
+  assert.throws(()=>run('--submission-id','sub-1','--file','bad'));
+  assert.throws(()=>run('--submission-id','sub-1','--expired-only'));
+  assert.equal(existsSync(statePath),false);
+  const claimed=run('--submission-id','sub-1');
+  assert.equal(claimed.claimed.length,5);
+  assert.equal(claimed.authentic,true);
 });

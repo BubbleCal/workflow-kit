@@ -701,13 +701,22 @@ export class CommandCenterStore {
   }
 
   getActiveItemsMap(projectId) {
-    const rows = this.db.prepare(
-      "SELECT * FROM web_submission_items WHERE project_id = ? AND status IN ('reserved', 'sending', 'dispatched', 'unknown', 'conflict')"
-    ).all(projectId);
+    // A conflict belongs to one attempt. A later answer may leave the
+    // decision open, and a late receipt can change an older updated_at.
+    // Insertion order distinguishes attempts even within one millisecond.
+    const rows = this.db.prepare(`
+      SELECT * FROM web_submission_items
+      WHERE project_id = ? AND (
+        status IN ('reserved','sending','dispatched','unknown') OR
+        (status = 'conflict' AND rowid IN (
+          SELECT MAX(rowid) FROM web_submission_items WHERE project_id = ? GROUP BY event_key
+        ))
+      )
+    `).all(projectId, projectId);
     const map = new Map();
     for (const row of rows) {
-      const prev = map.get(row.event_key);
-      if (!prev || row.updated_at > prev.updated_at) map.set(row.event_key, row);
+      // The unique active reservation always takes precedence.
+      if (row.status !== 'conflict' || !map.has(row.event_key)) map.set(row.event_key, row);
     }
     return map;
   }
