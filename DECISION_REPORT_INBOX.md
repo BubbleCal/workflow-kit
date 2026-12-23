@@ -1,5 +1,7 @@
 # Unified Hub (`工作中心` / Decision & Report Inbox) — standard role
 
+Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+
 Every installed T3 instance has **one unified pinned hub conversation** (`工作中心`)
 that binds **both** `roles.main` and `roles.decision_report_inbox` to the **same
 thread ID**. Yang originally introduced the serialized Decision & Report Inbox on

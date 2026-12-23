@@ -1,5 +1,7 @@
 # General domain profile
 
+Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+
 Use `domain_profile: "general"` for a non-code T3-native instance. Existing
 instances default to `"code"`. Both profiles use the same unified hub and
 [serialized decision inbox](DECISION_REPORT_INBOX.md).

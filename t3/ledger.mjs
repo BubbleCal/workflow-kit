@@ -1,3 +1,5 @@
+import {numberLedgerTask} from './task-number.mjs';
+import {checkReport} from './repair.mjs';
 import {challengeEnabled,qualityAcceptance} from './quality-challenge.mjs';
 import {domainProfile, decisionGates, roleBindings} from './domain-profile.mjs';
 import {originalSourceIndex} from './policy-store.mjs';
@@ -76,7 +78,15 @@ export class T3NativeLedger {
     if(this.roles.decision_report_inbox)return 'decision_report_inbox';
     return this.nativeControl?'owner_thread':'main';
   }
-  atomic(fn){this.db.exec('BEGIN IMMEDIATE');try{const v=fn();this.db.exec('COMMIT');return v;}catch(e){this.db.exec('ROLLBACK');throw e;}}
+  atomic(fn){
+    this.db.exec('BEGIN IMMEDIATE');
+    let v;
+    try{v=fn();this.db.exec('COMMIT');}catch(e){this.db.exec('ROLLBACK');throw e;}
+    // Retry by the original canonical key if the projection was interrupted.
+    if(v?.task?.canonical_key)v.task=numberLedgerTask(this.root,this.config,v.task);
+    if(v?.canonical_key&&v.task_id)return numberLedgerTask(this.root,this.config,v);
+    return v;
+  }
   task(id){const r=this.db.prepare('SELECT * FROM tasks WHERE task_id=? OR canonical_key=?').get(id,id);return r&&{...r,data:JSON.parse(r.data),owner:r.owner?JSON.parse(r.owner):null};}
   insertTask(key,data){
     let seq=1;while(this.task(`T3-${String(seq).padStart(3,'0')}`))seq++;
@@ -169,8 +179,14 @@ export class T3NativeLedger {
     need(message&&!message.textTruncated&&message.text===i.summary&&run?.status==='completed','Exact completed native owner report required');
     const data={task_version:task.version,outcome:i.outcome,summary:i.summary,evidence_refs:i.evidence_refs,message_id:message.messageId,run_id:run.runId,next_action_at:i.next_action_at??null,wait_condition:i.wait_condition??null};
     if(data.next_action_at)need(Number.isFinite(Date.parse(data.next_action_at))&&/(Z|[+-]\d\d:\d\d)$/.test(data.next_action_at),'Next action time needs an explicit timezone');
+    if(i.repair_ref && this.config.features?.repair_check?.enabled===true && ['complete','waiting'].includes(i.outcome))data.repair_ref=i.repair_ref;
     const old=this.db.prepare('SELECT * FROM task_reports WHERE report_key=?').get(i.report_key);
     if(old){const {native_evidence_ref,...prior}=JSON.parse(old.data);need(old.task_id===task.task_id&&hash(prior)===hash(data),'Owner report key is immutable');return {recorded:false,task:this.task(task.task_id)};}
+    if(['complete','waiting'].includes(i.outcome)&&this.config.features?.repair_check?.enabled===true){
+      const repair=checkReport(this.root,this.config,{summary:i.summary,owner_thread_id:task.owner.thread_id,
+        task_id:i.task_id,event_key:i.report_key,repair_ref:i.repair_ref});
+      need(repair.ok,'Repair check required before waiting or completion');
+    }
     if(i.outcome==='complete' && challengeEnabled(this.config)){
       const result=qualityAcceptance(this.root,this.config,{
         owner_thread_id:task.owner.thread_id,task_id:task.task_id,quality_tier:i.quality_tier,
@@ -347,6 +363,6 @@ export function runT3Ledger(root,input){const ledger=new T3NativeLedger(root);tr
     return {catalog,sources:sources.filter(s=>ids.has(s.task_id)),mappings,automatic_execution:false,source_state:'historical_archive'};
   }
   if(['migration_pause','migration_import','migration_list','migration_resume'].includes(input.op))return migrationOperation(ledger,input);
-  const operations={register:()=>ledger.register(input),register_review:()=>ledger.registerReview(input),bind_owner:()=>ledger.bind(input),report:()=>ledger.report(input),decision:()=>ledger.decision(input),answer:()=>ledger.answer(input),attention:()=>ledger.attention(input),pending:()=>ledger.pending(),get:()=>ledger.task(input.task_id),settle:()=>ledger.settle(input),observe:()=>ledger.observe(input),sync_terminal:()=>ledger.syncTerminal(input)};
+  const operations={register:()=>ledger.register(input),register_review:()=>ledger.registerReview(input),bind_owner:()=>ledger.bind(input),report:()=>ledger.report(input),decision:()=>ledger.decision(input),answer:()=>ledger.answer(input),attention:()=>ledger.attention(input),pending:()=>ledger.pending(),get:()=>numberLedgerTask(ledger.root,ledger.config,ledger.task(input.task_id)),settle:()=>ledger.settle(input),observe:()=>ledger.observe(input),sync_terminal:()=>ledger.syncTerminal(input)};
   need(operations[input.op],'Unknown T3 native ledger operation');return operations[input.op]();
 }finally{ledger.close();}}

@@ -1,5 +1,7 @@
 # Workflow Kit: T3 branch
 
+Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+
 For brand-new T3 project setup or reconfiguration, read INTERACTIVE_SETUP.md
 (do not silently create an off-by-default empty shell: run Phase 0 workspace/model/connector
 discovery + 2–4 adaptive interactive Q&A rounds, confirm the blueprint, and initialize

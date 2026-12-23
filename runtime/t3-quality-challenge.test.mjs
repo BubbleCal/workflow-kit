@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {qualityStep, qualityAcceptance, qualitySummary} from '../t3/quality-challenge.mjs';
+import {numberLedgerTask} from '../t3/task-number.mjs';
 import {initInstance} from '../t3/init.mjs';
 
 const identity = {task_id:'T3-111',owner_thread_id:'owner'};
@@ -31,6 +32,7 @@ function fixture(t, mode='gate1_and_gate2') {
   initInstance(root,{domain_profile:mode==='off'?'general':'code',project_id:'project',environment_id:'env',
     project_root:root,roles:{main:'hub',decision_report_inbox:'hub',maintenance:'maint'},features:{review_gate:{mode}}});
   const config=JSON.parse(readFileSync(join(root,'t3-workflow.json'),'utf8'));
+  numberLedgerTask(root,config,{task_id:'T3-111',canonical_key:'fixture:111',owner:{thread_id:'owner'}});
   const run=(stage,doc,revision)=>qualityStep(root, config, doc, {stage, revision});
   function cli(...args){
     const r=spawnSync(process.execPath,[fileURLToPath(new URL('../workflow.mjs',import.meta.url)),'t3',...args],

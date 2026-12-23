@@ -1,5 +1,7 @@
 # Autonomous Validation Funnel, Auto-Followups & Capability Frontier (`AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md`)
 
+Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+
 Reusable protocol for installed T3-native workflow instances. When code generation gets 10–100× cheaper, the true bottleneck shifts from **writing code** to **verifying work, deciding quickly, killing non-viable bets on time, and turning completed work into high-ROI next tasks without spamming the human**.
 
 ---

@@ -175,7 +175,7 @@ test('general profile rejects every PR authorization operation before creating P
 });
 
 test('init-general publishes an empty instance and refuses to overwrite existing state', async t => {
-  const f = fixture(t, {roles: {critic: 'critic-service'}, model_routing: {simple: {model: 'example'}}});
+  const f = fixture(t, {task_prefix:'EX',roles: {critic: 'critic-service'}, model_routing: {simple: {model: 'example'}}});
   const root = join(f.root, 'new'), spec = join(f.root, 'spec.json');
   const args = ['init-general', '--instance', root, '--file', spec];
   let result;

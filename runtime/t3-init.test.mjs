@@ -78,6 +78,8 @@ test('t3 init initializes a code instance with enabled services, policies and in
   assert.equal(out.role_topology, 'unified_hub');
   assert.deepEqual(out.missing_standard_roles, []);
   assert.equal(out.verification_policy.mode, 'local_and_ci');
+  assert.equal(JSON.parse(readFileSync(join(instance,'t3-workflow.json'))).task_prefix,'EP');
+  assert.equal(out.features.repair_check.enabled, true);
   assert.equal(out.features.decision_recheck.enabled, true);
   assert.equal(out.features.quality_playbook.enabled, true);
   assert.equal(out.features.discovery.enabled, true);

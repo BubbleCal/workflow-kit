@@ -7,6 +7,33 @@ export const STANDARD_ROLES=['main','decision_report_inbox'];
 export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify(v,null,2)+'\n')}={}){
   const command=args[0],option=name=>{const i=args.indexOf('--'+name);return i<0?undefined:args[i+1];};
   const multiOption=name=>{const out=[];for(let i=0;i<args.length;i++)if(args[i]==='--'+name&&args[i+1]!==undefined)out.push(args[i+1]);return out;};
+  if(command==='task-number'){
+    const instance=option('instance'),op=option('op'),file=option('file');
+    if(!instance||!op)throw Error('Use t3 task-number --instance <root> --op reserve|lookup|list|backfill');
+    const root=resolve(instance);
+    const config=JSON.parse(readFileSync(join(root,'t3-workflow.json'),'utf8'));
+    const {numberCommand}=await import('./task-number.mjs');
+    const input=file?JSON.parse(readFileSync(file==='-'?0:resolve(file),'utf8')):
+      {project_id:config.project_id,key:option('key'),owner:option('owner'),task_number:option('number')};
+    output(numberCommand(root,config,op,input));return;
+  }
+  if(command==='repair-check'){
+    const instance=option('instance'),file=option('file');
+    if(!instance||!file)throw Error('Use t3 repair-check --stage stop|record|accept|audit|sweep --instance <root> --file <input.json|->');
+    const root=resolve(instance);
+    const {repairCommand}=await import('./repair.mjs');
+    const config=JSON.parse(readFileSync(join(root,'t3-workflow.json'),'utf8'));
+    const input=JSON.parse(readFileSync(file==='-'?0:resolve(file),'utf8'));
+    const result=repairCommand(root,config,option('stage'),input);
+    if(option('stage')==='accept'&&config.task_prefix){
+      const {resolveNumber}=await import('./task-number.mjs');
+      try { Object.assign(result,resolveNumber(root,config,input)); }
+      catch(error){ result.ok=false; result.error=error.message; }
+    }
+    output(result);
+    if(!result.ok)process.exitCode=2;
+    return;
+  }
   if(command==='init'){
     const instance=option('instance'),file=option('file');
     if(!instance||!file)throw Error('Use t3 init --instance <root> --file <spec.json>');
@@ -202,6 +229,12 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
       const config=JSON.parse(readFileSync(join(root,'t3-workflow.json'),'utf8'));
       const {qualityStep}=await import('./quality-challenge.mjs');
       result=qualityStep(root,config,doc,{stage,revision});
+      if(result.ok&&stage==='start'&&config.task_prefix&&doc.task_id&&doc.owner_thread_id){
+        const {numberCommand}=await import('./task-number.mjs');
+        const number=numberCommand(root,config,'reserve',{project_id:config.project_id,
+          key:doc.task_id,owner:doc.owner_thread_id});
+        result.task_number=number.task_number;
+      }
     }else{
       if(!['brief','design','delivery'].includes(stage))throw Error('Use --instance for a recorded quality stage');
       result=checkQuality(doc,{stage,revision});
@@ -253,6 +286,23 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
       enforceIssueUpdated, reserveReplay
     });
     if(['completion','review_ready'].includes(result.kind)){
+      if(wfFile&&config.task_prefix&&result.ok){
+        const {resolveNumber}=await import('./task-number.mjs');
+        try { Object.assign(result,resolveNumber(dirname(resolve(wfFile)),config,result.parsed)); }
+        catch(error){
+          result.ok=false;
+          result.blockers.push({code:'task_number_required',message:error.message});
+        }
+      }
+      if(wfFile&&config.features?.repair_check?.enabled===true&&result.ok){
+        const {checkReport}=await import('./repair.mjs');
+        try { result.repair=checkReport(dirname(resolve(wfFile)),config,result.parsed); }
+        catch(error){result.repair={ok:false,error:error.message};}
+        if(!result.repair.ok){
+          result.ok=false;
+          result.blockers.push({code:'repair_check_required',message:'Reconcile failed outcomes with t3 repair-check --stage record. Keep urgent blockers on their existing channel.'});
+        }
+      }
       const {qualityAcceptance}=await import('./quality-challenge.mjs');
       result.quality=wfFile
         ? qualityAcceptance(dirname(resolve(wfFile)),config,result.parsed,{service:taskType==='exempt'})
@@ -582,6 +632,8 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 status --instance <root>',
     't3 quality-summary --instance <root>',
     't3 quality-check --stage brief|start|challenge|design|delivery|acceptance|feedback --file <quality.json> [--instance <root>] [--revision <artifact-id>]',
+    't3 task-number --instance <root> --op reserve|lookup|list|backfill [--key KEY --owner OWNER | --number ID | --file JSON]',
+    't3 repair-check --stage stop|record|accept|audit|sweep --instance <root> --file <input.json|->',
     't3 preflight-handoff --file <handoff.txt> [--task-type implementation|research|exempt] [--instance <root>] [--exempt-ticket <ID>]',
     't3 pre-push [--cwd <dir>] [--base origin/main] [--max-crates 6] [--max-slots 2] [--jobs 4] [--dry-run]',
     't3 classify-ci --file <checks.json> [--retired-pattern <regex>] [--vote-pattern <regex>] [--max-infra-retries <n>]',

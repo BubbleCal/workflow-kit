@@ -1,6 +1,7 @@
 import {linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {decisionGates, domainProfile, roleBindings} from './domain-profile.mjs';
+import {taskPrefix} from './task-number.mjs';
 import {T3NativeLedger} from './ledger.mjs';
 
 export const VERIFICATION_MODES = ['local_and_ci', 'ci_only', 'ci_and_managed_vm', 'not_applicable'];
@@ -28,6 +29,11 @@ function validateApprovalBoundaries(boundaries) {
 function validateFeatures(features, roles) {
   if (features === undefined) return;
   if (!isPlainObject(features)) throw Error('features must be an object');
+
+  if (features.repair_check !== undefined &&
+      (!isPlainObject(features.repair_check) || typeof features.repair_check.enabled !== 'boolean')) {
+    throw Error('features.repair_check.enabled must be a boolean');
+  }
 
   if (features.decision_recheck !== undefined &&
       (!isPlainObject(features.decision_recheck) || typeof features.decision_recheck.enabled !== 'boolean')) {
@@ -127,6 +133,8 @@ export function initInstance(root, spec, {requiredProfile = null} = {}) {
     attention: {decision_location: 'decision_report_inbox'},
     ...spec
   };
+  config.task_prefix=taskPrefix(config);
+  config.task_number_cutover=new Date().toISOString();
   const profile = domainProfile(config);
   if (requiredProfile && profile !== requiredProfile) {
     throw Error(`init-${requiredProfile} requires a ${requiredProfile} T3-native configuration`);
@@ -143,6 +151,7 @@ export function initInstance(root, spec, {requiredProfile = null} = {}) {
   validateApprovalBoundaries(config.approval_boundaries);
   validateFeatures(config.features, roles);
   config.features = {
+    repair_check: {enabled: true},
     decision_recheck: {enabled: true},
     quality_playbook: {enabled: true},
     hub_inbox_clarity: {enabled: true},

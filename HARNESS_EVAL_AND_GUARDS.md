@@ -1,5 +1,7 @@
 # Harness Behavioral Regression Eval, Deterministic Guards & Thin Modular Protocols
 
+Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+
 Inspired by production agent-loop engineering (Layered Harness Architecture), `workflow-kit` pairs **Layer 1 thin on-demand protocols**, **Layer 2 deterministic CLI guards**, and **Layer 4 behavioral regression evaluation** so reliability does not depend on bloated prompts alone.
 
 ---

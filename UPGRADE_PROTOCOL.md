@@ -1,5 +1,8 @@
 # Cross-Project Interactive Upgrade Protocol (`Maintenance -> Unified Hub -> Maintenance`)
 
+Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+Choose a unique two-letter uppercase project `task_prefix`. Wire the guard, assignment and audit steps into actual project instructions and enabled native prompts. For existing installations set `features.repair_check.enabled` and `task_number_cutover` once within the authorized scope, backfill and verify.
+
 Every T3-native instance's **Maintenance** role (`roles.maintenance`) **automatically checks read-only for upstream `workflow-kit` updates** on its scheduled passes — and **notifies the user for approval through that project's own Unified Hub (`工作中心`) before modifying any local workflow files**.
 
 ---

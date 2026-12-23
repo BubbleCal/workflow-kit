@@ -1,5 +1,7 @@
 # T3-native workflow
 
+Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+
 T3 is the only execution control plane for an installed T3 instance. Use native
 threads, runs, queues, asynchronous questions, PR watches, schedules and thread
 controls. Do not start a second runtime, scheduler, polling loop or wake relay.

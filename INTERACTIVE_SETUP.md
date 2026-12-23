@@ -1,5 +1,8 @@
 # Interactive Setup & Reconfiguration (`T3-Native`)
 
+Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+Choose a unique two-letter uppercase project `task_prefix`. Wire the guard, assignment and audit steps into actual project instructions and enabled native prompts. For existing installations set `features.repair_check.enabled` and `task_number_cutover` once within the authorized scope, backfill and verify.
+
 When a user asks to **configure, install, or reconfigure** `workflow-kit` for a brand-new project (or tune an existing project's workflow), **NEVER silently generate an almost-empty "everything off by default" shell.**
 
 Instead, run a **short, adaptive multi-round interactive interview** so the workflow starts on **Day 1** in the exact shape the user wants — with their chosen services, schedules, model routing, verification policy, review gates, and approval boundaries **enabled and wired up immediately**.

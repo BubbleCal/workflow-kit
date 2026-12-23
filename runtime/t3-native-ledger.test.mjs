@@ -306,3 +306,28 @@ test('one-task owners cannot substitute a new ID and late-bound legacy owners ke
   assert.equal(qualityAcceptance(f.root,config,unrelated,{lookupOwner:unexpected}).ok,false);
   assert.equal(qualityAcceptance(f.root,config,{...oldFields,owner_thread_id:'new-owner'}).ok,false);
 });
+
+test('original failed outcome cannot silently wait or complete while an incident can still be reported',t=>{
+  const f=fixture(t),task=f.register();f.bind(task.task_id);
+  f.ledger.config.features={repair_check:{enabled:true}};
+  const summary='The required capture failed. Waiting for another sample.';
+  const native_proof=f.proof('owner',[{type:'assistant_message',messageId:'m',runId:'r',text:summary,textTruncated:false}]);
+  const saved=JSON.parse(readFileSync(native_proof.evidence_ref,'utf8')),body=JSON.parse(saved.response.content[0].text);
+  body.recentRuns=[{runId:'r',status:'completed'}];
+  writeFileSync(native_proof.evidence_ref,JSON.stringify(body));
+  const req={task_id:task.task_id,expected_version:1,report_key:'capture',message_id:'m',
+    summary,evidence_refs:['actual-report'],native_proof};
+  for(const outcome of ['waiting','complete'])
+    assert.throws(()=>f.ledger.report({...req,outcome}),/Repair check required/);
+  assert.equal(f.ledger.report({...req,outcome:'blocked'}).recorded,true);
+});
+
+test('registration returns the permanent number and the unchanged callback key',t=>{
+  const f=fixture(t);f.ledger.config.task_prefix='LD';
+  const task=f.register();
+  assert.equal(task.task_number,'LD-1');assert.equal(task.task_id,'T3-001');
+  const bound=f.bind(task.task_id);
+  assert.equal(bound.task_number,'LD-1');
+  assert.equal(f.register().task_number,'LD-1');
+  assert.equal(f.ledger.task('T3-001').owner.thread_id,'owner');
+});
