@@ -1345,10 +1345,12 @@ function reportCard(r) {
   const evidence = r.summary && r.summary !== r.tldr ? r.summary : '';
   // Legacy content is already authorized. Never fetch a private owner summary
   // or invent background from an ID. Keep the full source available.
-  const paragraphs = !context && evidence ? evidence.split(/\n\s*\n/) : [];
-  const lead = paragraphs.shift();
-  const rest = context ? evidence : paragraphs.join('\n\n');
-  if (rest) details.push(markdown(rest));
+  // Resolve references and fenced blocks across the entire document first.
+  const tokens = blocks(evidence);
+  const lead = !context && Array.isArray(tokens) && tokens[0]?.type === 'paragraph'
+    ? tokens.slice(0,1) : null;
+  const rest = lead ? tokens.slice(1) : tokens;
+  if (rest.length) details.push(markdown(rest));
   for (const chart of r.charts) details.push(reportChart(chart));
   return el('article',{class:'card report-item','data-report-id':r.id},[
     el('div',{class:'card-badges report-meta'},[
@@ -1361,7 +1363,7 @@ function reportCard(r) {
     context ? el('p',{class:'report-context',text:context.background}) : null,
     r.tldr ? el('p',{class:'card-tldr',text:r.tldr}) : null,
     lead ? markdown(lead,'report-context') : null,
-    !context && !evidence ? el('p',{class:'report-context',text:'原汇报未提供更多背景。'}) : null,
+    !context && !lead ? el('p',{class:'report-context',text:evidence ? '旧汇报未单列背景，原文见详情。' : '原汇报未提供更多背景。'}) : null,
     r.next_action ? el('div',{class:'report-next'},[
       el('strong',{text:'下一步'}), markdown(r.next_action)
     ]) : null,

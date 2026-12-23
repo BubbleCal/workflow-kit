@@ -230,3 +230,18 @@ test('new or revised reports require standalone context while legacy rows and wi
   assert(!ok({...ready,draft:'post me'}));
   assert(!ok({...ready,report_context:{...report_context,path:'private'}}));
 });
+
+test('reject malformed report batches at intake before they can hide valid siblings',()=>{
+  const entry = {kind:'completion',event_key:'one',web_report:true,requires_yang_action:false,
+    received_at:'2026-12-23T12:00:00Z',source_refs:['ticket'],title:'Task',tldr:'Merged',
+    report_context:{subject:'Index refresh',background:'Concurrent writes delayed queries.'}};
+  const check=web_reports=>checkWebCards(empty(),{...empty(),web_reports}).report;
+  for (const bad of [null,{},[null],[{web_report:false}],[{event_key:'one'}],
+    [entry,entry],[entry,{event_key:'one',web_report:false}],
+    [{...entry,quiet:true}],[{...entry,silent:true}]]) {
+    assert(!check(bad).ok,JSON.stringify(bad));
+    const legacy={...empty(),web_reports:bad};
+    assert(checkWebCards(legacy,structuredClone(legacy)).report.ok);
+  }
+  assert(check([entry,{event_key:'other',web_report:false}]).ok);
+});

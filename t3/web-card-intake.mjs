@@ -146,16 +146,26 @@ export function checkWebCards(live, proposed = null, {backfill = false} = {}) {
   // Apply publication checks only to the Hub's explicit reports. A legacy
   // report must never prevent a decision elsewhere in the inbox from arriving.
   const reports = value => Array.isArray(value?.web_reports) ? value.web_reports : [];
+  const reportBatchChanged = proposed !== null && !equal(candidate.web_reports,live.web_reports);
+  const batchIssues = reportBatchChanged ? blockers : warnings;
+  if (candidate.web_reports !== undefined && !Array.isArray(candidate.web_reports))
+    batchIssues.push({event_key:'web_reports',issues:['invalid_report_list']});
   const priorReports = new Map(reports(live).map(r=>[r?.event_key,r]));
+  const seenReports = new Set();
   for (const row of reports(candidate)) {
-    if (row?.web_report !== true) continue;
+    if (!text(row?.event_key) || typeof row.web_report !== 'boolean' || seenReports.has(row.event_key)) {
+      batchIssues.push({event_key:row?.event_key ?? 'web_reports',issues:['invalid_or_duplicate_report']});
+      continue;
+    }
+    seenReports.add(row.event_key);
+    if (!row.web_report) continue;
     const old = priorReports.get(row.event_key);
     const issues = [];
     const context = reportContext(row);
     if (!context) issues.push('report_needs_subject_and_background');
     else issues.push(...checkCardCopy({title:context.subject,tldr:row.tldr,
       sections:[{label:'Background',text:context.background}]}));
-    if (row.kind !== 'completion' || row.requires_yang_action !== false ||
+    if (row.kind !== 'completion' || row.quiet || row.silent || row.requires_yang_action !== false ||
         [row.options,row.web_card?.options].some(v=>v!=null && (!Array.isArray(v) || v.length)) ||
         DRAFT_ALIASES.some(k=>row[k]!=null || row.web_card?.[k]!=null))
       issues.push('report_must_be_read_only');
