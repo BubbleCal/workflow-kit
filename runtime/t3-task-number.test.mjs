@@ -75,3 +75,16 @@ test('unbound ledger numbers cannot be claimed by a nonledger reservation',t=>{
   cmd('backfill');
   assert.equal(cmd('lookup',{key:'ledger'}).owner,'right');
 });
+test('a ledger registration supersedes even an earlier provisional owner',t=>{
+  const {root,cmd,resolve}=setup(t);
+  const first=cmd('reserve',{key:'job',owner:'a'});
+  const db=new DatabaseSync(join(root,'t3-workflow.sqlite'));
+  db.exec("CREATE TABLE tasks(task_id TEXT,canonical_key TEXT,owner TEXT,created_at INTEGER); INSERT INTO tasks VALUES('T3-123','job',null,1)");
+  cmd('backfill');
+  assert.throws(()=>resolve({task_id:'job'}));
+  assert.throws(()=>cmd('reserve',{key:'job',owner:'a'}));
+  db.prepare('UPDATE tasks SET owner=?').run(JSON.stringify({thread_id:'b'}));db.close();
+  cmd('backfill');
+  assert.equal(resolve({owner_thread_id:'b',task_id:'T3-123'}).task_number,first.task_number);
+  assert.throws(()=>resolve({task_id:'job'}));
+});

@@ -20,7 +20,7 @@ function containsOccurrence(text,value){
   return false;
 }
 
-function outcomesOf(input){
+export function outcomesOf(input){
   const lists=[input.repair_outcomes,input.outcomes].filter(x=>x!==undefined)
     .map(x=>typeof x==='string'?JSON.parse(x):x);
   need(lists.every(x=>Array.isArray(x)&&hash(x)===hash(lists[0])),'Conflicting outcome representations');

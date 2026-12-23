@@ -63,14 +63,19 @@ function index(root,config,fn){
         requireValue(!old||old.key===key&&(!old.legacy||old.legacy===legacy),'Conflicting canonical task');
         requireValue(!get(legacy)||get(legacy).n===old?.n,'Conflicting legacy task');
       }
-      if(old){
-        if(old.legacy&&owner&&!legacy)requireValue(old.owner===owner,'Use authoritative ledger owner binding');
+      if(old&&legacy){
+        // A pre-launch reservation can predate admission. The authenticated
+        // ledger replaces any provisional binding, including with unbound.
+        // A stale unbound read must not clear a later immutable ledger bind.
+        if(!old.legacy||owner)
+          db.prepare('UPDATE numbers SET owner=?,legacy=? WHERE n=?').run(owner||null,legacy,old.n);
+      }else if(old){
+        if(old.legacy&&owner)requireValue(old.owner===owner,'Use authoritative ledger owner binding');
         if(owner&&old.owner&&old.owner!==owner){
           requireValue(!old.legacy,'Ledger transfers must use the original ledger binding');
           requireValue(previous_owner===old.owner&&valid(successor_receipt),'Changed owner requires a verified successor receipt');
         }
-        db.prepare('UPDATE numbers SET owner=coalesce(?,owner), legacy=coalesce(?,legacy) WHERE n=?')
-          .run(owner||null,legacy||null,old.n);
+        if(owner)db.prepare('UPDATE numbers SET owner=? WHERE n=?').run(owner,old.n);
       }else{
         const preferred=legacy?.match(/^T3-0*([1-9]\d*)$/)?.[1];
         const n=preferred&&Number.isSafeInteger(Number(preferred))&&!db.prepare('SELECT 1 FROM numbers WHERE n=?').get(preferred)
@@ -87,7 +92,6 @@ function index(root,config,fn){
 
 export function numberCommand(root,config,op,input={}){
   requireValue(config.task_prefix&&config.project_id===input.project_id,'Expected configured project_id and task_prefix');
-  const ledger=op==='backfill'?businessRows(root,config.project_id):[];
   return index(root,config,({get,byOwner,byLabel,present,reserve,all})=>{
     if(op==='reserve'){
       requireValue(valid(input.key)&&!input.legacy,'Use a canonical task key');
@@ -102,6 +106,7 @@ export function numberCommand(root,config,op,input={}){
     }
     if(op==='list')return all().map(present);
     requireValue(op==='backfill','Expected reserve, lookup, list or backfill');
+    const ledger=businessRows(root,config.project_id);
     const {threads=[],goals=[],schedules=[]}=input;
     for(const l of ledger)reserve(l);
     for(const g of goals)reserve({key:g.key,owner:g.owner});

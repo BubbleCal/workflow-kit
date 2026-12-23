@@ -218,6 +218,11 @@ test('original owner reports preserve real wait and completion evidence without 
   const wait=report('waiting',{wait_condition:'Dependency release'});
   assert.equal(f.ledger.report(wait).task.state,'waiting');
   const done=report('complete');assert.equal(f.ledger.report(done).business_acceptance,false);
+  f.ledger.config.features={repair_check:{enabled:true}};
+  const outcomes=[{id:'same-task',status:'failed'}];
+  assert.throws(()=>f.ledger.report({...done,repair_outcomes:'[]',outcomes}),/Conflicting outcome/);
+  assert.throws(()=>f.ledger.report({...done,outcomes}),/Repair check/);
+  assert.throws(()=>f.ledger.report({...done,outcomes:[{id:'different',status:'passed'}]}),/immutable/);
   assert.equal(f.ledger.report(report('complete')).recorded,false);
   assert.equal(f.ledger.report(wait).task.state,'reported_complete');
   assert.throws(()=>f.ledger.report({...done,expected_version:2}),/task version/);

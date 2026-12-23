@@ -1,5 +1,5 @@
 import {numberLedgerTask} from './task-number.mjs';
-import {checkReport} from './repair.mjs';
+import {checkReport,outcomesOf} from './repair.mjs';
 import {challengeEnabled,qualityAcceptance} from './quality-challenge.mjs';
 import {domainProfile, decisionGates, roleBindings} from './domain-profile.mjs';
 import {originalSourceIndex} from './policy-store.mjs';
@@ -179,14 +179,16 @@ export class T3NativeLedger {
     need(message&&!message.textTruncated&&message.text===i.summary&&run?.status==='completed','Exact completed native owner report required');
     const data={task_version:task.version,outcome:i.outcome,summary:i.summary,evidence_refs:i.evidence_refs,message_id:message.messageId,run_id:run.runId,next_action_at:i.next_action_at??null,wait_condition:i.wait_condition??null};
     if(data.next_action_at)need(Number.isFinite(Date.parse(data.next_action_at))&&/(Z|[+-]\d\d:\d\d)$/.test(data.next_action_at),'Next action time needs an explicit timezone');
-    if(i.repair_ref && this.config.features?.repair_check?.enabled===true && ['complete','waiting'].includes(i.outcome))data.repair_ref=i.repair_ref;
-    const old=this.db.prepare('SELECT * FROM task_reports WHERE report_key=?').get(i.report_key);
-    if(old){const {native_evidence_ref,...prior}=JSON.parse(old.data);need(old.task_id===task.task_id&&hash(prior)===hash(data),'Owner report key is immutable');return {recorded:false,task:this.task(task.task_id)};}
     if(['complete','waiting'].includes(i.outcome)&&this.config.features?.repair_check?.enabled===true){
+      const outcomes=outcomesOf(i);
+      if(outcomes.length)data.repair_outcomes=outcomes;
+      if(i.repair_ref)data.repair_ref=i.repair_ref;
       const repair=checkReport(this.root,this.config,{summary:i.summary,repair_outcomes:i.repair_outcomes,outcomes:i.outcomes,owner_thread_id:task.owner.thread_id,
         task_id:i.task_id,event_key:i.report_key,repair_ref:i.repair_ref});
       need(repair.ok,'Repair check required before waiting or completion');
     }
+    const old=this.db.prepare('SELECT * FROM task_reports WHERE report_key=?').get(i.report_key);
+    if(old){const {native_evidence_ref,...prior}=JSON.parse(old.data);need(old.task_id===task.task_id&&hash(prior)===hash(data),'Owner report key is immutable');return {recorded:false,task:this.task(task.task_id)};}
     if(i.outcome==='complete' && challengeEnabled(this.config)){
       const result=qualityAcceptance(this.root,this.config,{
         owner_thread_id:task.owner.thread_id,task_id:task.task_id,quality_tier:i.quality_tier,
