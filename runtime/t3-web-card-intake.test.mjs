@@ -209,3 +209,24 @@ test('first presentation refuses a stale frozen menu stored in the active slot',
   assert.equal(view(checked.candidate)[0].options[0].label, 'Ship');
   assert.equal(buildReplayBatchSpec(replayInbox(checked.candidate)).cards[0].options[0], '1 Ship');
 });
+
+test('new or revised reports require standalone context while legacy rows and withdrawals remain usable',()=>{
+  const legacy={web_report:true,kind:'completion',event_key:'result',task_id:'LD-101',requires_yang_action:false,
+    source_refs:['LD-101'],received_at:'2026-12-22T12:00:00Z',title:'LD-101',tldr:'Merged, release on hold.'};
+  const withReport=r=>({...empty(),web_reports:[r]});
+  const ok=(r,base=empty())=>checkWebCards(base,withReport(r)).report.ok;
+  assert(!ok(legacy));
+  assert(ok(legacy,withReport(legacy)));
+  assert(!ok({...legacy,title:'Updated'},withReport(legacy)));
+  assert(ok({event_key:'result',web_report:false},withReport(legacy)));
+  const report_context={subject:'Full-text query latency after refresh',background:'The release requires query latency to recover after maintenance.'};
+  const ready={...legacy,report_context};
+  assert(ok(ready));
+  for(const subject of ['LD-101','PR #123','LD-101 · Sophon #13005 已合入','已完成','a'.repeat(96)])
+    assert(!ok({...legacy,report_context:{...report_context,subject}}),subject);
+  assert(!ok({...legacy,report_context:{...report_context,background:legacy.tldr}}));
+  assert(!ok({...ready,tldr:'a'.repeat(96)}));
+  assert(!ok({...ready,options:['1 Confirm']}));
+  assert(!ok({...ready,draft:'post me'}));
+  assert(!ok({...ready,report_context:{...report_context,path:'private'}}));
+});

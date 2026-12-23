@@ -1,4 +1,5 @@
 // Informational results never enter the decision/submission state machine.
+import {reportContext} from '../t3/card-copy.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {matchesExcludeIds, resolveStoredPolicyOrFailClosed} from './waiting-monitor.mjs';
 
@@ -22,7 +23,7 @@ function lineChart(chart) {
     series:series.map(({name,values})=>({name,values}))};
 }
 
-export function reportContent(row) {
+export function reportContent(row, explicit = false) {
   if (!text(row?.event_key) || row.kind !== 'completion' || row.requires_yang_action !== false ||
       !text(row.title) || (!text(row.tldr) && !text(row.summary)) || !Number.isFinite(Date.parse(row.received_at)) ||
       (row.options != null && (!Array.isArray(row.options) || row.options.length)) ||
@@ -31,6 +32,9 @@ export function reportContent(row) {
     tldr:text(row.tldr) ? row.tldr.trim() : '', summary:text(row.summary) ? row.summary.trim() : '',
     next_action:text(row.next_action) ? row.next_action.trim() : '',
     charts:Array.isArray(row.charts) ? row.charts.slice(0,3).map(lineChart).filter(Boolean) : []};
+  // Never project a field from private completion history as published context.
+  const context = explicit && reportContext(row);
+  if (context) content.report_context = context;
   return content;
 }
 
@@ -49,18 +53,22 @@ export function ingestReports(db, projectId, policy, inbox) {
     VALUES(?,?,?,?,?,?,?)
     ON CONFLICT(scope,event_key) DO UPDATE SET
       id=CASE WHEN revision=excluded.revision THEN id ELSE excluded.id END,
-      read_at=CASE WHEN revision=excluded.revision THEN read_at ELSE NULL END,
+      read_at=CASE WHEN revision=excluded.revision OR
+        (explicit=1 AND excluded.explicit=1 AND revision=?) THEN read_at ELSE NULL END,
       revision=excluded.revision, explicit=excluded.explicit,
       source_json=excluded.source_json, received_at=excluded.received_at
     WHERE excluded.explicit OR (NOT explicit AND excluded.received_at >= received_at)
   `);
   function put(r, explicit) {
     if (!text(r?.event_key)) return;
-    const content = reportContent(r);
+    const content = reportContent(r,explicit);
     if (!explicit || r.web_report) preserve.run(scope,r.event_key,hash(r),JSON.stringify(r));
     const publish = content && (!explicit || r.web_report === true);
+    // Only the first context-only enrichment of the exact old publication
+    // carries its read timestamp. Always rotate the stale read control.
+    const priorVersion = publish && content.report_context ? hash(reportContent(r)) : null;
     upsert.run(scope,r.event_key,randomUUID(),publish ? hash(content) : 'withdrawn',
-      Number(explicit),publish ? JSON.stringify(r) : null,Date.parse(r.received_at) || 0);
+      Number(explicit),publish ? JSON.stringify(r) : null,Date.parse(r.received_at) || 0,priorVersion);
   }
   for (const r of Array.isArray(inbox.recent_completions) ? inbox.recent_completions : []) {
     if (r?.authenticated_intake === true && text(r.native_source_message_id) &&
@@ -107,7 +115,7 @@ export function visibleReports(project, store, {history=false, id=null}={}) {
   const reports = [];
   for (const row of rows) {
     if (pending.has(row.event_key) || reportExcluded(store.db,scope,row.event_key,policy.exclude_ids)) continue;
-    const content = reportContent(JSON.parse(row.source_json));
+    const content = reportContent(JSON.parse(row.source_json),row.explicit===1);
     if (content) reports.push({...content, id:row.id, project_id:project.id,
       received_at:row.received_at, read_at:row.read_at});
   }

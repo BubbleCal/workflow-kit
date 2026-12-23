@@ -33,3 +33,25 @@ export function overlayDraftMatches(item, frozen, aliases) {
   if (!expected) return true;
   return aliases.map(k => frozen[k]).find(s => typeof s === 'string' && s.trim()) === expected;
 }
+
+// An ID is useful for lookup, but the reader must also be able to name the work.
+// This catches structural placeholders. The Hub still checks the actual meaning.
+function descriptive(value, limit) {
+  if (typeof value !== 'string' || /[\r\n]/.test(value) || Array.from(value.trim()).length > limit) return false;
+  const remainder = value.normalize('NFKC')
+    .replace(/\b[A-Z][A-Z0-9]*-\d+\b|(?:[\w./-]+\s+)?#\d+|\b(?:PR|issue|task)\s*\d+\b/gi,'')
+    .replace(/(?:已|仍|待)?(?:合入|合并|完成|发布|结束|修复|暂停|验证|通过|关闭|结案|更新|处理|阻塞|审核|检查|汇报|成功|失败|上线)|\b(?:merged|done|completed|closed|pending|blocked|updated|released|status|report)\b/gi,'')
+    .replace(/[^\p{L}]/gu,'');
+  return remainder.length >= 2;
+}
+
+export function reportContext(row) {
+  const context = row?.report_context;
+  if (!context || typeof context !== 'object' || Array.isArray(context) ||
+      Object.keys(context).some(k=>k!=='subject' && k!=='background')) return null;
+  const {subject,background} = context;
+  if (!descriptive(subject,95) || !descriptive(background,120)) return null;
+  const copy = [subject,background,row.tldr].filter(s=>typeof s==='string').map(s=>s.trim().toLowerCase());
+  if (new Set(copy).size !== copy.length) return null;
+  return {subject:subject.trim(),background:background.trim()};
+}

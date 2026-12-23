@@ -1336,18 +1336,35 @@ function reportChart(chart) {
 
 function reportCard(r) {
   const project = state.projects.find(p=>p.id===r.project_id);
+  const context = r.report_context;
+  // Keep references searchable without making a task ID the headline.
+  const refs = [...new Set((r.title+' '+r.task_id).match(/\b[A-Z]{2,8}-\d+\b|#\d+/g) || [])];
   const details = [];
-  if (r.summary && r.summary!==r.tldr) details.push(markdown(r.summary));
-  if (r.next_action) details.push(el('p',{class:'report-next',text:'下一步 · '+r.next_action}));
+  const original = context && context.subject !== r.title;
+  if (original) details.push(el('p',{class:'report-original', text:r.title}));
+  const evidence = r.summary && r.summary !== r.tldr ? r.summary : '';
+  // Legacy content is already authorized. Never fetch a private owner summary
+  // or invent background from an ID. Keep the full source available.
+  const paragraphs = !context && evidence ? evidence.split(/\n\s*\n/) : [];
+  const lead = paragraphs.shift();
+  const rest = context ? evidence : paragraphs.join('\n\n');
+  if (rest) details.push(markdown(rest));
   for (const chart of r.charts) details.push(reportChart(chart));
-  return el('article',{class:'report-item','data-report-id':r.id},[
-    el('div',{class:'report-meta'},[
+  return el('article',{class:'card report-item','data-report-id':r.id},[
+    el('div',{class:'card-badges report-meta'},[
       el('span',{class:r.read_at == null ? 'badge tone-accent' : '',text:r.read_at == null ? '未读汇报' : '已读汇报'}),
       el('span',{text:project?.name || r.project_id}),
+      context && refs.length ? el('span',{class:'report-refs',text:refs.join(' · ')}) : null,
       el('time',{text:dashboardTime(r.received_at)})
     ]),
-    el('h3',{text:r.title}),
-    r.tldr ? el('p',{class:'report-lead',text:r.tldr}) : null,
+    el('h3',{class:'card-title',text:context?.subject || r.title}),
+    context ? el('p',{class:'report-context',text:context.background}) : null,
+    r.tldr ? el('p',{class:'card-tldr',text:r.tldr}) : null,
+    lead ? markdown(lead,'report-context') : null,
+    !context && !evidence ? el('p',{class:'report-context',text:'原汇报未提供更多背景。'}) : null,
+    r.next_action ? el('div',{class:'report-next'},[
+      el('strong',{text:'下一步'}), markdown(r.next_action)
+    ]) : null,
     details.length ? replyDisclosure('report:'+r.id,el('summary',{text:r.charts.length ?
       '查看详情 · '+r.charts.length+' 张图' : '查看详情'}),details,Boolean(state.search.trim())) : null,
     r.read_at == null ? el('button',{type:'button',class:'btn ghost report-read',text:'标为已读',onclick:async e=>{
@@ -1377,7 +1394,7 @@ function renderReports(content, scoped) {
   const history=state.decisionFilter==='reports';
   const query=searchText(state.search.trim());
   const matching=scoped.filter(r=>(history || r.read_at==null) &&
-    (!query || [r.title,r.task_id,r.tldr,r.summary,r.next_action,...r.charts.map(c=>c.title)]
+    (!query || [r.report_context?.subject,r.report_context?.background,r.title,r.task_id,r.tldr,r.summary,r.next_action,...r.charts.map(c=>c.title)]
       .some(s=>searchText(s).includes(query))));
   const globalUnread=state.reports.filter(r=>r.read_at==null).length;
   if (globalUnread>scoped.filter(r=>r.read_at==null).length ||

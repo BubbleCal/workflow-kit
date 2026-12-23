@@ -1,5 +1,6 @@
 // The Hub is the only inbox writer. Validate a proposed inbox against the live
 // one, returning a separate prepared candidate. Never edit the supplied objects.
+import {reportContext} from './card-copy.mjs';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {DRAFT_ALIASES, EFFECTIVE_DISPLAY_FIELDS, VERSION_FIELDS, classifyWebCard,
   normalizeRichOptions, webCardSourceId} from './web-decision-batch.mjs';
@@ -141,6 +142,30 @@ export function checkWebCards(live, proposed = null, {backfill = false} = {}) {
       }
     }
     if (!equal(original, live)) throw Error('Backfill must preserve all other inbox content, order and frozen records');
+  }
+  // Apply publication checks only to the Hub's explicit reports. A legacy
+  // report must never prevent a decision elsewhere in the inbox from arriving.
+  const reports = value => Array.isArray(value?.web_reports) ? value.web_reports : [];
+  const priorReports = new Map(reports(live).map(r=>[r?.event_key,r]));
+  for (const row of reports(candidate)) {
+    if (row?.web_report !== true) continue;
+    const old = priorReports.get(row.event_key);
+    const issues = [];
+    const context = reportContext(row);
+    if (!context) issues.push('report_needs_subject_and_background');
+    else issues.push(...checkCardCopy({title:context.subject,tldr:row.tldr,
+      sections:[{label:'Background',text:context.background}]}));
+    if (row.kind !== 'completion' || row.requires_yang_action !== false ||
+        [row.options,row.web_card?.options].some(v=>v!=null && (!Array.isArray(v) || v.length)) ||
+        DRAFT_ALIASES.some(k=>row[k]!=null || row.web_card?.[k]!=null))
+      issues.push('report_must_be_read_only');
+    if (!text(row.event_key) || !text(row.title) || !Number.isFinite(Date.parse(row.received_at)) ||
+        !Array.isArray(row.source_refs) || !row.source_refs.length || !row.source_refs.every(text))
+      issues.push('invalid_report_source');
+    if (issues.length) {
+      const target = proposed !== null && !equal(old,row) ? blockers : warnings;
+      target.push({event_key:row.event_key,issues});
+    }
   }
   let prepared = 0, frozenCount = 0;
   for (const [key, row] of pending) {

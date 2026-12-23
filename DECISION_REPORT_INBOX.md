@@ -140,10 +140,44 @@ Never include credentials, internal paths, drafts, raw HTML or approval options.
 ```json
 {"event_key":"sample:result:1","kind":"completion","requires_yang_action":false,
  "web_report":true,"source_refs":["sample"],"received_at":"2026-12-22T11:30:00Z","task_id":"sample",
- "title":"Offline analysis complete","tldr":"The sample cannot establish a speedup.",
+ "title":"Search latency investigation",
+ "report_context":{"subject":"Search latency after index refresh",
+   "background":"Queries slowed during maintenance, so we tested whether changing the refresh strategy helps."},
+ "tldr":"The reference itself was unstable. The sample cannot establish a speedup.",
  "summary":"The reference measurements moved together across trials.",
  "next_action":"Keep the acceptance threshold unchanged."}
 ```
+
+#### Write an informational card
+
+Use the same editorial standard as a decision card. Someone who has never
+seen the task must understand what the work was, why it mattered, what was
+verified and what is still open without expanding details. Start from the
+original request and the owner's evidence. A task number, PR title, test
+stage or status alone cannot supply this context.
+
+- Set `report_context.subject` to a short descriptive title naming the
+  affected feature, user problem or research question (one line, up to
+  95 characters). Keep identifiers in the original `title` or `task_id`.
+- Set `report_context.background` to one concrete sentence about the original
+  problem, affected users or motivation (up to 120 characters). Explain
+  unfamiliar shorthand. Use only facts approved for this audience.
+- Give the outcome, impact and important caveat in `tldr`. Distinguish
+  merged, deployed and verified. If work remains, name the next step and
+  responsible party in `next_action`. Use `summary` for supporting evidence,
+  short paragraphs, Markdown tables and limitations. Keep comparable units.
+- Only `subject` and `background` belong in `report_context`. Keep the result
+  and evidence in their existing fields. Use no draft, approval or options.
+  If an actual decision is needed, use the regular decision path.
+- Before every publication or edit run `t3 inbox-check-web-cards` against
+  the complete candidate as for decision cards. Fix blockers and also check
+  the meaning against the source. The structural check cannot tell whether a
+  sentence explains the right task. Unchanged older reports remain readable.
+  When enriching history add only verified context to the existing event.
+  Do not change the original content, publication time, audience or references.
+  Only the first context-only enrichment preserves existing read status.
+  Corrected facts belong in the result fields and reopen the report as unread.
+  Do not republish compacted history or infer missing evidence from IDs.
 
 Before summarizing, preserve all policy-relevant references from the original
 handoff in the required nonempty `source_refs` string array. Include all task,

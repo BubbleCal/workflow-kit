@@ -233,3 +233,62 @@ test('valid suppressions survive a malformed sibling and rotation before the nex
   assert.deepEqual(visibleReports(project,store,{history:true}),[]);
   for (const item of prior) assert.equal(markReportRead([project],store,item.id),false);
 });
+
+const context = {
+  subject:'Search latency after an index refresh',
+  background:'Queries took longer during maintenance, so release depends on recovery tests.'
+};
+
+test('adding context to an existing publication preserves reads once and expires stale read controls',t=>{
+  const {save,project,store}=fixture(t);
+  const sync=rows=>{
+    save({web_reports:rows});
+    store.saveProjectSnapshot(project.id,syncLocalProject(project));
+    return visibleReports(project,store,{history:true});
+  };
+  const simultaneous={...publication,event_key:'corrected'};
+  const [original]=sync([publication]);
+  const corrected=sync([simultaneous]).find(r=>r.id!==original.id);
+  assert(markReportRead([project],store,original.id));
+  assert(markReportRead([project],store,corrected.id));
+  const read=sync([publication]).find(r=>r.id===original.id);
+  const updates=sync([{...simultaneous,tldr:'A changed result',report_context:context}]);
+  assert.equal(updates.find(r=>r.tldr==='A changed result').read_at,null);
+  sync([{web_report:false,event_key:simultaneous.event_key}]);
+  const rich={...publication,report_context:context};
+  const [card]=sync([rich]);
+  assert.deepEqual(card.report_context,context);
+  assert.notEqual(card.id,original.id);
+  assert.equal(card.read_at,read.read_at);
+  assert(!markReportRead([project],store,original.id));
+  assert.deepEqual(sync([]),[card]);
+  assert.deepEqual(sync([rich]),[card]);
+  const [correction]=sync([{...rich,report_context:{...context,background:'New evidence shows writes are affected too.'}}]);
+  assert.equal(correction.read_at,null);
+  assert(!markReportRead([project],store,card.id));
+  assert(markReportRead([project],store,correction.id));
+  const [changed]=sync([{...rich,tldr:'Release remains blocked.'}]);
+  assert.equal(changed.read_at,null);
+  assert.equal(store.listSubmissions({limit:10}).length,0);
+});
+
+test('private legacy context is never projected and exclusions follow compacted reports',t=>{
+  const {save,project,store}=fixture(t);
+  save({recent_completions:[{...result,web_report:true,report_context:context}]});
+  store.saveProjectSnapshot(project.id,syncLocalProject(project));
+  assert.equal(visibleReports(project,store)[0].report_context,undefined);
+  save({web_reports:[{...publication,report_context:{...context,private:'PRIVATE-8'}}]});
+  store.saveProjectSnapshot(project.id,syncLocalProject(project));
+  assert.doesNotMatch(JSON.stringify(visibleReports(project,store)),/PRIVATE-8/);
+  save({web_reports:[]});
+  store.saveProjectSnapshot(project.id,syncLocalProject({...project,exclude_ids:['PRIVATE-8']}));
+  assert.deepEqual(visibleReports(project,store,{history:true}),[]);
+});
+
+test('missing, invalid or ID-only context does not hide an otherwise valid report', t=>{
+  const {save,project,store}=fixture(t);
+  save({web_reports:[publication,{...publication,event_key:'other',report_context:{subject:'PR #45',background:'Done'}}]});
+  store.saveProjectSnapshot(project.id,syncLocalProject(project));
+  assert.equal(visibleReports(project,store).length,2);
+  assert(visibleReports(project,store).every(r=>!r.report_context));
+});
