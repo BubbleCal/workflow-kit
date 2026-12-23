@@ -16,7 +16,7 @@ function findings(project,input) {
   const results=[],seen=new Set();
   function add(key,kind,outcome) {
     const id=hash([project,source,key]);
-    if(!seen.has(id))results.push({id,kind,outcome});
+    if(!seen.has(id))results.push({id,kind,outcome,line:key[1]});
     seen.add(id);
   }
   for(const [i,line] of text.normalize('NFKC').split(/\r?\n/u).entries()){
@@ -35,7 +35,11 @@ function disposition(project,signal,entry,sourceText) {
   const {status,reason,evidence,occurrence}=entry;
   need([reason,evidence,occurrence].every(nonempty),'Disposition needs occurrence, reason and independent evidence reference');
   const base={id:signal.id,status,occurrence:hash([project,occurrence]),evidence:hash(evidence)};
-  need(sourceText.includes(occurrence)||signal.outcome===occurrence,'Occurrence must identify this source event');
+  const subject=signal.line??sourceText;
+  const literal=occurrence.normalize('NFKC');
+  const at=subject.indexOf(literal);
+  need(signal.outcome?signal.outcome===occurrence:at>=0&&
+    !( /[0-9]/.test(literal.at(-1))&&/[0-9]/.test(subject[at+literal.length]) ),'Occurrence must identify this source event');
   if(['queued','unknown','claimed'].includes(status))return {...base,action:'reconcile_original_no_resend'};
   if(status==='not_failure'){
     need(signal.kind!=='failed_outcome','Required failure cannot be dismissed');
@@ -62,7 +66,8 @@ function disposition(project,signal,entry,sourceText) {
     t.settled===false&&t.archived===false&&t.latestRunId===runId&&run?.status==='running'&&
     t.activeRunId===runId&&Number.isFinite(Date.parse(run.startedAt)),'Reconcile actual active repair owner and run');
   need(item?.runId===runId&&item.sourceThreadId===owner&&item.visibility==='local'&&
-    ['command_execution','dynamic_tool','file_change'].includes(item.type)&&
+    ['command_execution','file_change'].includes(item.type)&&
+    !/t3_thread_(?:send|launch)|delegate_task|queuedRunId|\b(?:dispatch|delivery|queued|acknowledged)\b/i.test(item.text)&&
     ['running','completed'].includes(item.status)&&item.textTruncated===false&&nonempty(item.text)&&
     item.text.includes(entry.workExcerpt)&&nonempty(entry.workExcerpt)&&
     item.text.includes(occurrence),'Missing occurrence-specific investigation or repair action');
@@ -136,7 +141,9 @@ function context(config,fields){
   const {owner_thread_id,task_id,event_key,summary}=fields;
   need([config.project_id,owner_thread_id,task_id,event_key,summary].every(nonempty),'Missing repair report identity');
   const text=[fields.title,fields.background,summary].filter(nonempty).join('\n');
-  return {text,source:[owner_thread_id,task_id,event_key,hash(text)]};
+  const outcomes=typeof fields.repair_outcomes==='string'?JSON.parse(fields.repair_outcomes):
+    fields.repair_outcomes??fields.outcomes??[];
+  return {text,outcomes,source:[owner_thread_id,task_id,event_key,hash(text)]};
 }
 
 export function checkReport(root,config,fields){
@@ -159,8 +166,8 @@ export function repairCommand(root,config,stage,input){
   if(stage==='stop')return check(project,input);
   if(stage==='accept')return checkReport(root,config,input);
   need(stage==='record','Expected stop, audit, record or accept');
-  const ctx=context(config,input.fields);
-  const result=check(project,{...ctx,dispositions:input.dispositions,outcomes:input.outcomes});
+  const ctx=context(config,{...input.fields,outcomes:input.outcomes??input.fields.outcomes});
+  const result=check(project,{...ctx,dispositions:input.dispositions});
   if(!result.ok)return result;
   const receipt={binding:hash([project,ctx]),result};
   const id=hash(receipt),dir=join(root,'repair-evidence');
@@ -193,6 +200,9 @@ export function sweep(project,{inventory,windows,since,cursors={}}){
     next=p.nextCursor;
   }
   if(next!==null||threads.size!==total)gaps.push('incomplete_inventory');
+  for(const [id,state] of Object.entries(cursors)){
+    if(state.unresolved&&!required.has(id))gaps.push(id);
+  }
   for(const win of windows){
     const row=required.get(win.threadId);
     need(row&&win.afterPosition===(cursors[row.threadId]?.position??-1),'Unexpected, repeated or skipped window');
@@ -202,6 +212,12 @@ export function sweep(project,{inventory,windows,since,cursors={}}){
        !Number.isSafeInteger(row.itemCount)||!Number.isSafeInteger(head.thread.itemCount)||head.thread.itemCount<row.itemCount||head.thread.latestRunId!==row.latestRunId||
        head.items?.at(-1)?.position!==win.throughPosition||
        head.items.at(-1).textTruncated||head.items.at(-1).status==='running'){
+      gaps.push(row.threadId);continue;
+    }
+    const last=head.items.at(-1);
+    const boundary=win.pages.flatMap(p=>p.items).find(x=>x.position===win.throughPosition);
+    if(win.throughPosition>win.afterPosition&&(!boundary||
+      ['itemId','messageId','runId','text','type','status','visibility','sourceThreadId'].some(k=>last[k]!==boundary[k]))){
       gaps.push(row.threadId);continue;
     }
     const result=audit(project,win);

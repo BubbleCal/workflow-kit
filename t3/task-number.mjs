@@ -65,6 +65,7 @@ function index(root,config,fn){
       }
       if(old){
         if(owner&&old.owner&&old.owner!==owner){
+          requireValue(!old.legacy,'Ledger transfers must use the original ledger binding');
           requireValue(previous_owner===old.owner&&valid(successor_receipt),'Changed owner requires a verified successor receipt');
         }
         db.prepare('UPDATE numbers SET owner=coalesce(?,owner), legacy=coalesce(?,legacy) WHERE n=?')
@@ -108,7 +109,8 @@ export function numberCommand(root,config,op,input={}){
       reserve({key:'schedule:'+s.scheduledTaskId});
     }
     const cutoff=Date.parse(config.task_number_cutover);
-    const pending=ledger.some(x=>!x.owner);
+    const pending=all().some(x=>!x.owner&&!x.key.startsWith('schedule:')&&
+      !goals.some(g=>g.key===x.key&&!g.owner&&['lead','kill','done'].includes(g.state)));
     const gaps=[];
     for(const t of [...threads].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.threadId.localeCompare(b.threadId))){
       requireValue(t.projectId===config.project_id&&valid(t.threadId),'Foreign or invalid thread');
@@ -137,8 +139,7 @@ export function resolveNumber(root,config,fields){
     if(/^T3-\d+$/.test(fields.task_id))requireValue(exact?.legacy===fields.task_id,'Unbound legacy ID');
     const selected=fields.task_number?byLabel(fields.task_number):null;
     requireValue(!fields.task_number||selected&&(!exact||selected.n===exact.n),'Task number mismatch');
-    const options=byOwner(owner);
-    const match=selected??exact??(options.length===1?options[0]:null);
+    const match=selected??exact;
     requireValue(match&&match.owner===owner,'Reserve and bind this task first. Supply its task_number when the owner has multiple assignments.');
     return {task_number:present(match).task_number};
   });

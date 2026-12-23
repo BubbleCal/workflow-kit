@@ -116,3 +116,22 @@ test('CLI gates delivery, accepts matching dispositions, rejects stale evidence'
     assert.ok(out.blockers.some(b=>b.code==='repair_check_required'),JSON.stringify(out));
   }finally{process.exitCode=saved;}
 });
+
+test('dispatch is not work and neither a sibling nor an omitted outcome covers this failure',()=>{
+  const sent=structuredClone(proof);
+  Object.assign(sent.read.items[0],{type:'dynamic_tool',text:'t3_thread_send replay order-2 queued'});
+  assert.throws(()=>tryProof(sent));
+  const text='order-1 failed\norder-2 failed';
+  const dispositions=verify({text}).issues.map(v=>({...proof,id:v.id,occurrence:'order-1',status:'hold',actor:'operator',basis:'human_stop',unlock:'explicit release'}));
+  assert.throws(()=>verify({text,dispositions}));
+  const fields={summary:'All clear',event_key:'e',task_id:'t',owner_thread_id:'a',outcomes:[{id:'other',status:'failed'}]};
+  assert.equal(checkReport('.',config,fields).ok,false);
+  assert.equal(checkReport('.',config,{...fields,repair_outcomes:JSON.stringify(fields.outcomes)}).ok,false);
+});
+test('missing unresolved thread and stale forward message remain gaps',()=>{
+  const row={...origin,updatedAt:'2026-02-03T03:00:00Z',itemCount:13,latestRunId:'r12'};
+  const input={since:'2026-02-01T00:00:00Z',inventory:[{cursor:0,projectId:'example',total:1,nextCursor:null,threads:[row]}],
+    windows:[{...request,head:{thread:row,items:[item('different',12)]}}],
+    cursors:{gone:{position:4,unresolved:true}}};
+  assert.deepEqual(sweep('example',input).gaps.sort(),['chat','gone']);
+});

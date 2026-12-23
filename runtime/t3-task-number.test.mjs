@@ -45,6 +45,7 @@ test('legacy ledger keys, unrelated threads and a repeated import retain their I
     goals:[{key:'capture',owner:'a'}]};
   for(let i=0;i<2;i++)assert.equal(cmd('backfill',snap).count,2);
   assert.equal(resolve({task_id:'T3-469'}).task_number,'PM-469');
+  assert.throws(()=>cmd('reserve',{key:'capture',owner:'other',previous_owner:'a',successor_receipt:'not-authority'}));
   assert.equal(cmd('lookup',{task_number:'PM-469'}).key,'capture');
   assert.equal(cmd('lookup',{owner:'b'}).candidates.length,1);
   assert.throws(()=>numberCommand(root,{...config,task_prefix:'IV'},'list',{project_id:'p'}));
@@ -54,4 +55,13 @@ test('project abbreviations have two letters',()=>{
   for(const [project_name,code] of Object.entries({LanceDB:'LD',Invest:'IV',Polymarket:'PM',PersonalApps:'PA','OSS Contributions':'OC'}))
     assert.equal(taskPrefix({project_name}),code);
   for(const task_prefix of ['1X','AB3','aB','LD-2'])assert.throws(()=>taskPrefix({task_prefix}));
+});
+test('a pending admission cannot become a thread label and an unknown sibling cannot borrow one',t=>{
+  const {cmd,resolve}=setup(t);
+  const entry=cmd('reserve',{key:'second'});
+  const threads=[{threadId:'a',projectId:'p',createdBy:'agent',createdAt:'2026-11-01T00:00:00Z'}];
+  assert.deepEqual(cmd('backfill',{threads}).gaps,['a']);
+  assert.equal(cmd('reserve',{key:'second',owner:'a'}).task_number,entry.task_number);
+  assert.throws(()=>resolve({task_id:'third'}));
+  assert.equal(cmd('list').length,1);
 });

@@ -183,7 +183,7 @@ export class T3NativeLedger {
     const old=this.db.prepare('SELECT * FROM task_reports WHERE report_key=?').get(i.report_key);
     if(old){const {native_evidence_ref,...prior}=JSON.parse(old.data);need(old.task_id===task.task_id&&hash(prior)===hash(data),'Owner report key is immutable');return {recorded:false,task:this.task(task.task_id)};}
     if(['complete','waiting'].includes(i.outcome)&&this.config.features?.repair_check?.enabled===true){
-      const repair=checkReport(this.root,this.config,{summary:i.summary,owner_thread_id:task.owner.thread_id,
+      const repair=checkReport(this.root,this.config,{summary:i.summary,repair_outcomes:i.repair_outcomes??i.outcomes,owner_thread_id:task.owner.thread_id,
         task_id:i.task_id,event_key:i.report_key,repair_ref:i.repair_ref});
       need(repair.ok,'Repair check required before waiting or completion');
     }
