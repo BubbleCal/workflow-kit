@@ -2,6 +2,8 @@
 
 Standard task-level quality & architecture gate for every installed workflow instance.
 
+Use [task prompts](TASK_DELIVERY.md#task-prompts) for review requests. Preserve the independent review boundary. A stopped or unavailable review leaves the corresponding gate open.
+
 ## Quality at the existing gates
 
 When independent challenges are enabled, require the owner to collect a

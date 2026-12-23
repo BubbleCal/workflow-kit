@@ -2,6 +2,7 @@
 
 Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
 Choose a unique two-letter uppercase project `task_prefix`. Wire the guard, assignment and audit steps into actual project instructions and enabled native prompts. For existing installations set `features.repair_check.enabled` and `task_number_cutover` once within the authorized scope, backfill and verify.
+Verify that project instructions and enabled assignment, review and callback producers use [task prompts](TASK_DELIVERY.md#task-prompts) from the installed kit. Reuse existing references. Check the actual recipient text for conflicting local instructions and run the offline examples. Preserve current schedules, permissions, queued work and paused services.
 
 Every T3-native instance's **Maintenance** role (`roles.maintenance`) **automatically checks read-only for upstream `workflow-kit` updates** on its scheduled passes — and **notifies the user for approval through that project's own Unified Hub (`工作中心`) before modifying any local workflow files**.
 

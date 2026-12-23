@@ -594,6 +594,9 @@ admission, a status-repair poller, service replay or a new product task. Write o
 dated concise local report and end; routine updates do not go to Main. Native
 schedule registration proves configuration, not a future successful occurrence.
 
+For a safety refusal, follow [task prompts](TASK_DELIVERY.md#task-prompts).
+Do not use the recovery procedures below to retry the stopped action.
+
 For a failed provider turn, inspect its exact terminal error and the original
 owner's native queue before attempting recovery. A disconnected response stream
 does not mean its commands or external actions failed. Reconcile completed jobs,
