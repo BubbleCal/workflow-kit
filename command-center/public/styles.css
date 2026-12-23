@@ -329,7 +329,7 @@ body {
   text-align: left;
 }
 .opt-btn:hover:not(:disabled) { border-color: var(--accent); }
-.opt-btn.picked { background: var(--primary); border-color: var(--primary); color: var(--on-accent); font-weight: 600; }
+.opt-btn.picked { background: var(--primary); border-color: var(--primary); color: var(--on-accent); }
 .opt-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .opt-btn.submitted-pick,
 .opt-btn.submitted-pick:disabled {

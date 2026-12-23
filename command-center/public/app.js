@@ -1465,10 +1465,13 @@ async function loadAnswers() {
 
 function renderDecisionCard(card) {
   const key = cardKey(card);
-  const rawSel = state.selections.get(key) ?? null;
+  const currentSelection = () => {
+    const item = state.selections.get(key);
+    return item && item.presentation_digest === card.presentation_digest ? item : null;
+  };
   const legacy = card.original_lines?.length > 0;
   const sourceKey = key + '::' + card.presentation_digest;
-  const sel = (rawSel && rawSel.presentation_digest === card.presentation_digest) ? rawSel : null;
+  const sel = currentSelection();
   const posting = state.posting.get(key);
   const sub = posting ? {...posting, status: 'saving'} : card.submission;
   const isLocked = sub && ['saving', 'reserved', 'sending', 'dispatched', 'unknown'].includes(sub.status);
@@ -1561,6 +1564,7 @@ function renderDecisionCard(card) {
     return el('button', {
       type: 'button',
       class: optCls,
+      'aria-pressed': String(Boolean(picked || isSubmittedPick)),
       disabled: !canPick,
       onclick: () => {
         if (!canPick) return;
@@ -1575,9 +1579,9 @@ function renderDecisionCard(card) {
           renderSubmitBar();
           return;
         }
-        const curSel = state.selections.get(key);
-        const validSel = (curSel && curSel.presentation_digest === card.presentation_digest) ? curSel : null;
-        if (picked) {
+        const validSel = currentSelection();
+        const wasPicked = validSel?.choice_num === opt.num;
+        if (wasPicked) {
           const savedNote = state.noteEdits.get(key);
           const matchingNote = (savedNote && savedNote.digest === card.presentation_digest && savedNote.text.trim())
             ? savedNote.text
@@ -1617,9 +1621,18 @@ function renderDecisionCard(card) {
             edited_draft: validSel?.edited_draft ?? matchingDraft
           });
         }
-        renderMain();
+        // Keep the pressed button, editor and every other card connected.
+        // A full render here can collapse the page and clamp scrollY to zero.
+        const selected = currentSelection();
+        cardNode.classList.toggle('selected', Boolean(selected));
+        optNodes.forEach((node,i) => {
+          const active = selected?.choice_num === card.options[i].num;
+          node.classList.toggle('picked', active);
+          node.setAttribute('aria-pressed', String(active));
+        });
+        describeNote?.();
         renderSubmitBar();
-        if (!picked && card.recheck) requestAnimationFrame(() => {
+        if (!wasPicked && card.recheck) requestAnimationFrame(() => {
           const node = [...$('content').querySelectorAll('.decision-card')].find(n => n.dataset.key === key);
           const ack = node?.querySelector('.concern-ack:not([hidden])');
           if (!ack) return;
@@ -1673,7 +1686,7 @@ function renderDecisionCard(card) {
   const cardStatusCls = isLocked
     ? (sub.status === 'unknown' ? 'submitted-unknown' : 'submitted')
     : (isConflict ? 'submitted-conflict' : '');
-  let initializeNote;
+  let describeNote;
   const cardNode = el('article', {
     'data-key': key,
     class: `card decision-card ${sel ? 'selected' : ''} ${cardStatusCls}`,
@@ -1729,7 +1742,8 @@ function renderDecisionCard(card) {
       const hint = el('small', {class: 'note-hint', 'aria-live': 'polite'});
       const describe = () => {
         const question = noteIsQuestion(noteInput.value, mode.value);
-        const number = sel && sel.choice_num !== 'custom' ? sel.choice_num : null;
+        const choice = currentSelection()?.choice_num;
+        const number = choice === 'custom' ? null : choice;
         hint.textContent = question
           ? (number ? `仅提问，选项 ${number} 不执行。回复会在这里显示。` : '仅提问，保留原卡。回复会在这里显示。')
           : noteInput.value.trim() ? (number ? `备注将随选项 ${number} 一起执行` : '将作为自定义指令提交') : '';
@@ -1805,7 +1819,7 @@ function renderDecisionCard(card) {
         noteInput.focus({preventScroll: true});
       };
       // Include hint height in the very first layout measurement.
-      initializeNote = describe;
+      describeNote = describe;
       return el('div', {class: 'card-note-row'}, [mode, noteInput, hint]);
     })() : null,
     el('div', {class: 'card-controls', style: 'margin-top:10px'}, [
@@ -1814,7 +1828,7 @@ function renderDecisionCard(card) {
     ])
   ]);
 
-  initializeNote?.();
+  describeNote?.();
   if (isExpanded) {
     const details = el('div', {class: 'card-details'});
     for (const sec of card.sections || []) details.appendChild(decisionSection(sec));

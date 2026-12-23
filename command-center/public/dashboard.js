@@ -229,7 +229,13 @@ export function ossQueue(cards, repo, filter, matches) {
 // via insertBefore would otherwise blur the focused editor on some browsers.
 export function reconcileRows(parent, rows, focus) {
   const keep = new Set(rows);
-  for (const child of [...parent.children]) if (!keep.has(child)) child.remove();
+  // A full redraw must not expose an empty feed between DOM calls.
+  const previous = [...parent.children];
+  if (rows.length && previous.length && !previous.some(child => keep.has(child))) {
+    parent.replaceChildren(...rows);
+    return;
+  }
+  for (const child of previous) if (!keep.has(child)) child.remove();
   const pivot = focus?.parentNode === parent && keep.has(focus) ? rows.indexOf(focus) : rows.length;
   let next = rows[pivot] ?? null;
   for (let i=pivot-1;i>=0;i--) {

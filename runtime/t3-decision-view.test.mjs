@@ -47,3 +47,32 @@ test('a focused row stays attached during insert, reorder and removal, but not r
   assert.equal(note.parentNode,null);
   assert.deepEqual(parent.children,[b,c]);
 });
+
+test('replacing the pending feed never exposes an empty list to layout', () => {
+  const heights = [];
+  const feed = {
+    children:[],
+    replaceChildren(...rows) {
+      this.children = rows;
+      heights.push(rows.length);
+    },
+    insertBefore(node, before) {
+      const index = before ? this.children.indexOf(before) : this.children.length;
+      this.children.splice(index,0,node);
+      node.parentNode = this;
+    }
+  };
+  const row = () => ({
+    get nextSibling() { return feed.children[feed.children.indexOf(this)+1] ?? null; },
+    remove() {
+      feed.children.splice(feed.children.indexOf(this),1);
+      heights.push(feed.children.length);
+      this.parentNode = null;
+    }
+  });
+  reconcileRows(feed,[row(),row(),row()]);
+  const replacement = [row(),row(),row()];
+  reconcileRows(feed,replacement);
+  assert.deepEqual(feed.children,replacement);
+  assert.ok(heights.length && Math.min(...heights)>=replacement.length);
+});
