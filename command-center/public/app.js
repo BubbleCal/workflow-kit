@@ -241,7 +241,18 @@ function closeMobileSidebar() {
 
 function showAuthGate() {
   $('boot-status').classList.add('hidden');
+  // Never reuse controls or their captured selections across logins.
   state.posting.clear();
+  state.selections.clear();
+  state.noteEdits.clear();
+  state.draftEdits.clear();
+  state.openSources.clear();
+  state.expandedCards.clear();
+  state.allDecisions = [];
+  state.pendingRenderMain = false;
+  $('content').replaceChildren();
+  $('content').style.marginBlock = '';
+  $('submit-bar').classList.add('hidden');
   overviewSeq++;
   clearProgress();
   stopNudges();
@@ -1662,6 +1673,7 @@ function renderDecisionCard(card) {
   const cardStatusCls = isLocked
     ? (sub.status === 'unknown' ? 'submitted-unknown' : 'submitted')
     : (isConflict ? 'submitted-conflict' : '');
+  let initializeNote;
   const cardNode = el('article', {
     'data-key': key,
     class: `card decision-card ${sel ? 'selected' : ''} ${cardStatusCls}`,
@@ -1792,8 +1804,8 @@ function renderDecisionCard(card) {
         noteInput.dispatchEvent(new Event('input'));
         noteInput.focus({preventScroll: true});
       };
-      // The article is constructed after its children.
-      queueMicrotask(() => { if (cardNode.isConnected) describe(); });
+      // Include hint height in the very first layout measurement.
+      initializeNote = describe;
       return el('div', {class: 'card-note-row'}, [mode, noteInput, hint]);
     })() : null,
     el('div', {class: 'card-controls', style: 'margin-top:10px'}, [
@@ -1802,6 +1814,7 @@ function renderDecisionCard(card) {
     ])
   ]);
 
+  initializeNote?.();
   if (isExpanded) {
     const details = el('div', {class: 'card-details'});
     for (const sec of card.sections || []) details.appendChild(decisionSection(sec));
@@ -2797,7 +2810,7 @@ document.addEventListener('pointerup', () => {
 }, true);
 document.addEventListener('click', e => {
   // A touch ending over a replacement must never activate its new choice.
-  if (e.detail && pressedControl && !pressedControl.isConnected) {
+  if (e.detail && pressedControl && (!pressedControl.isConnected || !pressedControl.contains(e.target))) {
     e.preventDefault();
     e.stopImmediatePropagation();
   }
@@ -3701,8 +3714,6 @@ $('btn-logout').addEventListener('click', async () => {
   stopRefreshTimer();
   await api('/api/auth/logout', {method: 'POST'}).catch(() => {});
   state.csrfToken = null;
-  state.posting.clear();
-  state.selections.clear();
   state.waitingData = null;
   state.waitingDataScope = null;
   showAuthGate();
