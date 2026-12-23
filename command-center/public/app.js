@@ -1,4 +1,4 @@
-import {decisionVersion, reconcileRows, inDecisionStatus, ossQueue, nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
+import {restoreDecisionSelection, decisionVersion, reconcileRows, inDecisionStatus, ossQueue, nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
 
 // Upgrade only visible message text when Markdown arrives after the first render.
 let {blocks, markdown, plainMarkdown, replySections} = textRenderer;
@@ -3785,7 +3785,7 @@ syncThemeColor();
         const saved = sessionStorage.getItem('cc-pending-selections');
         if (saved) {
           sessionStorage.removeItem('cc-pending-selections');
-          for (const [k, v] of JSON.parse(saved)) state.selections.set(k, v);
+          for (const [k, v] of JSON.parse(saved)) restoreDecisionSelection(state, k, v);
         }
       } catch {}
       showAppShell();

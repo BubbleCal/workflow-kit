@@ -156,6 +156,17 @@ export function cardKey(c) {
   return `${c.project_id}::${c.event_key}`;
 }
 
+// Rebuild the edit buffers as well as the selected number. Deselecting an
+// option must not turn a restored question into an executable instruction.
+// The first overview reconciles all three maps against the live presentation.
+export function restoreDecisionSelection(state, key, selection) {
+  if (!selection?.presentation_digest || key !== cardKey(selection)) return;
+  const {presentation_digest:digest, note, note_mode:mode, parent_answer_id:parent, edited_draft} = selection;
+  state.selections.set(key, selection);
+  if (note || mode || parent) state.noteEdits.set(key, {digest, text:note ?? '', mode, parent});
+  if (typeof edited_draft === 'string') state.draftEdits.set(key, {digest, text:edited_draft});
+}
+
 // A proxy timeout can follow a successful commit. Only explicit application
 // rejections establish that a 5xx response did not accept this click.
 export function submissionUncertain(err) {

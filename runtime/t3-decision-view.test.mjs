@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {decisionVersion, reconcileRows} from '../command-center/public/dashboard.js';
+import {restoreDecisionSelection, decisionVersion, reconcileRows} from '../command-center/public/dashboard.js';
 
 test('layout changes preserve a decision, authority and choice changes replace it', () => {
   const card = {event_key:'decision',project_id:'a',presentation_digest:'v1',options:['Approve']};
@@ -75,4 +75,19 @@ test('replacing the pending feed never exposes an empty list to layout', () => {
   reconcileRows(feed,replacement);
   assert.deepEqual(feed.children,replacement);
   assert.ok(heights.length && Math.min(...heights)>=replacement.length);
+});
+
+test('changing a restored choice keeps the question context and exact draft bound to its version',()=>{
+  const state={selections:new Map(),noteEdits:new Map(),draftEdits:new Map()};
+  const pick={project_id:'a',event_key:'b',presentation_digest:'v1',choice_num:'2',
+    note:'explain first',note_mode:'question',parent_answer_id:'reply',edited_draft:'revised'};
+  restoreDecisionSelection(state,'a::b',pick);
+  assert.deepEqual(state.selections.get('a::b'),pick);
+  state.selections.delete('a::b');
+  assert.deepEqual(state.noteEdits.get('a::b'),{digest:'v1',text:'explain first',mode:'question',parent:'reply'});
+  assert.deepEqual(state.draftEdits.get('a::b'),{digest:'v1',text:'revised'});
+  restoreDecisionSelection(state,'a::b',{...pick,edited_draft:''});
+  assert.equal(state.draftEdits.get('a::b').text,'');
+  restoreDecisionSelection(state,'other::b',pick);
+  assert(!state.selections.has('other::b'));
 });
