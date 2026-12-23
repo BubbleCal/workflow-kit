@@ -199,10 +199,11 @@ when its deadline warrants it.
 
 Start with the concrete problem and impact. Give the recommendation and its
 tradeoff, the alternatives and what each number authorizes. Show the exact
-draft before asking for permission to send it. Use positive numbers from
-`1` for choices, recommended first where the existing protocol permits.
+draft before asking for permission to send it. For the first presentation
+use positive numbers from `1` for choices, recommended first where the existing protocol permits.
 Keep one actionable set of numbers per reply. A real follow-up or unrelated
-question leaves the card active. End visible replies with one short line
+question leaves the card active. [Review follow-up choices](#review-follow-up-choices)
+when an answer reveals a missing alternative. End visible replies with one short line
 when a card remains, for example **3 pending · Export is stalled · 0 Replay /
 1 Retry the export / 2 Pause**. Never send a message just for the footer.
 
@@ -416,9 +417,10 @@ two lightweight rules:
      If the facts are unavailable, say what remains unknown. Run
      `node workflow.mjs t3 web-batch-answer --instance <root> --submission-id <claim.submission_id> --item-id <claim.item_id> --file <answer.json>`.
      Verify success and `receipt.answer_card`. This delivers a new reply card.
-     Do not reply in Hub chat. Leave the original decision, queue position,
-     snapshot, drafts and A/B/C slots unchanged. Do not forward the question,
-     approve, settle, acknowledge, publish or run an upgrade. Continue with the
+     Do not reply only in Hub chat. During this answer step leave the original
+     decision, queue position, snapshot, drafts and A/B/C slots unchanged.
+     Do not forward the question, approve, settle, acknowledge, publish or
+     run an upgrade. Continue with the
      next item. After an interruption a previously verified question can still
      be answered after expiry, never executed. If a request was already sent,
      reconcile it instead of replacing its outcome with an answer.
@@ -436,10 +438,69 @@ two lightweight rules:
    - For any `reconcile_sending` item: inspect `owner_thread_id` read-only via
      `t3_thread_read` before recording `forwarded`, `conflict`, or `inconclusive`
      (never unlock on inconclusive evidence).
+   - Before ending the turn, [review follow-up choices](#review-follow-up-choices)
+     separately from answering and acting on independent items.
    - End silently (`\u200b`) without flooding the chat thread.
    - `service-signal-v1`, legacy `company_signal`/`doc_comment_reply`, cross-thread
      `impacted_threads`, bundled Maintenance `routing_targets`, and workflow
      upgrade cards remain read-only in Command Center V1 and are handled in Hub.
+
+### Review follow-up choices
+
+The Hub owns this separate presentation check. It never grants execution
+authority. In the same turn, after verifying the answer receipt, processing
+independent authorized items and reconciling uncertain sends, revisit each
+answered event that is still pending. Include recovered answers and questions
+recognized in notes. For a direct follow-up use the verified conversation
+instead of a Web receipt. Do not repeat an answer or any sibling action.
+
+1. Compare the actual buttons and drafts against the question, verified
+   answer and the user's stated constraints. Keep the menu for a pure
+   explanation or an already covered choice. Explain an infeasible request
+   and the closest feasible alternative. When a new viable option emerges,
+   a constraint changes or the desired combination is missing, refresh the
+   menu now. Separate settled constraints from choices still open. A
+   recommendation in an answer is never the user's selection.
+2. Re-read the exact event, original presentation digest, owner, head,
+   revisions, scope, pending queue and current delivery evidence. Respect
+   stricter project controls, holds, rechecks and specialized protocols.
+   Do not overwrite a newer presentation, reopen a resolved event or replace
+   an item with another pending submission, active claim, sending, unknown
+   or unreconciled effect. If safety or authority cannot be established,
+   keep the original intact and route the concrete gap for reconciliation
+   through the existing owner path this turn. Do not retry an effect.
+3. Keep the same event key, queue position and assigned slot. Preserve the
+   immutable original snapshot, old numbers, draft and Q&A in history.
+   Rebuild the canonical title, summary, recommendation, options, action
+   metadata, draft and `web_card` together. Include the substantive question
+   and answer in the new presentation since prior replies stay bound to
+   their old digest. Use unused positive numbers for changed meanings or
+   changed drafts across all prior versions. Check what each button actually
+   sends. With a single shared draft, offer only one matching send action
+   and make non-sending alternatives explicit.
+4. Use the project's authorized replacement procedure and normal intake
+   checks. For an unpresented item validate against the current inbox.
+   For a frozen presentation, an ordinary edit must fail. Where versioned
+   replacement is permitted, validate archival and fresh presentation in
+   private stages. Keep the full old snapshot in the archive, validate
+   retirement against the original, then validate the new first presentation
+   against that archived candidate. Do not publish an intermediate state,
+   strip live freeze fields, use backfill or bypass any required final
+   comparison with the original. A failed required check blocks publication.
+5. Verify the actual `active_batch.options` and frozen copies, including
+   `active_item` where applicable. Preserve unrelated rows and slots.
+   Require a new presentation digest and verify replay, draft and parsing
+   agree. Retired numbers and stale submissions must fail. Recheck the live
+   baseline and delivery state before the single writer installs the final
+   validated candidate atomically. Read back and present the replacement
+   through the approved channel. Record the resulting option or the reason
+   for no change. Require a fresh choice on the new version before any action.
+
+Example: the user accepts a Rust migration and asks for a clearer name for
+`recheck_text`. If the answer suggests `allow_text_fallback`, offer “Accept
+the Rust migration and request only the rename to `allow_text_fallback`”
+and “Send nothing”. The proposed comment should request only the rename.
+Do not keep a draft asking the author to preserve the old struct.
 
 ### Return a choice for reconsideration
 

@@ -1,3 +1,5 @@
+import {parseBatchReply} from '../t3/inbox-batch-cards.mjs';
+import {replayInbox} from '../t3/inbox-replay.mjs';
 import {fileURLToPath} from 'node:url';
 import {checkWebCards} from '../t3/web-card-intake.mjs';
 import test from 'node:test';
@@ -3886,4 +3888,101 @@ test('edited drafts on a failed queued delivery are recoverable only for the sam
   assert.equal(visible({...card,draft:'Changed'}),undefined);
   assert.equal(visible(card,{status:'unknown'}),undefined);
   assert.equal(visible(card,{outcome_reason:'queue_binding_changed'}),undefined);
+});
+
+test('batch instructions separate answer-only receipts from the same-turn menu review', t => {
+  const {kp} = makeTempInstance(t);
+  const batch = makeSignedEnvelope(kp, {items:[{item_id:'ask',choice_num:'question',note:'Better name?'}]});
+  const message = formatWebDecisionBatchMessage(batch);
+  const [instructions, json] = message.split('\n```json\n');
+  assert.deepEqual(JSON.parse(json.split('\n```')[0]),batch);
+  assert.match(instructions,/question.*answer-only/i);
+  assert.match(instructions,/web-batch-answer.*receipt\.answer_card/s);
+  const review = instructions.indexOf('Review follow-up choices');
+  const reconcile = instructions.indexOf('reconcile_sending');
+  assert.ok(reconcile > instructions.indexOf('web-batch-answer') && reconcile < review && review < instructions.indexOf('End silently'));
+  const step = instructions.slice(review);
+  for (const required of ['same turn','pure explanation','pending','sending','unknown','same event',
+    'unused positive numbers','draft','Q&A','fresh choice','stricter']) assert.ok(step.includes(required),required);
+});
+
+test('a follow-up can change the menu without authorizing the rename or reusing a frozen choice', t => {
+  const {instanceRoot,kp} = makeTempInstance(t);
+  const file = join(instanceRoot,'decision-inbox.json');
+  const empty = JSON.parse(readFileSync(file));
+  const event_key='review:example', owner_thread_id='reviewer';
+  const question='Can we use a better parameter name?';
+  const answer='Prefer allow_text_fallback. The Rust migration is acceptable.';
+  const draft='Please rename recheck_text to allow_text_fallback.';
+  const makeCard = (tldr, options, draft, context) => {
+    const web_card={title:'Review the parameter',tldr,sections:[{label:'Context',text:context}]};
+    const presented_snapshot={...web_card,options,draft};
+    return {event_key,owner_thread_id,kind:'decision',...web_card,options,draft,web_card,presented_snapshot};
+  };
+  const old = makeCard('Avoid the Rust migration?', ['1 Request a compatible design','2 Wait'],
+    'Please keep the old struct.', 'Initial proposal');
+  const next = makeCard('Accept the Rust change and request only a rename?', ['3 Request only allow_text_fallback','4 Send nothing'],
+    draft,question+' '+answer);
+  const menu = (base, row) => ({...base,open_decisions:[row],active_item:event_key,
+    active_batch:[{slot:'C',event_key,options:row.options,presented_snapshot:row.presented_snapshot}]});
+  function prepare(base, row) {
+    const check=checkWebCards(base,menu(base,row));
+    assert.deepEqual(check.report.blockers,[]);
+    return check.candidate;
+  }
+  const original=prepare(empty,old);
+  writeFileSync(file,JSON.stringify(original));
+  const digest=classifyWebCard(old,{inbox:original}).presentation_digest;
+  const sign=(id,choice_num,presentation_digest=digest,note=null)=>makeSignedEnvelope(kp,{
+    submissionId:id,items:[{event_key,owner_thread_id,presentation_digest,choice_num,note,item_id:id}]
+  });
+  const stale=sign('old','1');
+  const submit=(...args)=>claimWebBatch(instanceRoot,sign(...args));
+  assert.equal(submit('ask','question',digest,question).claimed[0].choice_action,'answer_only');
+  assert.equal(recordWebForward(instanceRoot,{submissionId:'ask',itemId:'ask',state:'sending'}).ok,false);
+  const result=recordWebForward(instanceRoot,{submissionId:'ask',itemId:'ask',state:'nonterminal',
+    reason:'answered',answer:{tldr:answer}});
+  assert.equal(result.receipt.answer_card.tldr,answer);
+  assert.deepEqual(JSON.parse(readFileSync(file)),original);
+  // An ordinary frozen edit still fails. Model a permitted replacement in
+  // private copies only, with no intermediate gap in the installed fixture.
+  const retired=checkWebCards(original,{...empty,history:[structuredClone(original)]});
+  assert.deepEqual(retired.report.blockers,[]);
+  const replacement=prepare(retired.candidate,next);
+  assert.deepEqual(replacement.history[0],original);
+  assert.ok(checkWebCards(original,replacement).report.blockers[0].issues.includes('frozen_card_changed'));
+  const display=classifyWebCard(replacement.open_decisions[0],{inbox:replacement});
+  assert.notEqual(display.presentation_digest,digest);
+  assert.equal(display.effective_display.primary_draft,draft);
+  assert.deepEqual(display.options.map(o=>o.num),['3','4']);
+  assert.deepEqual(replacement.active_batch[0].options,next.options);
+  assert.equal(replayInbox(replacement).batch[0].card.sections[0].text,question+' '+answer);
+  assert.equal(parseBatchReply('C1',replacement.active_batch).action,'invalid');
+  assert.equal(parseBatchReply('C3',replacement.active_batch).action,'resolve');
+  writeFileSync(file,JSON.stringify(replacement));
+  assert.equal(claimWebBatch(instanceRoot,stale).rejected[0].reason,'presentation_digest_mismatch');
+  assert.equal(submit('retired','1',display.presentation_digest).claimed.length,0);
+  assert.equal(submit('fresh','3',display.presentation_digest).claimed[0].choice_num,'3');
+});
+
+test('a clarification receipt leaves an independent sending item locked and cannot replay either item', t=>{
+  const rows=['explain','independent'].map(event_key=>({event_key,kind:'decision',owner_thread_id:'owner',
+    title:'Review',options:['1 Continue','2 Hold']}));
+  const {instanceRoot,kp}=makeTempInstance(t,{open_decisions:rows});
+  const file=join(instanceRoot,'decision-inbox.json');
+  const before=readFileSync(file,'utf8');
+  const envelope=makeSignedEnvelope(kp,{items:rows.map(row=>({
+    event_key:row.event_key,item_id:row.event_key,presentation_digest:classifyWebCard(row).presentation_digest,
+    ...(row.event_key==='explain' ? {choice_num:'question',note:'What does this mean?'} : {choice_num:'1'})
+  }))});
+  assert.equal(claimWebBatch(instanceRoot,envelope).claimed.length,2);
+  const receipt=recordWebForward(instanceRoot,{submissionId:'sub-1',itemId:'explain',
+    state:'nonterminal',reason:'answered',answer:{tldr:'The existing choices already cover both outcomes.'}});
+  assert.equal(receipt.receipt.outcome,'nonterminal');
+  assert(recordWebForward(instanceRoot,{submissionId:'sub-1',itemId:'independent',state:'sending'}).ok);
+  const recovery=claimWebBatch(instanceRoot,envelope);
+  assert.deepEqual(recovery.claimed,[]);
+  assert.deepEqual(recovery.already_terminal.map(r=>r.item_id),['explain']);
+  assert.deepEqual(recovery.reconcile_sending.map(r=>r.item_id),['independent']);
+  assert.equal(readFileSync(file,'utf8'),before);
 });
