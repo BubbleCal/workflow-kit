@@ -64,6 +64,7 @@ function index(root,config,fn){
         requireValue(!get(legacy)||get(legacy).n===old?.n,'Conflicting legacy task');
       }
       if(old){
+        if(old.legacy&&owner&&!legacy)requireValue(old.owner===owner,'Use authoritative ledger owner binding');
         if(owner&&old.owner&&old.owner!==owner){
           requireValue(!old.legacy,'Ledger transfers must use the original ledger binding');
           requireValue(previous_owner===old.owner&&valid(successor_receipt),'Changed owner requires a verified successor receipt');

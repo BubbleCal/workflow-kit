@@ -65,3 +65,13 @@ test('a pending admission cannot become a thread label and an unknown sibling ca
   assert.throws(()=>resolve({task_id:'third'}));
   assert.equal(cmd('list').length,1);
 });
+test('unbound ledger numbers cannot be claimed by a nonledger reservation',t=>{
+  const {root,cmd}=setup(t);
+  const db=new DatabaseSync(join(root,'t3-workflow.sqlite'));
+  db.exec("CREATE TABLE tasks(task_id TEXT,canonical_key TEXT,owner TEXT,created_at INTEGER);INSERT INTO tasks VALUES('T3-001','ledger',null,1)");
+  cmd('backfill');
+  for(const key of ['ledger','T3-001'])assert.throws(()=>cmd('reserve',{key,owner:'wrong'}));
+  db.prepare("UPDATE tasks SET owner=?").run(JSON.stringify({thread_id:'right'}));db.close();
+  cmd('backfill');
+  assert.equal(cmd('lookup',{key:'ledger'}).owner,'right');
+});

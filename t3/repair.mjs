@@ -10,8 +10,26 @@ const failure = /\b(?:invalid_wire|unsupported_sequence|failed|failing|failure|b
 const waiting = /明[天晚]|下一(?:场|次|轮)|再等|等(?:待)?.{0,20}(?:归档|复核|新样本)|wait until|next (?:sample|window|cycle)/iu;
 const states = new Set(['failed','missing','passed','pending']);
 
+function containsOccurrence(text,value){
+  const source=text.normalize('NFKC'),key=value.normalize('NFKC');
+  for(let at=source.indexOf(key);at!==-1;at=source.indexOf(key,at+1)){
+    if(/[a-z0-9_]/i.test(key[0])&&/[a-z0-9_]/i.test(source[at-1]??''))continue;
+    if(/[a-z0-9_]/i.test(key.at(-1))&&/[a-z0-9_]/i.test(source[at+key.length]??''))continue;
+    return true;
+  }
+  return false;
+}
+
+function outcomesOf(input){
+  const lists=[input.repair_outcomes,input.outcomes].filter(x=>x!==undefined)
+    .map(x=>typeof x==='string'?JSON.parse(x):x);
+  need(lists.every(x=>Array.isArray(x)&&hash(x)===hash(lists[0])),'Conflicting outcome representations');
+  return lists[0]??[];
+}
+
 function findings(project,input) {
-  const {text,outcomes=[],source='draft'}=input;
+  const {text,source='draft'}=input;
+  const outcomes=outcomesOf(input);
   need(nonempty(project)&&nonempty(text)&&Array.isArray(outcomes),'Expected project, text and optional outcomes');
   const results=[],seen=new Set();
   function add(key,kind,outcome) {
@@ -36,10 +54,8 @@ function disposition(project,signal,entry,sourceText) {
   need([reason,evidence,occurrence].every(nonempty),'Disposition needs occurrence, reason and independent evidence reference');
   const base={id:signal.id,status,occurrence:hash([project,occurrence]),evidence:hash(evidence)};
   const subject=signal.line??sourceText;
-  const literal=occurrence.normalize('NFKC');
-  const at=subject.indexOf(literal);
-  need(signal.outcome?signal.outcome===occurrence:at>=0&&
-    !( /[0-9]/.test(literal.at(-1))&&/[0-9]/.test(subject[at+literal.length]) ),'Occurrence must identify this source event');
+  need(signal.outcome?signal.outcome===occurrence:containsOccurrence(subject,occurrence),
+    'Occurrence must identify this source event');
   if(['queued','unknown','claimed'].includes(status))return {...base,action:'reconcile_original_no_resend'};
   if(status==='not_failure'){
     need(signal.kind!=='failed_outcome','Required failure cannot be dismissed');
@@ -70,7 +86,7 @@ function disposition(project,signal,entry,sourceText) {
     !/t3_thread_(?:send|launch)|delegate_task|queuedRunId|\b(?:dispatch|delivery|queued|acknowledged)\b/i.test(item.text)&&
     ['running','completed'].includes(item.status)&&item.textTruncated===false&&nonempty(item.text)&&
     item.text.includes(entry.workExcerpt)&&nonempty(entry.workExcerpt)&&
-    item.text.includes(occurrence),'Missing occurrence-specific investigation or repair action');
+    containsOccurrence(item.text,occurrence),'Missing occurrence-specific investigation or repair action');
   return {...base,owner,runId,workItemId,action:'track_repair'};
 }
 
@@ -130,10 +146,13 @@ export function audit(project,input){
   }
   if(cursor!==throughPosition)gaps.push('boundary_not_reached');
   if((input.observations??[]).some(x=>!seen.has(x)))gaps.push('missing_observation_source');
+  const prior=input.unresolvedIds??[];
+  if(!Array.isArray(prior)||prior.some(id=>!candidates.some(x=>x.id===id)))gaps.push('unreconciled_previous_finding');
   const complete=gaps.length===0;
   const open=candidates.filter(x=>['unowned','unknown','claimed','queued'].includes(x.status));
   const ok=complete&&!open.length;
-  return {ok,complete,gaps,messages:count,candidates,unresolved:open.length,
+  const unresolvedIds=[...new Set([...open.map(x=>x.id),...(!complete&&Array.isArray(prior)?prior:[])])];
+  return {ok,complete,gaps,messages:count,candidates,unresolved:unresolvedIds.length,unresolvedIds,
     safeCursor:ok?throughPosition:afterPosition,automatic_dispatch:false};
 }
 
@@ -141,8 +160,7 @@ function context(config,fields){
   const {owner_thread_id,task_id,event_key,summary}=fields;
   need([config.project_id,owner_thread_id,task_id,event_key,summary].every(nonempty),'Missing repair report identity');
   const text=[fields.title,fields.background,summary].filter(nonempty).join('\n');
-  const outcomes=typeof fields.repair_outcomes==='string'?JSON.parse(fields.repair_outcomes):
-    fields.repair_outcomes??fields.outcomes??[];
+  const outcomes=outcomesOf(fields);
   return {text,outcomes,source:[owner_thread_id,task_id,event_key,hash(text)]};
 }
 
@@ -166,7 +184,12 @@ export function repairCommand(root,config,stage,input){
   if(stage==='stop')return check(project,input);
   if(stage==='accept')return checkReport(root,config,input);
   need(stage==='record','Expected stop, audit, record or accept');
-  const ctx=context(config,{...input.fields,outcomes:input.outcomes??input.fields.outcomes});
+  const supplied=outcomesOf(input);
+  const fields=input.fields;
+  if((fields.outcomes!==undefined||fields.repair_outcomes!==undefined)&&
+     (input.outcomes!==undefined||input.repair_outcomes!==undefined))
+    need(hash(supplied)===hash(outcomesOf(fields)),'Conflicting report outcomes');
+  const ctx=context(config,{...fields,outcomes:input.outcomes??input.repair_outcomes??fields.outcomes});
   const result=check(project,{...ctx,dispositions:input.dispositions});
   if(!result.ok)return result;
   const receipt={binding:hash([project,ctx]),result};
@@ -194,14 +217,14 @@ export function sweep(project,{inventory,windows,since,cursors={}}){
         Number.isFinite(Date.parse(row.updatedAt)),'Invalid or duplicate project owner');
       threads.set(row.threadId,row);
       if(row.relationshipToParent==='subagent'||row.readOnly)continue;
-      if(Date.parse(row.updatedAt)>=Date.parse(since)||cursors[row.threadId]?.unresolved)
+      if(Date.parse(row.updatedAt)>=Date.parse(since)||cursors[row.threadId]?.unresolved||cursors[row.threadId]?.unresolvedIds?.length)
         required.set(row.threadId,row);
     }
     next=p.nextCursor;
   }
   if(next!==null||threads.size!==total)gaps.push('incomplete_inventory');
   for(const [id,state] of Object.entries(cursors)){
-    if(state.unresolved&&!required.has(id))gaps.push(id);
+    if((state.unresolved||state.unresolvedIds?.length)&&!required.has(id))gaps.push(id);
   }
   for(const win of windows){
     const row=required.get(win.threadId);
@@ -220,7 +243,9 @@ export function sweep(project,{inventory,windows,since,cursors={}}){
       ['itemId','messageId','runId','text','type','status','visibility','sourceThreadId'].some(k=>last[k]!==boundary[k]))){
       gaps.push(row.threadId);continue;
     }
-    const result=audit(project,win);
+    const prior=cursors[row.threadId];
+    if(prior?.unresolved&&!prior.unresolvedIds?.length){gaps.push(row.threadId);continue;}
+    const result=audit(project,{...win,unresolvedIds:prior?.unresolvedIds??win.unresolvedIds});
     checked.push({threadId:row.threadId,...result});
     if(!result.complete)gaps.push(row.threadId);
   }

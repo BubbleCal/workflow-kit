@@ -135,3 +135,23 @@ test('missing unresolved thread and stale forward message remain gaps',()=>{
     cursors:{gone:{position:4,unresolved:true}}};
   assert.deepEqual(sweep('example',input).gaps.sort(),['chat','gone']);
 });
+test('work for order-20 cannot cover order-2 and an empty alias cannot mask actual outcomes',()=>{
+  const p=structuredClone(proof);p.read.items[0].text='replay order-20';
+  assert.throws(()=>tryProof(p));
+  const fields={task_id:'capture',event_key:'e',owner_thread_id:'o',summary:'healthy',
+    repair_outcomes:'[]',outcomes:[{id:'x',status:'failed'}]};
+  assert.throws(()=>checkReport('.',config,fields));
+  assert.throws(()=>repairCommand('.',config,'record',{fields,outcomes:[]}));
+});
+test('unresolved observations survive omission on the next pass',()=>{
+  const row={...origin,updatedAt:'2026-02-03T03:00:00Z',itemCount:2,latestRunId:'r1'};
+  const input={since:'2026-02-01T00:00:00Z',inventory:[{cursor:0,projectId:'example',total:1,nextCursor:null,threads:[row]}],
+    windows:[{threadId:'chat',afterPosition:-1,throughPosition:1,head:{thread:row,items:[item('ok',1)]},
+      pages:[page(-1,[item('ok',1)])],observations:[{position:1,id:'capture',status:'failed'}]}]};
+  const first=sweep('example',input).checked[0];assert.equal(first.unresolved,1);
+  input.cursors={chat:{position:first.safeCursor,unresolved:first.unresolved,unresolvedIds:first.unresolvedIds}};
+  delete input.windows[0].observations;
+  const next=sweep('example',input);
+  assert.equal(next.ok,false);assert.equal(next.checked[0].safeCursor,-1);
+  assert.deepEqual(next.checked[0].unresolvedIds,first.unresolvedIds);
+});
