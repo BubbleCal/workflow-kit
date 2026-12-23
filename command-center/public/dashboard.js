@@ -224,3 +224,27 @@ export function ossQueue(cards, repo, filter, matches) {
   }
   return {counts,total,scoped,visible:scoped.filter(c=>inDecisionStatus(c,filter))};
 }
+
+// Reconcile background changes without detaching unaffected controls. A move
+// via insertBefore would otherwise blur the focused editor on some browsers.
+export function reconcileRows(parent, rows, focus) {
+  const keep = new Set(rows);
+  for (const child of [...parent.children]) if (!keep.has(child)) child.remove();
+  const pivot = focus?.parentNode === parent && keep.has(focus) ? rows.indexOf(focus) : rows.length;
+  let next = rows[pivot] ?? null;
+  for (let i=pivot-1;i>=0;i--) {
+    if (rows[i].parentNode !== parent || rows[i].nextSibling !== next) parent.insertBefore(rows[i],next);
+    next = rows[i];
+  }
+  for (let i=pivot+1;i<rows.length;i++) {
+    const before = rows[i-1].nextSibling;
+    if (rows[i] !== before) parent.insertBefore(rows[i],before);
+  }
+}
+
+// The server can renumber slots, reorder the queue and deliver replies
+// independently. All other fields, including locks and rechecks, must match.
+export function decisionVersion(card, posting, expanded) {
+  const {queue_index, slot, replies, ...display} = card;
+  return JSON.stringify([display, posting, expanded]);
+}

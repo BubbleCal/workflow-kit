@@ -1,4 +1,4 @@
-import {inDecisionStatus, ossQueue, nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
+import {decisionVersion, reconcileRows, inDecisionStatus, ossQueue, nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
 
 // Upgrade only visible message text when Markdown arrives after the first render.
 let {blocks, markdown, plainMarkdown, replySections} = textRenderer;
@@ -274,11 +274,18 @@ async function loadOverview({forceDashboards = false} = {}) {
     data = await api(history ? '/api/overview?progress_history=1' :
       reportHistory ? '/api/overview?report_history=1' : '/api/overview');
   } catch (err) {
-    if (seq === overviewSeq) clearProgress();
+    if (seq === overviewSeq) {
+      const anchors = captureDecisionView();
+      clearProgress();
+      restoreDecisionView(anchors);
+    }
     throw err;
   }
   if (seq !== overviewSeq) return;
-  clearProgress();
+  const anchors = captureDecisionView();
+  // In the pending view the new authorized feed replaces the old one in a
+  // single render, including while editing. Never cache private report nodes.
+  if (!anchors || document.activeElement?.dataset?.composing) clearProgress();
   state.progress = data.progress ?? null;
   state.projects = data.projects || [];
   for (const id of state.dashboards.keys()) {
@@ -337,20 +344,13 @@ async function loadOverview({forceDashboards = false} = {}) {
   const activeEl = document.activeElement;
   const isTypingInContent = activeEl && $('content')?.contains(activeEl) &&
     (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
-  if (isTypingInContent) {
-    // A focused draft defers the full re-render, but should not hide an
-    // arriving answer. Only replace the read-only region of the same version.
-    for (const slot of $('content').querySelectorAll('.decision-card .reply-slot')) {
-      const card = liveByKey.get(slot.closest('.decision-card').dataset.key);
-      if (card && slot.dataset.version === card.presentation_digest) slot.replaceWith(decisionReplies(card));
-      else slot.remove();
-    }
+  if (isTypingInContent && !anchors) {
     state.pendingRenderMain = true;
+    renderSubmitBar();
   } else {
     state.pendingRenderMain = false;
-    renderMain();
+    renderMain(anchors);
   }
-  renderSubmitBar();
   $('sync-status').textContent = `最近同步 ${fmtTime(Date.now())}`;
   // Warm all project dashboards quietly in the background so switching to「项目看板」is instant!
   const loads = preloadDashboards(forceDashboards);
@@ -1042,7 +1042,7 @@ async function askProgress(chat) {
 
 function progressReplyCard(reply) {
   const project = state.projects.find(p => p.id === reply.project_id);
-  return el('article', {class: 'card answer-card progress-reply', 'data-chat-content': 'reply'}, [
+  return el('article', {'data-answer-id':reply.item_id, class: 'card answer-card progress-reply', 'data-chat-content': 'reply'}, [
     el('div', {class: 'card-badges'}, [
       el('span', {class: 'badge tone-accent', text: reply.read_at ? '进展回复' : '新进展'}),
       el('span', {text: project?.name || reply.project_id}),
@@ -1329,7 +1329,7 @@ function reportCard(r) {
   if (r.summary && r.summary!==r.tldr) details.push(markdown(r.summary));
   if (r.next_action) details.push(el('p',{class:'report-next',text:'下一步 · '+r.next_action}));
   for (const chart of r.charts) details.push(reportChart(chart));
-  return el('article',{class:'report-item'},[
+  return el('article',{class:'report-item','data-report-id':r.id},[
     el('div',{class:'report-meta'},[
       el('span',{class:r.read_at == null ? 'badge tone-accent' : '',text:r.read_at == null ? '未读汇报' : '已读汇报'}),
       el('span',{text:project?.name || r.project_id}),
@@ -1412,7 +1412,7 @@ function renderAnswerCard(reply) {
     node.scrollIntoView({block: 'center'});
     if (ask) node.querySelector('.card-note-input')?.focus({preventScroll: true});
   };
-  return el('article', {class: 'card answer-card' + (check ? ' recheck-card' : '')}, [
+  return el('article', {'data-answer-id':reply.item_id,'data-source-version':reply.presentation_digest,class: 'card answer-card' + (check ? ' recheck-card' : '')}, [
     el('div', {class: 'card-badges'}, [
       check ? el('span', {class:'badge tone-warning',text:current ? '请再确认 · 未执行' : '历史复核'})
         : el('span', {class: 'badge tone-accent', text: reply.read_at ? '提问回复' : '新回复'}),
@@ -1448,7 +1448,7 @@ function renderAnswerCard(reply) {
 async function loadAnswers() {
   try {
     state.answerHistory = (await api('/api/answers')).answers || [];
-    if (state.activeTab === 'decisions' && state.decisionFilter === 'answers') renderMain();
+    if (state.activeTab === 'decisions' && state.decisionFilter === 'answers') renderMain(captureDecisionView());
   } catch (err) { showToast(`加载历史回复失败：${err.message}`); }
 }
 
@@ -1472,7 +1472,7 @@ function renderDecisionCard(card) {
   if (state.selectedProject === 'all') {
     badges.push(el('span', {class: 'badge tone-accent', text: card.project_name}));
   }
-  if (card.slot) badges.push(el('span', {class: 'badge tone-info', text: `槽位 ${card.slot}`}));
+  badges.push(el('span', {class:'badge tone-info slot-badge'+(card.slot ? '' : ' hidden'), text:card.slot ? `槽位 ${card.slot}` : ''}));
   if (card.badge) badges.push(el('span', {class: `badge tone-${card.badge_tone || 'neutral'}`, text: card.badge}));
   if (card.read_only) badges.push(el('span', {class: 'badge tone-warning', text: readOnlyLabel(card.read_only_reason)}));
   if (isLocked) {
@@ -2783,7 +2783,104 @@ function renderWaitingCard(item) {
   ]);
 }
 
-function renderMain() {
+// Preserve a real reading target, not a document offset. Prefer the control
+// being pressed or edited; otherwise use a visible option near the reading line.
+let pressedControl = null;
+document.addEventListener('pointerdown', e => {
+  pressedControl = e.target.closest('.decision-card button, .decision-card input, .decision-card textarea, .decision-card select');
+}, true);
+document.addEventListener('pointercancel', () => { pressedControl = null; }, true);
+document.addEventListener('pointerup', () => {
+  const target = pressedControl;
+  if (!target) return;
+  setTimeout(() => { if (pressedControl === target) pressedControl = null; }, 500);
+}, true);
+document.addEventListener('click', e => {
+  // A touch ending over a replacement must never activate its new choice.
+  if (e.detail && pressedControl && !pressedControl.isConnected) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+  pressedControl = null;
+}, true);
+
+function captureDecisionView() {
+  if (state.activeTab !== 'decisions') return null;
+  const content = $('content');
+  const top = document.querySelector('.topbar').getBoundingClientRect().bottom;
+  const bottom = $('submit-bar').classList.contains('hidden') ? innerHeight : $('submit-bar').getBoundingClientRect().top;
+  const line = top + (bottom-top)*0.4;
+  const anchors = [];
+  for (const row of content.querySelectorAll('.decision-card, .report-item, .answer-card')) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= top || rect.top >= bottom) continue;
+    const controls = row.querySelectorAll('button, textarea, select, input, .card-title, .card-tldr, .sec-text, summary');
+    for (const node of [row, ...controls]) {
+      const bounds = node.getBoundingClientRect();
+      if (!bounds.height || bounds.bottom <= top || bounds.top >= bottom) continue;
+      let score = Math.abs((bounds.top+ bounds.bottom)/2-line);
+      if (node===pressedControl) score = -Infinity;
+      else if (node===document.activeElement) score = -innerHeight;
+      else if (node.matches('.opt-btn')) score -= 50;
+      else if (node===row) score += innerHeight;
+      anchors.push({node,y:bounds.top,score});
+    }
+  }
+  return anchors.sort((a,b)=>a.score-b.score);
+}
+
+function restoreDecisionView(anchors) {
+  const anchor = anchors?.find(a=>a.node.isConnected && a.node.getClientRects().length);
+  if (!anchors) return;
+  const content = $('content');
+  if (!anchor) {
+    if (!content.querySelector('.decision-card')) content.style.marginBlock = '';
+    return;
+  }
+  const dy = () => anchor.node.getBoundingClientRect().top - anchor.y;
+  if (dy() === 0) return;
+  // A short list can no longer scroll far enough after rows disappear.
+  // Keep only the space needed at the edge until navigation or the next update.
+  content.style.marginBlock = '';
+  window.scrollBy({top:Math.round(dy()),behavior:'instant'});
+  const rest = dy();
+  if (rest >= 1) {
+    content.style.marginBlockEnd = Math.ceil(rest)+'px';
+    window.scrollBy({top:Math.round(rest),behavior:'instant'});
+  }
+  // Fractional line heights and whole-pixel scroll positions must not
+  // accumulate a one-pixel drift on each alternating update.
+  const residual = dy();
+  if (residual) content.style.marginBlockStart = -residual+'px';
+}
+
+const decisionVersions = new WeakMap();
+function decisionRow(card, previous) {
+  const {replies} = card;
+  const key = cardKey(card);
+  const version = decisionVersion(card,state.posting.get(key),state.expandedCards.has(key));
+  const replyVersion = JSON.stringify(replies);
+  const saved = previous && decisionVersions.get(previous);
+  if (saved?.version === version) {
+    const badge = previous.querySelector('.slot-badge');
+    if (badge) {
+      badge.classList.toggle('hidden', !card.slot);
+      badge.textContent = card.slot ? '槽位 '+card.slot : '';
+    }
+    if (saved.replyVersion === replyVersion) return previous;
+    const slot = previous.querySelector('.reply-slot');
+    if (slot && (!card.submission || replies?.length)) {
+      slot.replaceWith(decisionReplies(card));
+      saved.replyVersion = replyVersion;
+      return previous;
+    }
+  }
+  const node = renderDecisionCard(card);
+  decisionVersions.set(node,{version,replyVersion});
+  return node;
+}
+
+function renderMain(anchors = null) {
   if (document.activeElement?.dataset?.composing) return;
   const proj = state.projects.find(p => p.id === state.selectedProject) ?? null;
   const dashboardTab = state.activeTab === 'dashboard';
@@ -2795,22 +2892,32 @@ function renderMain() {
 
   const meta = $('view-meta');
   const toolbar = $('toolbar');
-  const content = $('content');
+  const feed = $('content');
+  const content = state.activeTab === 'decisions' ? document.createDocumentFragment() : feed;
+  const decisions = [];
+  const live = anchors && content !== feed;
+  const previous = new Map();
+  if (live) {
+    for (const node of feed.querySelectorAll('.decision-card')) previous.set(node.dataset.key,node);
+  }
   const renderScope = `${state.selectedProject}::${state.activeTab}::${state.activeDashViewIdx}`;
   const sameScope = state.lastRenderScope === renderScope;
+  const filterScope = JSON.stringify([renderScope,state.decisionFilter,state.ossRepo,state.search]);
+  if (state.lastFilterScope !== filterScope) feed.style.marginBlock = '';
+  state.lastFilterScope = filterScope;
   const savedMetaScrollLeft = sameScope ? meta.scrollLeft : 0;
   const savedKeyedScrolls = new Map();
   const savedToolbarPillScrolls = [];
   const savedContentPillScrolls = [];
   if (sameScope) {
-    for (const node of content.querySelectorAll('[data-scroll-key]')) {
+    for (const node of feed.querySelectorAll('[data-scroll-key]')) {
       const k = node.getAttribute('data-scroll-key');
       if (k) savedKeyedScrolls.set(k, {left: node.scrollLeft, top: node.scrollTop});
     }
     for (const node of toolbar.querySelectorAll('.filter-pills')) {
       savedToolbarPillScrolls.push(node.scrollLeft);
     }
-    for (const node of content.querySelectorAll('.filter-pills')) {
+    for (const node of feed.querySelectorAll('.filter-pills')) {
       savedContentPillScrolls.push(node.scrollLeft);
     }
   }
@@ -2849,11 +2956,11 @@ function renderMain() {
   const prevSelStart = prevSearchFocused ? document.activeElement.selectionStart : null;
   const prevSelEnd = prevSearchFocused ? document.activeElement.selectionEnd : null;
   toolbar.innerHTML = '';
-  content.innerHTML = '';
+  if (content === feed) feed.innerHTML = '';
   const restoreViewState = () => {
     if (sameScope) {
       meta.scrollLeft = savedMetaScrollLeft;
-      for (const node of content.querySelectorAll('[data-scroll-key]')) {
+      for (const node of feed.querySelectorAll('[data-scroll-key]')) {
         const saved = savedKeyedScrolls.get(node.getAttribute('data-scroll-key'));
         if (saved) {
           node.scrollLeft = saved.left;
@@ -2863,7 +2970,7 @@ function renderMain() {
       toolbar.querySelectorAll('.filter-pills').forEach((node, idx) => {
         if (idx < savedToolbarPillScrolls.length) node.scrollLeft = savedToolbarPillScrolls[idx];
       });
-      content.querySelectorAll('.filter-pills').forEach((node, idx) => {
+      feed.querySelectorAll('.filter-pills').forEach((node, idx) => {
         if (idx < savedContentPillScrolls.length) node.scrollLeft = savedContentPillScrolls[idx];
       });
     }
@@ -2954,7 +3061,7 @@ function renderMain() {
     if (list.length === 0) {
       if (!content.childElementCount) content.appendChild(el('div', {class: 'empty-state', text: '当前筛选下没有待决卡片。'}));
     } else {
-      for (const c of list) content.appendChild(renderDecisionCard(c));
+      for (const c of list) decisions.push(decisionRow(c, previous.get(cardKey(c))));
     }
     return;
   }
@@ -3242,8 +3349,23 @@ function renderMain() {
     }
   }
   } finally {
+    if (content !== feed) {
+      const focus = document.activeElement?.closest('.decision-card');
+      const prefix = [...content.children];
+      if (live) {
+        // Only retain notices present in the fresh, policy-checked response.
+        const old = new Map([...feed.querySelectorAll('.answer-card, .report-list')]
+          .map(n=>[n.dataset.answerId || 'reports',n]));
+        for (const [i,node] of prefix.entries()) {
+          const prev = old.get(node.dataset.answerId || 'reports');
+          if (prev?.isEqualNode(node)) prefix[i] = prev;
+        }
+      }
+      reconcileRows(feed,[...prefix,...decisions],focus);
+    }
     restoreViewState();
-    renderSubmitBar();
+    renderSubmitBar(!live);
+    restoreDecisionView(anchors);
   }
 }
 
@@ -3305,7 +3427,7 @@ async function startT3OAuth() {
   }
 }
 
-function renderSubmitBar() {
+function renderSubmitBar(reveal = true) {
   const bar = $('submit-bar');
   const {active,held,hidden} = eligibleSelections();
   const heldNotice = $('repo-held');
@@ -3353,7 +3475,7 @@ function renderSubmitBar() {
   if (hidden) $('submit-summary').textContent += ' · 另有 '+hidden+' 项已隐藏，不提交';
   $('btn-clear-sel').textContent = state.ossRepo ? '清空当前' : '清空选择';
   bar.classList.remove('hidden');
-  revealFocusedNote();
+  if (reveal) revealFocusedNote();
 }
 
 function revealFocusedNote() {
@@ -3395,6 +3517,10 @@ async function submissionIdentity(selections) {
 }
 
 function updateAfterPost() {
+  if (state.activeTab === 'decisions') {
+    renderMain(captureDecisionView());
+    return;
+  }
   if ($('content').contains(document.activeElement) && document.activeElement.matches('textarea,input,select')) {
     state.pendingRenderMain = true;
   } else renderMain();
