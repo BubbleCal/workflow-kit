@@ -1,6 +1,6 @@
 // The Hub is the only inbox writer. Validate a proposed inbox against the live
 // one, returning a separate prepared candidate. Never edit the supplied objects.
-import {reportContext} from './card-copy.mjs';
+import {reportContext, validReportSource} from './card-copy.mjs';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {DRAFT_ALIASES, EFFECTIVE_DISPLAY_FIELDS, VERSION_FIELDS, classifyWebCard,
   normalizeRichOptions, webCardSourceId} from './web-decision-batch.mjs';
@@ -165,15 +165,12 @@ export function checkWebCards(live, proposed = null, {backfill = false} = {}) {
     if (!context) issues.push('report_needs_subject_and_background');
     else issues.push(...checkCardCopy({title:context.subject,tldr:row.tldr,
       sections:[{label:'Background',text:context.background}]}));
-    if (row.kind !== 'completion' || row.quiet || row.silent || row.requires_yang_action !== false ||
-        [row.options,row.web_card?.options].some(v=>v!=null && (!Array.isArray(v) || v.length)) ||
-        DRAFT_ALIASES.some(k=>row[k]!=null || row.web_card?.[k]!=null))
+    const valid = validReportSource(row,true);
+    if (!valid) issues.push('invalid_report_source');
+    if (DRAFT_ALIASES.some(k=>row[k]!=null || row.web_card?.[k]!=null))
       issues.push('report_must_be_read_only');
-    if (!text(row.event_key) || !text(row.title) || !Number.isFinite(Date.parse(row.received_at)) ||
-        !Array.isArray(row.source_refs) || !row.source_refs.length || !row.source_refs.every(text))
-      issues.push('invalid_report_source');
     if (issues.length) {
-      const target = proposed !== null && !equal(old,row) ? blockers : warnings;
+      const target = valid && equal(old,row) ? warnings : batchIssues;
       target.push({event_key:row.event_key,issues});
     }
   }

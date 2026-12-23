@@ -245,3 +245,19 @@ test('reject malformed report batches at intake before they can hide valid sibli
   }
   assert(check([entry,{event_key:'other',web_report:false}]).ok);
 });
+
+test('changed report batches cannot inherit a runtime-invalid sibling, but legacy copy does not block',()=>{
+  const old={kind:'completion',event_key:'first',web_report:true,requires_yang_action:false,
+    title:'Earlier result',summary:'No action required.',received_at:'2026-12-20T14:00:00Z',source_refs:['source']};
+  const fresh={...old,event_key:'second',tldr:'Released after validation.',
+    report_context:{subject:'Search performance',background:'Queries slowed during refresh.'}};
+  const append=row=>checkWebCards({...empty(),web_reports:[row]},
+    {...empty(),web_reports:[row,fresh]}).report;
+  assert(append(old).ok);
+  for (const patch of [{quiet:true},{source_refs:[]},{summary:''},{options:['1 Go']},{received_at:'invalid'}]) {
+    const row={...old,...patch};
+    assert(!append(row).ok,JSON.stringify(patch));
+    const base={...empty(),web_reports:[row]};
+    assert(checkWebCards(base,{...base,updated_at:'2026-12-22T12:00:00Z'}).report.ok);
+  }
+});

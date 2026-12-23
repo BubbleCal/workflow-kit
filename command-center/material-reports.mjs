@@ -1,5 +1,5 @@
 // Informational results never enter the decision/submission state machine.
-import {reportContext} from '../t3/card-copy.mjs';
+import {reportContext, validReportSource} from '../t3/card-copy.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {matchesExcludeIds, resolveStoredPolicyOrFailClosed} from './waiting-monitor.mjs';
 
@@ -24,10 +24,7 @@ function lineChart(chart) {
 }
 
 export function reportContent(row, explicit = false) {
-  if (!text(row?.event_key) || row.kind !== 'completion' || row.requires_yang_action !== false ||
-      !text(row.title) || (!text(row.tldr) && !text(row.summary)) || !Number.isFinite(Date.parse(row.received_at)) ||
-      (row.options != null && (!Array.isArray(row.options) || row.options.length)) ||
-      row.web_card?.options?.length || row.quiet || row.silent || row.web_report === false) return null;
+  if (!validReportSource(row,explicit)) return null;
   const content = {title:row.title.trim(), task_id:text(row.task_id) ? row.task_id.trim() : '',
     tldr:text(row.tldr) ? row.tldr.trim() : '', summary:text(row.summary) ? row.summary.trim() : '',
     next_action:text(row.next_action) ? row.next_action.trim() : '',
@@ -85,9 +82,7 @@ export function ingestReports(db, projectId, policy, inbox) {
       error = 'invalid_web_reports';
       continue;
     }
-    const valid = counts.get(r.event_key)===1 && (r.web_report===false ||
-      (r.web_report===true && reportContent(r) && Array.isArray(r.source_refs) &&
-        r.source_refs.length && r.source_refs.every(text)));
+    const valid = counts.get(r.event_key)===1 && (r.web_report===false || validReportSource(r,true));
     if (!valid) {
       error = 'invalid_web_reports';
       put({event_key:r.event_key,web_report:false},true);

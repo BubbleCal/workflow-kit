@@ -55,3 +55,15 @@ export function reportContext(row) {
   if (new Set(copy).size !== copy.length) return null;
   return {subject:subject.trim(),background:background.trim()};
 }
+
+// Shared by intake and snapshot ingestion. A bad publication can invalidate
+// a whole report batch. Missing editorial context alone must never do that.
+export function validReportSource(row, explicit) {
+  const text = value => typeof value === 'string' && value.trim().length > 0;
+  if (!text(row?.event_key) || row.kind !== 'completion' || row.requires_yang_action !== false ||
+      !text(row.title) || (!text(row.tldr) && !text(row.summary)) || !Number.isFinite(Date.parse(row.received_at)) ||
+      (row.options != null && (!Array.isArray(row.options) || row.options.length)) ||
+      row.web_card?.options?.length || row.quiet || row.silent || row.web_report === false) return false;
+  return !explicit || (row.web_report === true && Array.isArray(row.source_refs) &&
+    row.source_refs.length > 0 && row.source_refs.every(text));
+}
