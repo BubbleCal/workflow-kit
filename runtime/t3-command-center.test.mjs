@@ -3946,10 +3946,20 @@ test('a follow-up can change the menu without authorizing the rename or reusing 
   assert.deepEqual(JSON.parse(readFileSync(file)),original);
   // An ordinary frozen edit still fails. Model a permitted replacement in
   // private copies only, with no intermediate gap in the installed fixture.
-  const retired=checkWebCards(original,{...empty,history:[structuredClone(original)]});
+  const archived={item:original.open_decisions[0],slot:original.active_batch[0],digest,
+    question,answer:result.receipt.answer_card,retired_numbers:['1','2']};
+  const retired=checkWebCards(original,{...empty,presentation_history:[archived]});
   assert.deepEqual(retired.report.blockers,[]);
-  const replacement=prepare(retired.candidate,next);
-  assert.deepEqual(replacement.history[0],original);
+  const {presented_snapshot,...source}=next;
+  const queued=checkWebCards(retired.candidate,{...retired.candidate,
+    open_decisions:[{...source,task_version:'review-2'}]});
+  assert.deepEqual(queued.report.blockers,[]);
+  const prepared=queued.candidate.open_decisions[0];
+  assert.ok(prepared.web_card_source);
+  const replacement=prepare(queued.candidate,{...prepared,presented_snapshot});
+  assert.deepEqual(replacement.presentation_history,[archived]);
+  assert.equal(replacement.open_decisions[0].web_card_source,prepared.web_card_source);
+  assert.deepEqual(JSON.parse(readFileSync(file)),original);
   assert.ok(checkWebCards(original,replacement).report.blockers[0].issues.includes('frozen_card_changed'));
   const display=classifyWebCard(replacement.open_decisions[0],{inbox:replacement});
   assert.notEqual(display.presentation_digest,digest);

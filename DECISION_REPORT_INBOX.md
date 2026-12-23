@@ -479,22 +479,32 @@ instead of a Web receipt. Do not repeat an answer or any sibling action.
    sends. With a single shared draft, offer only one matching send action
    and make non-sending alternatives explicit.
 4. Use the project's authorized replacement procedure and normal intake
-   checks. For an unpresented item validate against the current inbox.
-   For a frozen presentation, an ordinary edit must fail. Where versioned
-   replacement is permitted, validate archival and fresh presentation in
-   private stages. Keep the full old snapshot in the archive, validate
-   retirement against the original, then validate the new first presentation
-   against that archived candidate. Do not publish an intermediate state,
-   strip live freeze fields, use backfill or bypass any required final
-   comparison with the original. A failed required check blocks publication.
-5. Verify the actual `active_batch.options` and frozen copies, including
-   `active_item` where applicable. Preserve unrelated rows and slots.
-   Require a new presentation digest and verify replay, draft and parsing
-   agree. Retired numbers and stale submissions must fail. Recheck the live
-   baseline and delivery state before the single writer installs the final
-   validated candidate atomically. Read back and present the replacement
-   through the approved channel. Record the resulting option or the reason
-   for no change. Require a fresh choice on the new version before any action.
+   checks. For an unpresented item validate against the current inbox. For
+   frozen items keep `frozen_card_changed` intact. Where replacement is
+   permitted, run three `checkWebCards` checks in private copies, using each
+   successful output as the next baseline.
+   - **Retire** against the exact original. Save the full item, slot, digest,
+     Q&A, version and retired numbers in `presentation_history`. Remove the
+     old pending row and slot from the candidate without resolving anything.
+   - **Queue** the replacement under the same event, owner, head and scope
+     with a fresh `task_version`. Validate the rebuilt options, matching
+     draft, recommendation and `web_card`. Keep the resulting source marker.
+   - **Present** against the verified queued copy. Freeze the new snapshot
+     and restore the slot. Require actual `active_batch.options`, consistent
+     `active_item`, unchanged unrelated rows and slots, and a new digest.
+     Check replay, draft and parser results. Reject stale submissions and
+     retired numbers. Verify a fresh user reply follows the new presentation.
+5. Stage all checks before publication. Under the single-writer protocol
+   recheck the original baseline and delivery state, then atomically install
+   only the validated final version. Three file replacements are not one
+   transaction. On drift, interruption or uncertain installation, read back
+   the actual version and claims before proceeding. Never replay blindly.
+   Do not strip live freeze fields, use backfill or bypass any required final
+   comparison with the original. If the project cannot safely commit this
+   transition, keep the original, record the gap and use its formal Hub
+   replacement path. Verify the installed menu and present it through the
+   approved channel. Record the new option or why no change was needed.
+   Require a fresh choice on the new version before any action.
 
 Example: the user accepts a Rust migration and asks for a clearer name for
 `recheck_text`. If the answer suggests `allow_text_fallback`, offer “Accept
