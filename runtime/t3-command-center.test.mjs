@@ -3925,7 +3925,15 @@ test('post-decision replay keeps surviving slot identities and displays only the
     }
     assert.equal(replay.action,'replay_batch');
     const render = () => renderBatchCardsHtml(buildReplayBatchSpec(replayInbox(current)));
+    const before = structuredClone(current);
+    assert.equal(parseBatchReply('0',batch).action,'replay');
     const shown = render();
+    assert.deepEqual(current,before);
+    const bare = parseBatchReply('1',batch);
+    if (batch.length === 1) {
+      assert.equal(bare.decisions[0].slot,batch[0].slot);
+      assert.equal(bare.decisions[0].event_key,batch[0].event_key);
+    } else assert.equal(bare.action,'clarify');
     assert.deepEqual(shown.slots,expected.split(' ').map(pair => pair[0]));
     for (const {slot,event_key} of batch) {
       assert.ok(shown.html.includes('Decide '+event_key));
