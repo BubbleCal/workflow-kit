@@ -1,6 +1,7 @@
 # T3-native workflow
 
 Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+At kickoff and scope expansion, apply [initiative tracking chats](TASK_DELIVERY.md#initiative-tracking-chats). Keep one verified Chats link per qualifying parent across assignments.
 
 T3 is the only execution control plane for an installed T3 instance. Use native
 threads, runs, queues, asynchronous questions, PR watches, schedules and thread

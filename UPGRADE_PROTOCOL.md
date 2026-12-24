@@ -1,6 +1,7 @@
 # Cross-Project Interactive Upgrade Protocol (`Maintenance -> Unified Hub -> Maintenance`)
 
 Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
+Wire [initiative tracking chats](TASK_DELIVERY.md#initiative-tracking-chats) into kickoff, scope changes and existing maintenance checks. Verify the Chats group and preserve manual bindings and prior choices.
 Choose a unique two-letter uppercase project `task_prefix`. Wire the guard, assignment and audit steps into actual project instructions and enabled native prompts. For existing installations set `features.repair_check.enabled` and `task_number_cutover` once within the authorized scope, backfill and verify.
 Verify that project instructions and enabled assignment, review and callback producers use [task prompts](TASK_DELIVERY.md#task-prompts) from the installed kit. Reuse existing references. Check the actual recipient text for conflicting local instructions and run the offline examples. Preserve current schedules, permissions, queued work and paused services.
 
