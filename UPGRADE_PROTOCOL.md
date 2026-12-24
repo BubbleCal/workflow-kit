@@ -20,10 +20,12 @@ For `2026-12-14-hub-inbox-batch-cards` and `2026-12-18-hub-batch-cards-auto-top-
 adopt [Batch interactive HTML cards](DECISION_REPORT_INBOX.md#batch-interactive-html-cards-featureshub_inbox_batch_cards)
 in the instance Hub instructions (`t3 inbox-render-batch`, `t3 inbox-top-up-plan`,
 `t3 inbox-parse-batch-reply`, and `t3 inbox-replay` batch support), keeping
-`active_item` aligned with slot `A`, freezing `presented_snapshot` on every
+`active_item` aligned with the first returned slot, freezing `presented_snapshot` on every
 presented card in `active_batch`, immediately topping up and re-rendering all
 active cards whenever a new eligible item arrives while `len(active_batch) < batch_size`
-(default 3), and queueing silently once the batch is full.
+(default 3), and queueing routine intake silently once the batch is full. Apply
+[visible replies and the next batch](DECISION_REPORT_INBOX.md#visible-replies-and-the-next-batch)
+after web decisions and for user-facing replies and reports.
 
 For `2026-12-22-quality-playbook`, apply only the authorized scope. Enable
 `features.quality_playbook.enabled` and wire [dispatch](QUALITY_PLAYBOOK.md#dispatch)

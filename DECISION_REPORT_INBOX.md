@@ -124,6 +124,45 @@ deadlines and approval boundaries.
   Bundle related nonurgent service news at its normal digest time. A mandatory
   receipt goes to its prescribed destination once, without an extra public ack.
 
+### Visible replies and the next batch
+
+Command Center and the project Hub show the same verified user-facing information.
+For a web question, show the answer from the stored `answer_card` in Hub chat
+in the same turn. Also show rechecks, requested evidence and decision outcomes.
+For each eligible `web_reports` publication or material correction, show its
+subject, context, result, caveats, next action and relevant evidence in chat
+even when the active batch is full. Use the same public content in both views.
+Do not expose internal receipts, private records or signed payloads. Keep
+progress answers in the original project Chat where they were requested.
+
+Track visible delivery per surface by source event and substantive revision
+(or submission and item for replies). Check the original message and existing
+receipts on recovery. A web write, sync or read mark cannot suppress chat.
+Chat display never marks a web item read. A replay must not repeat a delivered
+reply, report or business effect. Keep routine intake and internal receipts quiet.
+
+After each verified web decision batch, finish reconciliation and follow-up
+review first. Show what was applied, forwarded, held or remains uncertain.
+Then show the current decisions in this Hub immediately, without waiting for
+`0` or another intake. This overrides silence on full batches for this turn.
+
+1. Read the latest committed project inbox. Use the normal priority, eligibility,
+   live checks and `t3 inbox-top-up-plan`. Retire only verified resolved slots.
+   Never unlock or offer an in-flight or uncertain action again. Preserve
+   surviving letters and frozen choices. Fill vacancies up to three by default
+   using the returned `next_batch_slots` order. If A was resolved, B,C,A or B,C
+   may be correct. Bind `active_item` to `active_batch[0].event_key`, null if empty.
+2. Apply the existing presentation validation, single-writer atomic publication
+   and readback for changes. Check current bindings with `t3 inbox-replay`.
+   Show all current cards inline via `html_preview` and `html_render`, including
+   `queue_silently` for a full batch and `no_change` with survivors. Say when
+   nothing remains only if the queues are verified empty. A pure question
+   needs its visible answer and does not itself advance the batch.
+3. On conflict, missing evidence, unsafe presentation or rendering failure,
+   give the verified outcome and the precise display gap. Recover only the
+   missing display from current state. Never replay a decision, roll back a
+   receipt, present stale options or accept an unverified choice.
+
 ### Material reports in Command Center
 
 When the user needs to see a verified result but has nothing to decide, the
@@ -221,7 +260,7 @@ Keep the active question(s) pinned logically. In batch HTML card mode
 tops up the batch (preserving existing slot letters and frozen snapshots) and
 re-renders all active cards via `html_render`** so the user can resolve them
 together. Once `active_batch` is full (`len(active_batch) >= batch_size`), queue
-additional eligible items silently (zero user-facing chat text) until the user
+additional ordinary intake items silently (zero user-facing chat text) until the user
 answers the current batch.
 If immediate attention is essential while the batch is already full, briefly
 state the new risk, deadline and needed action without replacing the current
@@ -317,7 +356,7 @@ defaults to enabled for new code and general instances (`auto_top_up` defaults t
      rendered card body text in the chat reply; include only a brief status
      note and one short active-batch footer line (including `0 Replay`).
 2. **Backward-compatible ledger state (`active_item` + `active_batch`)**:
-   - Keep `decision-inbox.json.active_item` pointing to slot `A`'s `event_key`
+   - Keep `decision-inbox.json.active_item` pointing to `active_batch[0].event_key` (null when empty)
      and store `active_batch: [{slot, event_key, presented_at, head_sha, options}]`.
    - Freeze `presented_snapshot` on every presented card in `active_batch`
      (including `presented_title`, `presented_tldr`, `presented_sections`,
@@ -339,7 +378,7 @@ defaults to enabled for new code and general instances (`auto_top_up` defaults t
        (`B`, `C`, ...) up to `batch_size`, actively rewrite their prose into
        clear user-language card JSON, and freeze `presented_snapshot` on each
        newly added card.
-     - Persist the updated `active_item` (pointing to slot `A`) and
+     - Persist the updated `active_item` (first entry in the returned order) and
        `active_batch` in `decision-inbox.json`, then **immediately re-render and
        display all currently active cards (`A / B` or `A / B / C`) inline via
        `t3 inbox-render-batch` + `html_render`** so the user sees the full batch
@@ -417,7 +456,7 @@ two lightweight rules:
      rows, including frozen items outside active slots. Warnings on historical
      snapshots do not permit rewriting them. Never trigger a decision or
      external delivery as a side effect of a readability repair.
-2. **Silent, verified `[WEB_DECISION_BATCH]` execution**:
+2. **Verified `[WEB_DECISION_BATCH]` execution**:
    - Run `node workflow.mjs t3 web-batch-claim --instance <root> --submission-id <id>`
      on the Hub host. The ID comes from the incoming message. The command
      reads the configured Hub via local `t3 thread show` and checks the exact
@@ -475,7 +514,7 @@ two lightweight rules:
      (never unlock on inconclusive evidence).
    - Before ending the turn, [review follow-up choices](#review-follow-up-choices)
      separately from answering and acting on independent items.
-   - End silently (`\u200b`) without flooding the chat thread.
+   - Finish with [visible replies and the next batch](#visible-replies-and-the-next-batch).
    - `service-signal-v1`, legacy `company_signal`/`doc_comment_reply`, cross-thread
      `impacted_threads`, bundled Maintenance `routing_targets`, and workflow
      upgrade cards remain read-only in Command Center V1 and are handled in Hub.

@@ -1,5 +1,5 @@
-import {parseBatchReply} from '../t3/inbox-batch-cards.mjs';
-import {replayInbox} from '../t3/inbox-replay.mjs';
+import {parseBatchReply, planBatchTopUp, renderBatchCardsHtml} from '../t3/inbox-batch-cards.mjs';
+import {replayInbox, buildReplayBatchSpec} from '../t3/inbox-replay.mjs';
 import {fileURLToPath} from 'node:url';
 import {checkWebCards} from '../t3/web-card-intake.mjs';
 import test from 'node:test';
@@ -3890,6 +3890,52 @@ test('edited drafts on a failed queued delivery are recoverable only for the sam
   assert.equal(visible(card,{outcome_reason:'queue_binding_changed'}),undefined);
 });
 
+test('web decision delivery shows verified Hub outcomes and the current batch without replaying actions', () => {
+  const prompt = formatWebDecisionBatchMessage({payload:{submission_id:'dual-view'}}).split('\n```json')[0];
+  assert.doesNotMatch(prompt, /End silently|\\u200b/);
+  const display = prompt.slice(prompt.indexOf('5. Show'));
+  for (const requirement of ['Hub chat', 'answer_card', 'reports', 'substantive revision',
+    'inbox-top-up-plan', 'next_batch_slots', 'active_batch[0].event_key', 'queue_silently',
+    'no_change', 'inbox-replay', 'html_preview', 'html_render', 'no pending', 'display only',
+    'never resend', 'pending or uncertain']) assert.ok(display.includes(requirement), requirement);
+});
+
+test('post-decision replay keeps surviving slot identities and displays only the current queue', () => {
+  const options = ['1 Proceed', '2 Defer'];
+  const card = event_key => ({event_key, owner_thread_id:'owner', options,
+    presented_snapshot:{title:'Decide '+event_key, tldr:'Review '+event_key, options}});
+  for (const [resolved, waiting, expected, action] of [
+    ['a','d','Bb Cc Ad','top_up_and_rerender'], ['a','','Bb Cc','no_change'],
+    ['b','d','Aa Cc Bd','top_up_and_rerender'], ['ac','','Bb','no_change'],
+    ['abc','defg','Ad Be Cf','top_up_and_rerender'], ['abc','','','no_change'],
+    ['d','e','Aa Bb Cc','queue_silently']
+  ]) {
+    const ids = [...'abc'+waiting].filter(k => !resolved.includes(k));
+    const inbox = {open_decisions:ids.map(card),pending_completions:[],
+      active_item:'a',active_batch:[...'abc'].map(event_key => ({slot:event_key.toUpperCase(),event_key,options}))};
+    const plan = planBatchTopUp(inbox);
+    assert.equal(plan.action,action);
+    const batch = plan.next_batch_slots.map(({slot,event_key}) => ({slot,event_key,options}));
+    assert.equal(batch.map(x=>x.slot+x.event_key).join(' '),expected);
+    const current = {...inbox,active_batch:batch,active_item:batch[0]?.event_key ?? null};
+    const replay = replayInbox(current);
+    if (!expected) {
+      assert.equal(replay.action,'no_active_item');
+      continue;
+    }
+    assert.equal(replay.action,'replay_batch');
+    const render = () => renderBatchCardsHtml(buildReplayBatchSpec(replayInbox(current)));
+    const shown = render();
+    assert.deepEqual(shown.slots,expected.split(' ').map(pair => pair[0]));
+    for (const {slot,event_key} of batch) {
+      assert.ok(shown.html.includes('Decide '+event_key));
+      assert.equal(parseBatchReply(slot+'1',batch).decisions[0].event_key,event_key);
+    }
+    assert.deepEqual(render().slots,shown.slots);
+    if (resolved.includes('a')) assert.equal(replayInbox({...current,active_item:'a'}).action,'verify_presentation');
+  }
+});
+
 test('batch instructions separate answer-only receipts from the same-turn menu review', t => {
   const {kp} = makeTempInstance(t);
   const batch = makeSignedEnvelope(kp, {items:[{item_id:'ask',choice_num:'question',note:'Better name?'}]});
@@ -3900,7 +3946,7 @@ test('batch instructions separate answer-only receipts from the same-turn menu r
   assert.match(instructions,/web-batch-answer.*receipt\.answer_card/s);
   const review = instructions.indexOf('Review follow-up choices');
   const reconcile = instructions.indexOf('reconcile_sending');
-  assert.ok(reconcile > instructions.indexOf('web-batch-answer') && reconcile < review && review < instructions.indexOf('End silently'));
+  assert.ok(reconcile > instructions.indexOf('web-batch-answer') && reconcile < review && review < instructions.indexOf('5. Show'));
   const step = instructions.slice(review);
   for (const required of ['same turn','pure explanation','pending','sending','unknown','same event',
     'unused positive numbers','draft','Q&A','fresh choice','stricter']) assert.ok(step.includes(required),required);
