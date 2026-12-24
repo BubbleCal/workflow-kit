@@ -68,12 +68,34 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
   }
   if(command==='inbox-check-web-cards'){
     const instance=option('instance'),file=option('file'),out=option('out');
-    if(!instance || (out && !file))throw Error('Use t3 inbox-check-web-cards --instance <root> [--file <proposed.json> --out <new-file>]');
+    if(!instance || (out && !file))throw Error('Use t3 inbox-check-web-cards --instance <root> [--file <proposed.json> --out <new-file>] [--final-batch [--exclusions <file>]]');
     const {checkWebCards}=await import('./web-card-intake.mjs');
     const live=JSON.parse(readFileSync(join(resolve(instance),'decision-inbox.json'),'utf8'));
     const proposed=file?JSON.parse(readFileSync(resolve(file),'utf8')):null;
     if(file && !proposed)throw Error('Expected a proposed inbox');
     const {report,candidate}=checkWebCards(live,proposed,{backfill:args.includes('--backfill')});
+    const final=args.includes('--final-batch'), exclusions=option('exclusions');
+    if(final && args.includes('--backfill') || (args.includes('--exclusions') && (!final || !exclusions)))
+      throw Error('Use --final-batch [--exclusions <evidence.json>] separately from --backfill');
+    if(final){
+      const {checkFinalBatch}=await import('./final-batch.mjs');
+      const read=(name,fallback)=>{
+        const path=join(resolve(instance),name);
+        return existsSync(path)?JSON.parse(readFileSync(path,'utf8')):fallback;
+      };
+      const config=read('t3-workflow.json',{}).features?.hub_inbox_batch_cards;
+      report.final_batch=checkFinalBatch(live,candidate,{
+        config,state:read('web-submission-state.json',{claims:{}}),
+        exclusions:exclusions?JSON.parse(readFileSync(resolve(exclusions),'utf8')):[]
+      });
+      if(!report.final_batch.ok){
+        report.ok=false;
+        report.blockers.push({event_key:'active_batch',issues:report.final_batch.issues});
+      }
+    }else if(proposed && live.active_batch?.some(x=>
+      !candidate.active_batch?.some(y=>y.event_key===x.event_key))){
+      report.warnings.push({event_key:'active_batch',issues:['intermediate_only_check_final_batch_before_display']});
+    }
     if(out && report.ok)writeFileSync(resolve(out),JSON.stringify(candidate,null,2)+'\n',{flag:'wx',mode:0o600});
     output(report);
     if(!report.ok)process.exitCode=1;
@@ -619,7 +641,7 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 init --instance <root> --file <spec.json>',
     't3 init-general --instance <root> --file <spec.json>',
     't3 inbox-replay --instance <root> [--render-out <cards.html>] [--lang auto|zh|en]',
-    't3 inbox-check-web-cards --instance <root> [--file <proposed.json> --out <new-file> [--backfill]]',
+    't3 inbox-check-web-cards --instance <root> [--file <proposed.json> --out <new-file>] [--backfill | --final-batch [--exclusions <file>]]',
     't3 inbox-render-batch --file <cards.json> [--out <cards.html>] [--lang auto|zh|en] [--no-reserve-replay]',
     't3 inbox-top-up-plan --instance <root> [--batch-size <1..5>]',
     't3 web-batch-recheck --instance <root> --submission-id <id> --item-id <id> --file <concern.json>',

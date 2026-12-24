@@ -136,6 +136,47 @@ deadlines and approval boundaries.
   Bundle related nonurgent service news at its normal digest time. A mandatory
   receipt goes to its prescribed destination once, without an extra public ack.
 
+### Final presentation after removals
+
+After authorized retirement, diversion to a report, resolution or partial batch
+processing, complete the presentation in the same turn. Card integrity and
+successful replay alone do not establish that the batch is full.
+
+1. Verify the original choices, actual authority, priority, latest heads,
+   expiry, delivery evidence, signed claims and outstanding submissions.
+   Check the Command Center queue and native effects separately. A local
+   claim file cannot prove there is no submission in transit. Do not present
+   uncertain actions. Keep decisions and presentation recovery separate.
+2. On the private candidate, run `t3 inbox-top-up-plan`. Keep the surviving
+   slots in their original order with exact frozen snapshots. Fill free letters
+   in queue order, up to three by default. Bind `active_item` to the first
+   actual entry, null only for an empty batch. Lint and freeze the new items.
+3. **Before publishing the final ordinary display**, run
+   `node workflow.mjs t3 inbox-check-web-cards --instance <root> --file <proposed.json> --final-batch --out <new-private-file>`.
+   Require both `ok` and `final_batch.ok`. Inspect `final_batch.plan` and
+   `skipped`. The plan recomputes top-up from surviving keys and eligible
+   queues. On a mismatch use its proposed slots, verify and prepare the cards
+   and repeat validation. Never pad with stale, in-flight or ineligible items.
+   If fewer qualify, show only those. Keep disabled features disabled.
+4. For external exclusions not captured locally use `--exclusions <file>`
+   with a private array of `{event_key,presentation_digest,reason,evidence}`
+   for each verified unavailable candidate. Use the exact current web display
+   digest, reason `in_flight`, `stale` or `ineligible`, and evidence reference.
+   No discretionary skips. Reconfirm every source before atomic publication.
+   Stop on drift, conflicts or unverifiable eligibility. The CLI cannot verify
+   actual remote facts or authorize removal. Keep the prior state safe.
+5. Use the existing sole-writer publication path. Recheck the live result
+   with `inbox-check-web-cards --instance <root> --final-batch` and the same
+   verified exclusions, then verify replay and show all current cards using
+   `html_preview` and `html_render`. Record native presentation order. On
+   failure recover only the display from current state, never repeat an effect.
+
+Intermediate private candidates keep the original integrity check without
+`--final-batch`. Never publish one as a final presentation. Read-only `0`,
+question-only answers, and authorized silent side-chat invalidation use their
+existing separate paths. Do not clear an invalidation marker to pass this check.
+Preserve signature, exposure, snapshot and reply timing checks throughout.
+
 ### Visible replies and the next batch
 
 Command Center and the project Hub show the same verified user-facing information.
@@ -153,6 +194,7 @@ receipts on recovery. A web write, sync or read mark cannot suppress chat.
 Chat display never marks a web item read. A replay must not repeat a delivered
 reply, report or business effect. Keep routine intake and internal receipts quiet.
 
+Apply [final presentation after removals](#final-presentation-after-removals) for authorized decisions.
 After each verified web decision batch, finish reconciliation and follow-up
 review first. Show what was applied, forwarded, held or remains uncertain.
 Then show the current decisions in this Hub immediately, without waiting for

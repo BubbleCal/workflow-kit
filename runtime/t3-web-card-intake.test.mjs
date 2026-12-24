@@ -7,7 +7,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {checkWebCards} from '../t3/web-card-intake.mjs';
-import {classifyWebCard} from '../t3/web-decision-batch.mjs';
+import {checkFinalBatch} from '../t3/final-batch.mjs';
+import {classifyWebCard, recheckKey} from '../t3/web-decision-batch.mjs';
 import {renderBatchCardsHtml} from '../t3/inbox-batch-cards.mjs';
 import {buildPendingCardsForProject} from '../command-center/server.mjs';
 
@@ -260,4 +261,118 @@ test('changed report batches cannot inherit a runtime-invalid sibling, but legac
     const base={...empty(),web_reports:[row]};
     assert(checkWebCards(base,{...base,updated_at:'2026-12-22T12:00:00Z'}).report.ok);
   }
+});
+
+test('an ordinary final presentation must fill vacancies without mutating the private checkpoint', t => {
+  const root = mkdtempSync(join(tmpdir(),'final-batch-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const inbox = join(root,'decision-inbox.json'), candidate = join(root,'candidate'), out = join(root,'out');
+  const file = fileURLToPath(new URL('../workflow.mjs',import.meta.url));
+  const before = finalFixture();
+  const after = finalFixture(['A']);
+  writeFileSync(inbox, JSON.stringify(before));
+  writeFileSync(candidate, JSON.stringify(after));
+  const check = (...args) => JSON.parse(execFileSync(process.execPath,
+    [file,'t3','inbox-check-web-cards','--instance',root,'--file',candidate,...args],
+    {encoding:'utf8',stdio:['ignore','pipe','pipe']}));
+  assert.equal(check().ok,true);
+  assert.throws(()=>check('--final-batch','--out',out), e => {
+    const report = JSON.parse(e.stdout);
+    assert.deepEqual(report.final_batch.plan.added_slots.map(x=>x.slot),['B','C']);
+    return e.status===1;
+  });
+  assert.equal(readFileSync(inbox,'utf8'),JSON.stringify(before));
+  assert.equal(readFileSync(candidate,'utf8'),JSON.stringify(after));
+  assert.throws(()=>statSync(out),{code:'ENOENT'});
+  writeFileSync(candidate, JSON.stringify(finalFixture(['A'],['B','C'])));
+  assert.equal(check('--final-batch','--out',out).ok,true);
+  assert.equal(statSync(out).mode & 0o777,0o600);
+});
+
+function finalFixture(survive=['A','B','C'], fill=[]) {
+  const envelope = empty();
+  envelope.active_item = null;
+  const add = (key,slot) => {
+    const card = {...row(),event_key:key,requires_yang_action:true,status:'queued'};
+    delete card.draft;
+    envelope.open_decisions.push(card);
+    if (slot) {
+      card.status = 'presented';
+      card.presented_snapshot = { ...card.web_card, options: card.options };
+      envelope.active_batch.push({slot,event_key:key,options:card.options,presented_snapshot:card.presented_snapshot});
+      envelope.active_item ??= key;
+    }
+  };
+  survive.forEach(slot=>add('old-'+slot,slot));
+  for (let i=0;i<5;i++) add('q'+i,fill[i]);
+  return checkWebCards(empty(),envelope).candidate;
+}
+
+test('final top-up preserves the actual first survivor and rejects reordered or relabeled slots', () => {
+  const before = finalFixture();
+  for (const [keepers,fill] of [[['B','C'],['A']], [['A','C'],['B']], [['B'],['A','C']], [[],['A','B','C']]]) {
+    const after=finalFixture(keepers,fill);
+    assert.equal(checkFinalBatch(before,after).ok,true);
+    assert.equal(replayInbox(after).action,'replay_batch');
+    assert.equal(after.active_item,after.active_batch[0].event_key);
+    const wrong = structuredClone(after);
+    wrong.active_item = wrong.active_batch[1].event_key;
+    assert.equal(checkFinalBatch(before,wrong).ok,false);
+    const swap = structuredClone(after);
+    swap.active_batch.reverse();
+    swap.active_item=swap.active_batch[0].event_key;
+    assert.equal(checkFinalBatch(before,swap).ok,false);
+    const rename=structuredClone(after);
+    rename.active_batch[0].slot='C';
+    assert.equal(checkFinalBatch(before,rename).ok,false);
+  }
+  const drift = finalFixture(['B','C'],['A']);
+  drift.active_batch[0].presented_snapshot.title='Different';
+  assert.equal(checkFinalBatch(before,drift).ok,false);
+});
+
+test('exclude expired, stale, in-flight and information-only rows and consider both queues', () => {
+  const before=finalFixture(['A']);
+  const after=structuredClone(before);
+  const rows=after.open_decisions;
+  rows[1].expires_at='2000-01-01T00:00:00Z';
+  rows[2].requires_yang_action=false;
+  rows[3].latest_revision_ids=['new'];
+  const state={claims:{q3:{status:'sending'}}};
+  after.pending_completions.push(rows.pop());
+  const result=checkFinalBatch(before,after,{state});
+  assert.deepEqual(result.plan.added_slots.map(x=>[x.slot,x.event_key]),[['B','q4']]);
+  assert.equal(result.skipped.length,4);
+  const available=after.pending_completions[0];
+  const digest=classifyWebCard(available,{inbox:after}).presentation_digest;
+  const skip={event_key:'q4',presentation_digest:digest,reason:'in_flight',evidence:'private:42'};
+  assert.equal(checkFinalBatch(before,after,{state,exclusions:[skip]}).ok,true);
+  assert.throws(()=>checkFinalBatch(before,after,{state,exclusions:[{...skip,presentation_digest:'stale'}]}));
+  state.rechecks={[recheckKey('q4',digest)]:{id:'ask'}};
+  assert.equal(checkFinalBatch(before,after,{state}).ok,true);
+  state.claims['old-A']={status:'claimed'};
+  assert.equal(checkFinalBatch(before,after,{state}).ok,false);
+  assert.equal(checkFinalBatch(before,{...empty(),active_item:null},{state}).ok,false);
+  assert.throws(()=>checkFinalBatch(before,after,{state:{claims:[]}}));
+});
+
+test('partial, opted-out, empty and silent intermediate presentations remain distinct', () => {
+  const before=finalFixture();
+  const onlyB=finalFixture(['B']);
+  assert.equal(checkFinalBatch(before,onlyB).ok,false);
+  assert.equal(checkFinalBatch(before,onlyB,{config:{auto_top_up:false}}).ok,true);
+  assert.equal(checkFinalBatch(before,onlyB,{config:{enabled:false}}).disabled,true);
+  const two=finalFixture(['B'],['A']);
+  two.open_decisions.length=2;
+  assert.equal(checkFinalBatch(before,two).ok,true);
+  onlyB.open_decisions.length=1;
+  assert.equal(checkFinalBatch(before,onlyB).ok,true);
+  assert.equal(checkFinalBatch(before,{...empty(),active_item:null}).ok,true);
+  const retired={...before,active_item:null,active_batch:[],side_chat_batch_invalidated:'verified-retirement'};
+  const copy=structuredClone(retired);
+  assert.equal(checkWebCards(before,retired).report.ok,true);
+  assert.equal(replayInbox(retired).action,'no_active_item');
+  assert.equal(checkFinalBatch(before,retired).ok,false);
+  assert.equal(checkFinalBatch(retired,before).ok,false);
+  assert.deepEqual(retired,copy);
 });
