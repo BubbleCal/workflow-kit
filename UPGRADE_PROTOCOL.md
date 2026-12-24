@@ -1,5 +1,7 @@
 # Cross-Project Interactive Upgrade Protocol (`Maintenance -> Unified Hub -> Maintenance`)
 
+For an authorized update, check [Coordinate owner reports](DECISION_REPORT_INBOX.md#coordinate-owner-reports) in the active project instructions, generated prompts and bound Hub. Correct relay-only role limits. Send one quiet policy update and read back its actual run without changing decisions or starting business work.
+
 Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
 Wire [initiative tracking chats](TASK_DELIVERY.md#initiative-tracking-chats) into kickoff, scope changes and existing maintenance checks. Verify the Chats group and preserve manual bindings and prior choices.
 Choose a unique two-letter uppercase project `task_prefix`. Wire the guard, assignment and audit steps into actual project instructions and enabled native prompts. For existing installations set `features.repair_check.enabled` and `task_number_cutover` once within the authorized scope, backfill and verify.

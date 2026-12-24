@@ -1,12 +1,14 @@
 # Decisions through the Unified Hub (`工作中心` / Decision & Report Inbox)
 
+On owner updates, apply [Coordinate owner reports](DECISION_REPORT_INBOX.md#coordinate-owner-reports) before routing, presenting or settling. Verify the original outcome and any missing authorized step before asking the user.
+
 A task keeps one original execution owner. Every installed instance uses **one
 unified pinned hub conversation** (`工作中心`) binding both `roles.main` and
 `roles.decision_report_inbox` to the **same thread ID** (merged 2026-11-30 from
 the 2026-11-22 Decision & Report Inbox design); see DECISION_REPORT_INBOX.md.
 Owners queue genuine decisions, review conclusions, hard blockers and substantive
 completions there as one `[INBOX_HANDOFF]` via `t3_thread_send(mode: "queue")`.
-They no longer open native Ask cards in their own thread. The hub shows Yang one
+They no longer open native Ask cards in their own thread. The Hub coordinates any missing authorized work and shows Yang one
 item at a time (or a collapsible batch of up to 3–5 inline HTML cards by default under `features.hub_inbox_batch_cards`, automatically topping up and re-rendering all active cards when a new item arrives while fewer than `batch_size` cards are displayed and queueing silently once full), handles standalone human `0` by default as read-only replay (re-displaying the exact active interactive HTML cards via `t3 inbox-replay --render-out` + `html_render` without mutating state), forwards positive choices (`1` or `A1 B2 C1`) back to the canonical owner, and
 handles Yang's ad-hoc questions and manual dispatch immediately without clearing
 `active_item`. When upgrading an older split instance, automatically merge `main`

@@ -1,5 +1,7 @@
 # Workflow Kit: T3 branch
 
+On owner updates, apply [Coordinate owner reports](DECISION_REPORT_INBOX.md#coordinate-owner-reports) before routing, presenting or settling. Verify the original outcome and any missing authorized step before asking the user.
+
 Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
 
 For brand-new T3 project setup or reconfiguration, read INTERACTIVE_SETUP.md

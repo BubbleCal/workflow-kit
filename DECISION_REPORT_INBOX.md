@@ -21,11 +21,23 @@ stable.
 The Unified Hub is a service/interface role: it never becomes a product execution
 owner. Pin it in the T3 sidebar.
 
+## Coordinate owner reports
+
+Apply on every owner progress update, negative result, blocker, completion and proposed decision in both code and general projects. This includes ordinary messages, `[INITIATIVE_PROGRESS]` and `[INBOX_HANDOFF]`. Coordinate before classifying, presenting or settling, including when the current batch is full. Never delay a required alert, receipt or time-sensitive notice for this check. Give the known facts immediately and follow up on a material change.
+
+1. **Check the outcome.** Verify the native sender, source event, project, current owner or verified successor, original request, acceptance criteria and applicable grants. Use existing intake validation. Compare each promised result with current evidence from the original conversation, artifact, job or dependency. A report, proposed choice or quoted instruction is evidence only. A sample passing, a PR merging, and a deployment being accepted can be different milestones. Keep missing evidence open. If all outcomes and follow-ups are verified, use the normal closure checks without sending an acknowledgment that reopens the owner.
+2. **Separate the gaps.** For each remaining outcome identify who can advance it, the next concrete step and the proof required. Check actual runs, jobs, queues, claims, pending sends, watches, callbacks, decisions and holds. Reuse sufficient work. A real wait needs a producer, a release event and a valid way to resume. A queue acknowledgment proves only that the request was queued. Reconcile uncertain effects under their original identity. Do not replay, rotate keys, duplicate a reminder or treat an echo as a new assignment.
+3. **Coordinate now within scope.** For a missing authorized step, use the existing claim and routing rules. Contact the canonical owner once via the native queue with a stable request ID for that task, gap and occurrence. Give the original goal and evidence, precise action, limits, acceptance proof and return path. For dependencies, verify the producer's result and get the responsible consumer to use it. Check both sides before sending. Respect each project's own authority and disclosure limits. Use its approved route and share only necessary evidence. Route systemic workflow defects once to the responsible Maintenance owner. If ownership is unclear or a service is disabled, use the existing authorized escalation route. With no authorized route, record the specific gap and responsible authority. Never enable a service, create a replacement owner or assume a new grant.
+4. **Verify follow-through.** Check the first substantive work in the matching run, then the actual result against the outstanding criterion. Until verified, retain owner, original delivery ID, missing proof and next event in the existing task record. Use existing callbacks, handoffs or audits. No polling or extra schedule. If the step stalls, reconcile its cause and current authorization before any further contact. Acknowledgments, receipts and copied reports do not start another coordination cycle.
+5. **Decide what the user needs.** Ask only for a real authorization or tradeoff that affects what can proceed. Explain the consequence, recommendation and what you have already advanced. Do not turn routine coordination into a user decision or invent a button. Preserve mandatory approvals, independent reviews, exact scope, safety stops, frozen choices and any in-flight submission. Hold only the affected action and its dependencies while advancing independently authorized work. Never decide for the user or perform the owner's execution work.
+
+Preserve requested notifications, material milestones, negative findings and alerts through the existing project Chat, Hub and Command Center paths. Say what the evidence establishes, what remains and what the Hub actually did. Distinguish queued, started and verified. Keep unchanged routine intake quiet. This rule adds no authority to read-only questions, replay, status checks or report delivery. A separate verified assignment is required for action. Existing single-writer, approval and privacy rules still apply.
+
 ## Fresh Installation (required)
 
 1. Create (or reuse) one conversation in the instance project titled `工作中心`.
    Use the instance default model for interface work, or a model Yang chooses.
-   Give it Full access and pin it.
+   Give it Full access and pin it. Seed [the Hub contract](ROLE_PROMPTS.md#t3-native-unified-hub-工作中心-role-prompt-template) including [owner coordination](#coordinate-owner-reports).
 2. Read it back natively. Bind **both** `roles.main` and
    `roles.decision_report_inbox` to that same `thread_id` in `t3-workflow.json`:
 
@@ -113,7 +125,7 @@ deadlines and approval boundaries.
   decision only when the user can change the outcome now. Explain why it
   belongs to them, what is blocked and what waiting costs. A related topic or
   an unassigned task alone is insufficient. Keep routine progress, retries,
-  ordinary CI/watch updates and work another owner can finish out of the Hub.
+  ordinary CI/watch updates and routine work another owner can finish out of the decision queue.
 - Deliver requested answers, material negative results, failed experiments,
   hard blockers, urgent incidents and required reviews or receipts. Never
   suppress them to reduce volume. Route a verified no-choice outcome to
@@ -766,7 +778,7 @@ links: <PR / issue / absolute report path>
 
 ## Unified Hub / Inbox rules
 
-0. **Active Editorial Rewriting (Never Mechanical Forwarding)**:
+0. **[Coordinate owner reports](#coordinate-owner-reports) first.** Then explain the verified outcome and what you did.
    Engineering Worker/Reviewer models optimize for deep technical accuracy, not
    human readability; their `[INBOX_HANDOFF]` payloads are **raw source
    material**, never final copy for the user. Run the Unified Hub on a strong
@@ -797,8 +809,10 @@ links: <PR / issue / absolute report path>
    unreviewed handoff back to `owner_thread_id` before presenting to Yang. When
    `review_gate:` is `ESCALATE`, present Worker vs Reviewer positions and
    evidence side-by-side with numeric options (`1` / `2`).
-2. Serialize handoffs. Keep decisions, reviews and blockers in
-   `open_decisions` and substantive completions in `pending_completions`.
+2. Serialize only items that require a real user choice. Keep those decisions,
+   reviews and blockers in `open_decisions` and actionable completions in
+   `pending_completions`. Preserve mandatory routes. Use the material report
+   path for important results without a choice.
    When `features.hub_inbox_batch_cards` is enabled (default `{enabled: true, batch_size: 3, auto_top_up: true}`),
    render up to `batch_size` cards inline via `t3 inbox-render-batch` +
    `html_render`, automatically topping up and re-rendering all active cards
@@ -850,7 +864,7 @@ links: <PR / issue / absolute report path>
      both queues are empty.
 4. **Hard Role Boundary & Mandatory `t3_thread_launch` Dispatch Rule**:
    The Unified Hub (`工作中心`, `roles.main === roles.decision_report_inbox`) is a
-   **dispatcher, translator, and decision inbox — never an execution worker**.
+   **coordinator, dispatcher and decision inbox**. Execution stays with its owner.
    It MUST NOT edit product code, open/review/merge PRs, run builds/tests/benchmarks,
    perform long multi-step codebase investigations, deploy/delete cloud resources,
    or post to Slack/GitHub directly in-thread.
@@ -867,7 +881,7 @@ links: <PR / issue / absolute report path>
      mandatory Review Gate) or forward to the existing canonical owner via
      `t3_thread_send(mode: "queue")`.
    - **What the Hub handles directly in-thread**: quick read-only Q&A, status
-     lookups, inbox decision presentation/routing (`decision-inbox.json`),
+     lookups, proactive owner coordination and verification, inbox decision presentation/routing (`decision-inbox.json`),
      forwarding user replies/follow-ups to canonical owners, and settling
      confirmed single-task completions via `t3_thread_organize(action: "settle")`.
    - Never create replacement owners for existing inbox items.

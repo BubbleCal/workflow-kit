@@ -1,5 +1,7 @@
 # T3-native workflow
 
+On owner updates, apply [Coordinate owner reports](DECISION_REPORT_INBOX.md#coordinate-owner-reports) before routing, presenting or settling. Verify the original outcome and any missing authorized step before asking the user.
+
 Apply [task numbering and immediate repairs](TASK_DELIVERY.md) on assignment, before stopping or accepting delivery, and during independent raw conversation audits. Keep existing authority and service state.
 At kickoff and scope expansion, apply [initiative tracking chats](TASK_DELIVERY.md#initiative-tracking-chats). Keep one verified Chats link per qualifying parent across assignments.
 
