@@ -376,3 +376,22 @@ test('partial, opted-out, empty and silent intermediate presentations remain dis
   assert.equal(checkFinalBatch(retired,before).ok,false);
   assert.deepEqual(retired,copy);
 });
+
+test('final display binds every parser slot to its exact frozen choices', () => {
+  const before=finalFixture(), after=finalFixture(['A'],['B','C']);
+  delete after.active_batch[1].options;
+  assert.equal(checkWebCards(before,after).report.ok,true);
+  assert.equal(replayInbox(after).action,'replay_batch');
+  assert.equal(checkFinalBatch(before,after).ok,false);
+  assert.equal(checkFinalBatch(after,after).ok,false);
+});
+
+test('retirement cannot remove an event with a pending recheck or active web claim', () => {
+  const before=finalFixture(), after=finalFixture(['A'],['B','C']);
+  const item=before.open_decisions[1];
+  const key=recheckKey(item.event_key,classifyWebCard(item,{inbox:before}).presentation_digest);
+  const state={claims:{},rechecks:{[key]:{id:'missing-response'}}};
+  assert.equal(checkFinalBatch(before,after,{state}).ok,false);
+  assert.equal(checkFinalBatch(before,after,{state:{claims:{'old-B':{status:'sending'}}}}).ok,false);
+  assert.equal(checkFinalBatch(before,after).ok,true);
+});

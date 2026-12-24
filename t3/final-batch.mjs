@@ -3,7 +3,7 @@
 import {isDeepStrictEqual as equal} from 'node:util';
 import {planBatchTopUp, DEFAULT_SLOTS} from './inbox-batch-cards.mjs';
 import {replayInbox} from './inbox-replay.mjs';
-import {classifyWebCard, recheckKey} from './web-decision-batch.mjs';
+import {classifyWebCard, normalizeRichOptions, recheckKey} from './web-decision-batch.mjs';
 
 const record = x => x && typeof x === 'object' && !Array.isArray(x);
 const entries = box => [...box.open_decisions, ...box.pending_completions];
@@ -58,8 +58,12 @@ export function checkFinalBatch(live, candidate, {
     issues.push('survivor_binding_changed');
   if (actual.some(x=>!DEFAULT_SLOTS.slice(0,options.batchSize).includes(x.slot)))
     issues.push('invalid_final_slot');
-  for (const key of old.keys()) {
-    if (!pending.has(key) && Object.hasOwn(state.claims,key)) issues.push('removed_pending_claim');
+  const needsRecheck = (key,view) => view?.presentation_digest &&
+    Object.hasOwn(state.rechecks ?? {},recheckKey(key,view.presentation_digest));
+  for (const [key,row] of old) {
+    if (pending.has(key)) continue;
+    if (Object.hasOwn(state.claims,key)) issues.push('removed_pending_claim');
+    if (needsRecheck(key,classifyWebCard(row,{inbox:live}))) issues.push('removed_pending_recheck');
   }
   const available = row => {
     const key = row.event_key;
@@ -72,8 +76,7 @@ export function checkFinalBatch(live, candidate, {
     }
     const pendingClaim = Object.hasOwn(state.claims,key);
     const priorView = prior && classifyWebCard(prior,{inbox:live});
-    const recheck = [view,priorView].some(v=>v?.presentation_digest &&
-      Object.hasOwn(state.rechecks ?? {},recheckKey(key,v.presentation_digest)));
+    const recheck = needsRecheck(key,view) || needsRecheck(key,priorView);
     const reason = unavailable(row,now) || (prior && unavailable(prior,now)) ||
       (pendingClaim && 'web_claim') || (recheck && 'web_recheck') ||
       view.read_only_reason || (!view.options.length && 'no_choices') || skip?.reason;
@@ -90,8 +93,19 @@ export function checkFinalBatch(live, candidate, {
   if (plan.stale_slots.length || actual.length > options.batchSize ||
       !equal(actual.map(binding),plan.next_batch_slots.map(binding)))
     issues.push('final_batch_mismatch');
+  // Replay can inherit choices from the row. The reply parser instead reads
+  // active_batch directly, so it must have the same complete option bindings.
+  const replay = replayInbox(candidate);
+  if (replay.action === 'replay_batch') {
+    for (const [idx,entry] of actual.entries()) {
+      const choices = normalizeRichOptions(entry.options);
+      const shown = normalizeRichOptions(replay.batch[idx].card.options);
+      if (!choices.ok || !choices.options.length || !shown.ok || !equal(choices.options,shown.options))
+        issues.push('unbound_slot_options');
+    }
+  }
   if (primary(candidate) !== (actual[0]?.event_key ?? null) ||
-      replayInbox(candidate).action !== (actual.length ? 'replay_batch' : 'no_active_item'))
+      replay.action !== (actual.length ? 'replay_batch' : 'no_active_item'))
     issues.push('verify_final_presentation');
   return {ok:!issues.length,issues,plan,skipped};
 }
