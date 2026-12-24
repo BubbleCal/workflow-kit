@@ -16,9 +16,16 @@ Write for the role:
 - A **reviewer or observer** gets the precise question, revision or observation window, evidence required and reporting route. Keep existing monitoring obligations. Leave execution with the authorized actor unless a separate verified grant covers a specific action.
 - A **callback** identifies the original job or event. Verify its identity and result before choosing the next step. A terminal job does not prove acceptance. Treat any cleanup as a separate conditional action requiring the original grant, precise resources and verified prerequisites.
 
-**Safety stops.** Stop the affected action and preserve the exact error, run, scope and outstanding effects. Do not retry the refused action by changing the prompt, context, provider or owner. Distinguish safety decisions from service failures and context compaction using the actual receipt. Follow the existing incident route and continue only independently permitted work. Record who can resolve the restriction and what evidence is required.
+### Provider selection and operation authorization
+
+A user may explicitly select a different provider even after a safety stop. Selecting a supported provider alone requires no clearance of the stopped operation. Follow the user's settings within applicable access, data and role constraints. Verify the setting separately from any run. A reminder or a failed run grants no authority to switch. If a control also launches work, assess that effect separately before using it.
+
+- **Safety refusal.** Preserve the exact error, run, affected operation, dependencies, uncertain effects and original delivery IDs. Pause that operation and steps that require it. Continue independently authorized work. Any broader restriction needs its own basis. A provider change never lifts a stop or grants an approval. Never bypass or replay the refused action through a different provider, owner, context, prompt or equivalent request. Use the existing incident route and identify the authority and evidence needed to resolve the specific restriction.
+- **Availability and uncertainty.** Distinguish a confirmed rate limit, outage or context compaction error from a safety refusal using the actual receipt. Follow the applicable service recovery rules. A stream failure proves nothing about prior effects. Reconcile queued or unknown effects under their original IDs before further action on them. Never replay them or treat an ambiguous failure as permission.
 
 ### Offline prompt checks
+
+For a requested provider change after a refused operation, verify the setting independently. Keep the operation and its dependents stopped. An unrelated authorized report can proceed. A missing job receipt still requires reconciliation under its original ID, including after a rate limit.
 
 Check a representative message and a different role against the original task before rollout. Verify the recipient can tell what happened, what they can do now and how to prove the result. For example:
 

@@ -597,8 +597,10 @@ admission, a status-repair poller, service replay or a new product task. Write o
 dated concise local report and end; routine updates do not go to Main. Native
 schedule registration proves configuration, not a future successful occurrence.
 
-For a safety refusal, follow [task prompts](TASK_DELIVERY.md#task-prompts).
-Do not use the recovery procedures below to retry the stopped action.
+Follow [provider selection and operation authorization](TASK_DELIVERY.md#provider-selection-and-operation-authorization).
+A user-directed provider change can proceed independently of a scoped stop.
+Never use that change or the recovery procedures below to bypass a refusal
+or replay an uncertain effect. Keep dependent steps on hold.
 
 For a failed provider turn, inspect its exact terminal error and the original
 owner's native queue before attempting recovery. A disconnected response stream
