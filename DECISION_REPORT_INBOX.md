@@ -165,6 +165,8 @@ Then show the current decisions in this Hub immediately, without waiting for
 
 ### Material reports in Command Center
 
+Apply the [project Chat reporting rules](TASK_DELIVERY.md#proactive-progress-for-project-chats) before publishing initiative milestones. Respect maintenance-only scope and existing mandatory alerts.
+
 When the user needs to see a verified result but has nothing to decide, the
 Hub must publish it to Command Center in the same single-writer inbox update.
 A chat reply, an archive entry or a successful sync alone does not establish
@@ -647,6 +649,8 @@ classification. Explicit messages to owners are separate.
 
 ### Chat progress in Command Center
 
+Apply [proactive project reports](TASK_DELIVERY.md#proactive-progress-for-project-chats) to verified owner events, including existing manual project Chats. A read-only `[INITIATIVE_PROGRESS]` notice is evidence for this publication path only. Verify scope and current reporting period before publishing. An eligible stage result or blocker remains visible during a full batch. Reuse the original event and do not duplicate decisions. The manual progress button remains available independently.
+
 The dashboard follows open top-level conversations in each project's
 `features.side_chat_group.id`, including unpinned discussions. A recent reply is
 a preview, not a newly verified report. The standard project sync reads the
@@ -725,7 +729,9 @@ evidence in the instance and share only general rules and synthetic tests.
   stall, or a human approval boundary (never run a meta Gate 2 on a Gate 1
   escalation memo). Pure read-only research tasks require Gate 2 before
   completion. Include a `review_gate:` receipt line in every task `[INBOX_HANDOFF]`.
-- Push only these four events. Keep routine progress silent: draft PRs, CI runs,
+- Use only these four event types for task `[INBOX_HANDOFF]` messages.
+  For tracked initiatives also apply the separate [read-only progress route](TASK_DELIVERY.md#proactive-progress-for-project-chats).
+  Keep routine progress silent: draft PRs, CI runs,
   lint fixes, retries, VM allocation and intermediate notes.
   1. `decision`: a genuine choice that needs Yang.
   2. `completion`: a substantive result, such as a merged PR, a final benchmark

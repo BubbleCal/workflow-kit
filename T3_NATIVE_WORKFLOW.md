@@ -48,6 +48,8 @@ capability-frontier tracking), see [AUTONOMOUS_FUNNEL_AND_FOLLOWUPS.md](AUTONOMO
 Task owners queue decisions and substantive completions to the hub; they do not
 open native Ask cards.
 
+At each owner checkpoint and existing progress audit apply [proactive project reports](TASK_DELIVERY.md#proactive-progress-for-project-chats). Check current maintenance exceptions and fresh assignments before sending.
+
 ### Workflow Maintenance placement
 
 Keep the dedicated `roles.maintenance` thread pinned in that project's
