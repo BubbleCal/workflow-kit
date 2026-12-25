@@ -375,7 +375,7 @@ test('interleaving #4: post-expiry reserved, crash-after-publishing partial Web 
   const slot = '20261226-1000';
   // (a) reserved at 11:25, recovers at 11:35 (+95m) -> expired_deferred
   {
-    const {lockDir, roots} = makePool(t, 'hostA', 3, [{id: 'alpha', offset: 0}]);
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [{id: 'alpha', offset: 0}, {id: 'beta', offset: 5}]);
     const items = mkItems('alpha', 2, '2026-12-26T09:00:00+08:00');
     const a = allocateDigestSlot({instanceRoot: roots.alpha, slot, ranked: items, now: '2026-12-26T11:25:00+08:00', lockDir});
     assert.equal(a.status, 'reserved');
@@ -428,7 +428,7 @@ test('interleaving #4: post-expiry reserved, crash-after-publishing partial Web 
   }
   // (c) publishing where NEITHER Web nor chat published -> cancel with BOTH flags succeeds & releases quota to 0
   {
-    const {lockDir, roots} = makePool(t, 'hostA', 3, [{id: 'alpha', offset: 0}]);
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [{id: 'alpha', offset: 0}, {id: 'beta', offset: 5}]);
     const items = mkItems('alpha', 2, '2026-12-26T09:00:00+08:00');
     allocateDigestSlot({instanceRoot: roots.alpha, slot, ranked: items, now: '2026-12-26T10:00:00+08:00', lockDir});
     publishGateDigestSlot({instanceRoot: roots.alpha, slot, now: '2026-12-26T10:00:05+08:00', lockDir});
@@ -441,7 +441,7 @@ test('interleaving #4: post-expiry reserved, crash-after-publishing partial Web 
   }
   // (d) own awaiting_readback receipt -> publish-gate returns reconcile_required
   {
-    const {lockDir, roots} = makePool(t, 'hostA', 3, [{id: 'alpha', offset: 0}]);
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [{id: 'alpha', offset: 0}, {id: 'beta', offset: 5}]);
     const items = mkItems('alpha', 1, '2026-12-26T09:00:00+08:00');
     allocateDigestSlot({instanceRoot: roots.alpha, slot, ranked: items, now: '2026-12-26T10:00:00+08:00', lockDir});
     publishGateDigestSlot({instanceRoot: roots.alpha, slot, now: '2026-12-26T10:00:05+08:00', lockDir});
@@ -805,5 +805,122 @@ test('Gate2 R2-3 & R2-4: contradictory receipt missing selected_keys and post-al
     assert.equal(gate.status, 'blocked_peer_unreadable');
     assert.equal(gate.allocated_cap, 0);
     assert.equal(gate.blocking_peer, 'alpha');
+  }
+});
+
+test('Gate2 R3-1: calling project with missing, empty, malformed, duplicate, or self-referencing host_pool_peers fails closed at allocation and publication', t => {
+  const slot = '20261226-1000';
+  const mutations = [
+    {
+      name: 'missing',
+      mutate: pol => { const copy = {...pol}; delete copy.host_pool_peers; return copy; }
+    },
+    {
+      name: 'empty',
+      mutate: pol => ({...pol, host_pool_peers: []})
+    },
+    {
+      name: 'malformed_string',
+      mutate: pol => ({...pol, host_pool_peers: 'alpha'})
+    },
+    {
+      name: 'malformed_null',
+      mutate: pol => ({...pol, host_pool_peers: null})
+    },
+    {
+      name: 'malformed_entry',
+      mutate: pol => ({...pol, host_pool_peers: [{id: 'alpha'}]})
+    },
+    {
+      name: 'duplicate_id',
+      mutate: (pol, roots) => ({
+        ...pol,
+        host_pool_peers: [
+          {id: 'alpha', root: roots.alpha},
+          {id: 'alpha', root: `${roots.alpha}-other`}
+        ]
+      })
+    },
+    {
+      name: 'duplicate_root',
+      mutate: (pol, roots) => ({
+        ...pol,
+        host_pool_peers: [
+          {id: 'alpha', root: roots.alpha},
+          {id: 'alias', root: roots.alpha}
+        ]
+      })
+    },
+    {
+      name: 'self_id',
+      mutate: (pol, roots) => ({
+        ...pol,
+        host_pool_peers: [{id: 'beta', root: roots.alpha}]
+      })
+    },
+    {
+      name: 'self_root',
+      mutate: (pol, roots) => ({
+        ...pol,
+        host_pool_peers: [{id: 'alpha', root: roots.beta}]
+      })
+    }
+  ];
+
+  // Phase 1: Allocation must fail closed with blocked_peer_unreadable (never bypassing Alpha's 2 delivered topics!)
+  for (const m of mutations) {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    const alphaItems = mkItems('alpha', 2, '2026-12-26T09:00:00+08:00');
+    const betaItems = mkItems('beta', 3, '2026-12-26T09:10:00+08:00');
+    writeEvents(roots.alpha, alphaItems);
+    writeEvents(roots.beta, betaItems);
+    const alphaRun = runProjectSlot({root: roots.alpha, slot, ranked: alphaItems, now: '2026-12-26T10:00:00+08:00', lockDir});
+    assert.equal(alphaRun.alloc.allocated_cap, 2, `${m.name}: alpha delivered 2`);
+
+    const betaPolPath = join(roots.beta, 'services', 'hub-digest', 'policy.json');
+    const betaPol = JSON.parse(readFileSync(betaPolPath, 'utf8'));
+    writeFileSync(betaPolPath, JSON.stringify(m.mutate(betaPol, roots), null, 2));
+
+    const betaAlloc = allocateDigestSlot({
+      instanceRoot: roots.beta, slot, ranked: betaItems,
+      now: '2026-12-26T10:05:00+08:00', lockDir
+    });
+    assert.equal(betaAlloc.allow_publish, false, `${m.name}: alloc allow_publish`);
+    assert.equal(betaAlloc.status, 'blocked_peer_unreadable', `${m.name}: alloc status`);
+    assert.equal(betaAlloc.allocated_cap, 0, `${m.name}: alloc cap`);
+    assert.equal(betaAlloc.blocking_peer, 'beta', `${m.name}: alloc blocking_peer`);
+  }
+
+  // Phase 2: Clearing/corrupting own peer list AFTER reservation while Alpha is publishing MUST fail closed at publish-gate!
+  for (const m of mutations) {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    const alphaItems = mkItems('alpha', 2, '2026-12-26T09:00:00+08:00');
+    const betaItems = mkItems('beta', 3, '2026-12-26T09:10:00+08:00');
+    writeEvents(roots.alpha, alphaItems);
+    writeEvents(roots.beta, betaItems);
+    // Alpha enters publishing
+    assert.equal(allocateDigestSlot({instanceRoot: roots.alpha, slot, ranked: alphaItems, now: '2026-12-26T10:00:00+08:00', lockDir}).allocated_cap, 2);
+    assert.equal(publishGateDigestSlot({instanceRoot: roots.alpha, slot, now: '2026-12-26T10:00:05+08:00', lockDir}).allow_publish, true);
+    // Beta reserves cleanly, then tampers with its own peer list before publish-gate
+    const betaAlloc = allocateDigestSlot({instanceRoot: roots.beta, slot, ranked: betaItems, now: '2026-12-26T10:05:00+08:00', lockDir});
+    assert.equal(betaAlloc.allow_publish, true, `${m.name}: pre-tamper alloc`);
+
+    const betaPolPath = join(roots.beta, 'services', 'hub-digest', 'policy.json');
+    const betaPol = JSON.parse(readFileSync(betaPolPath, 'utf8'));
+    writeFileSync(betaPolPath, JSON.stringify(m.mutate(betaPol, roots), null, 2));
+
+    const betaGate = publishGateDigestSlot({
+      instanceRoot: roots.beta, slot, now: '2026-12-26T10:05:05+08:00', lockDir
+    });
+    assert.equal(betaGate.allow_publish, false, `${m.name}: gate allow_publish`);
+    assert.equal(betaGate.status, 'blocked_peer_unreadable', `${m.name}: gate status`);
+    assert.equal(betaGate.allocated_cap, 0, `${m.name}: gate cap`);
+    assert.equal(betaGate.blocking_peer, 'beta', `${m.name}: gate blocking_peer`);
   }
 });

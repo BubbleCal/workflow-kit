@@ -115,7 +115,33 @@ function readJsonStrict(filePath) {
   return JSON.parse(raw);
 }
 
-function loadPolicy(instanceRoot) {
+function parsePolicyPeers(data, projectId, root, policyPath) {
+  if (!Array.isArray(data.host_pool_peers)) {
+    return {ok: false, error: `Missing or non-array host_pool_peers in ${policyPath}`};
+  }
+  if (data.host_pool_peers.length === 0) {
+    return {ok: false, error: `Empty host_pool_peers in ${policyPath}`};
+  }
+  const seenPeers = new Set();
+  const seenRoots = new Set();
+  const normalizedPeers = [];
+  for (const p of data.host_pool_peers) {
+    if (!record(p) || !text(p.id) || !text(p.root)) {
+      return {ok: false, error: `Invalid host_pool_peers entry in ${policyPath}`};
+    }
+    const pid = p.id.trim();
+    const proot = resolve(p.root);
+    if (pid === projectId || proot === root || seenPeers.has(pid) || seenRoots.has(proot)) {
+      return {ok: false, error: `Duplicate or self-referencing host_pool_peers entry "${pid}" in ${policyPath}`};
+    }
+    seenPeers.add(pid);
+    seenRoots.add(proot);
+    normalizedPeers.push({id: pid, root: proot});
+  }
+  return {ok: true, peers: normalizedPeers};
+}
+
+function loadPolicy(instanceRoot, {allowPeerError = false} = {}) {
   const root = resolve(instanceRoot);
   const policyPath = join(root, 'services', 'hub-digest', 'policy.json');
   const data = readJsonStrict(policyPath);
@@ -137,22 +163,9 @@ function loadPolicy(instanceRoot) {
     throw Error(`Invalid slot_expiry_minutes in ${policyPath}`);
   }
   const projectId = text(data.project_id) ? data.project_id.trim() : basename(root);
-  const peers = Array.isArray(data.host_pool_peers) ? data.host_pool_peers : [];
-  const seenPeers = new Set();
-  const seenRoots = new Set();
-  const normalizedPeers = [];
-  for (const p of peers) {
-    if (!record(p) || !text(p.id) || !text(p.root)) {
-      throw Error(`Invalid host_pool_peers entry in ${policyPath}`);
-    }
-    const pid = p.id.trim();
-    const proot = resolve(p.root);
-    if (pid === projectId || proot === root || seenPeers.has(pid) || seenRoots.has(proot)) {
-      throw Error(`Duplicate or self-referencing host_pool_peers entry "${pid}" in ${policyPath}`);
-    }
-    seenPeers.add(pid);
-    seenRoots.add(proot);
-    normalizedPeers.push({id: pid, root: proot});
+  const peerResult = parsePolicyPeers(data, projectId, root, policyPath);
+  if (!peerResult.ok && !allowPeerError) {
+    throw Error(peerResult.error);
   }
   return {
     ...data,
@@ -162,7 +175,8 @@ function loadPolicy(instanceRoot) {
     delivery_offset_minutes: deliveryOffset,
     min_spacing_seconds: minSpacing,
     slot_expiry_minutes: slotExpiry,
-    host_pool_peers: normalizedPeers
+    host_pool_peers: peerResult.ok ? peerResult.peers : [],
+    _peer_membership_error: peerResult.ok ? null : peerResult.error
   };
 }
 
@@ -460,7 +474,7 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
   const root = resolve(instanceRoot);
   const parsedSlot = parseLogicalSlot(slot);
   const {nowIso, nowMs} = parseNowMs(now);
-  const policy = loadPolicy(root);
+  const policy = loadPolicy(root, {allowPeerError: true});
   const digestDir = join(root, 'services', 'hub-digest');
   const editionsDir = join(digestDir, 'editions');
   const eventsDir = join(digestDir, 'events');
@@ -535,6 +549,45 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
     const eligible = ranked !== null && ranked !== undefined
       ? normalizeCandidateList(extractRawItems(ranked), ownHistory.delivered_revisions, {preserveOrder: true})
       : readEventsDir(eventsDir, ownHistory.delivered_revisions);
+
+    // 3b. Validate own host-pool membership BEFORE empty/expiry/allocation (fail closed!)
+    if (policy._peer_membership_error || policy.host_pool_peers.length === 0) {
+      const nextSlot = nextLogicalSlot(slot);
+      const errDetail = policy._peer_membership_error || `Empty host_pool_peers for ${policy.project_id}`;
+      const receipt = {
+        schema_version: 1,
+        project_id: policy.project_id,
+        host_pool_id: policy.host_pool_id,
+        slot,
+        status: 'blocked_peer_unreadable',
+        allocated_count: 0,
+        selected_keys: [],
+        eligible_count: eligible.length,
+        deferred_without_grant: eligible.length > 0,
+        consecutive_missed_grants: ownHistory.consecutive_missed_grants,
+        last_served_slot: ownHistory.last_served_slot,
+        blocking_peer: policy.project_id,
+        error_detail: errDetail,
+        updated_at: nowIso
+      };
+      atomicWriteJson(ownReceiptPath, receipt);
+      return {
+        ok: true,
+        allow_publish: false,
+        status: 'blocked_peer_unreadable',
+        slot,
+        project_id: policy.project_id,
+        allocated_cap: 0,
+        selected_keys: [],
+        selected_items: [],
+        overflow_count: eligible.length,
+        rearm_next_slot: true,
+        next_slot: nextSlot,
+        blocking_peer: policy.project_id,
+        error_detail: errDetail,
+        receipt
+      };
+    }
 
     if (eligible.length === 0) {
       const receipt = {
@@ -768,6 +821,7 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
       schema_version: 1,
       project_id: policy.project_id,
       host_pool_id: policy.host_pool_id,
+      pool_member_signature: poolMemberSignature(policy, root),
       slot,
       status: 'reserved',
       allocated_count: selfAllocated,
@@ -806,7 +860,7 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
   const root = resolve(instanceRoot);
   const parsedSlot = parseLogicalSlot(slot);
   const {nowIso, nowMs} = parseNowMs(now);
-  const policy = loadPolicy(root);
+  const policy = loadPolicy(root, {allowPeerError: true});
   const editionsDir = join(root, 'services', 'hub-digest', 'editions');
   const ownReceiptPath = join(editionsDir, `${slot}.json`);
 
@@ -868,7 +922,44 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
       };
     }
 
-    // 3. Revalidate peer policy, reciprocal membership, cap, events, receipts, in-flight & spacing (fail closed!)
+    // 3. Validate own membership & continuity, then revalidate every peer (fail closed!)
+    const ownSig = policy._peer_membership_error ? null : poolMemberSignature(policy, root);
+    let ownMembershipError = policy._peer_membership_error || (policy.host_pool_peers.length === 0 ? `Empty host_pool_peers for ${policy.project_id}` : null);
+    if (!ownMembershipError && Array.isArray(own.pool_member_signature)) {
+      if (own.pool_member_signature.length !== ownSig.length ||
+          own.pool_member_signature.some((v, i) => v !== ownSig[i])) {
+        ownMembershipError = `Host-pool membership changed between allocation and publication for ${policy.project_id}`;
+      }
+    }
+    if (ownMembershipError) {
+      const updated = {
+        ...own,
+        status: 'blocked_peer_unreadable',
+        allocated_count: 0,
+        selected_keys: [],
+        selected_revisions: {},
+        deferred_without_grant: true,
+        blocking_peer: policy.project_id,
+        error_detail: ownMembershipError,
+        updated_at: nowIso
+      };
+      atomicWriteJson(ownReceiptPath, updated);
+      return {
+        ok: true,
+        allow_publish: false,
+        status: 'blocked_peer_unreadable',
+        slot,
+        project_id: policy.project_id,
+        allocated_cap: 0,
+        selected_keys: [],
+        blocking_peer: policy.project_id,
+        error_detail: ownMembershipError,
+        rearm_next_slot: true,
+        next_slot: nextSlot,
+        receipt: updated
+      };
+    }
+
     let peerUsed = 0;
     for (const peer of policy.host_pool_peers) {
       let peerReceipt = null;
@@ -1071,7 +1162,7 @@ export function finalizeDigestSlot({
   const root = resolve(instanceRoot);
   parseLogicalSlot(slot);
   const {nowIso} = parseNowMs(now);
-  const policy = loadPolicy(root);
+  const policy = loadPolicy(root, {allowPeerError: true});
   const editionsDir = join(root, 'services', 'hub-digest', 'editions');
   const ownReceiptPath = join(editionsDir, `${slot}.json`);
 
