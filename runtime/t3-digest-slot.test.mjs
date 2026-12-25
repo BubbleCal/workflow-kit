@@ -680,3 +680,130 @@ test('Gate2 R1-3: explicit Hub --ranked semantic order is preserved even when #1
   assert.equal(alloc.overflow_count, 1);
   assert.equal(alloc.rearm_next_slot, true);
 });
+
+test('Gate2 R2-1: merged [r1,r2] delivery covers both r1 and r2 individually without replay or phantom peer demand', t => {
+  const {lockDir, roots} = makePool(t, 'hostA', 3, [
+    {id: 'alpha', offset: 0},
+    {id: 'beta', offset: 5}
+  ]);
+  const r1 = {event_key: 'task:merged', revision_ids: ['r1'], received_at: '2026-12-26T08:00:00+08:00'};
+  const r2 = {event_key: 'task:merged', revision_ids: ['r2'], received_at: '2026-12-26T08:30:00+08:00'};
+  const merged = [{event_key: 'task:merged', revision_ids: ['r1', 'r2'], received_at: '2026-12-26T08:30:00+08:00'}];
+  // Original individual events remain in events/
+  writeEvents(roots.alpha, [r1, r2]);
+  const m = runProjectSlot({
+    root: roots.alpha, slot: '20261226-1000', ranked: merged,
+    now: '2026-12-26T10:00:00+08:00', lockDir
+  });
+  assert.equal(m.alloc.allocated_cap, 1);
+  assert.equal(m.fin.ok, true);
+
+  // Evening: neither r1 nor r2 nor [r1,r2] replays, and Beta gets full 3 slots (no phantom demand from Alpha!)
+  const alphaEve = allocateDigestSlot({
+    instanceRoot: roots.alpha, slot: '20261226-1800', ranked: null,
+    now: '2026-12-26T18:00:00+08:00', lockDir
+  });
+  assert.equal(alphaEve.status, 'empty');
+  assert.equal(alphaEve.rearm_next_slot, false);
+
+  const betaItems = mkItems('beta', 4, '2026-12-26T17:00:00+08:00');
+  writeEvents(roots.beta, betaItems);
+  const betaEve = allocateDigestSlot({
+    instanceRoot: roots.beta, slot: '20261226-1800', ranked: betaItems,
+    now: '2026-12-26T18:05:00+08:00', lockDir
+  });
+  assert.equal(betaEve.allocated_cap, 3);
+
+  // A genuinely new r3 (or [r2, r3]) IS eligible in the next slot!
+  const r3 = [{event_key: 'task:merged', revision_ids: ['r2', 'r3'], received_at: '2026-12-27T08:00:00+08:00'}];
+  const alphaNext = allocateDigestSlot({
+    instanceRoot: roots.alpha, slot: '20261227-1000', ranked: r3,
+    now: '2026-12-27T10:00:00+08:00', lockDir
+  });
+  assert.equal(alphaNext.allow_publish, true);
+  assert.deepEqual(alphaNext.selected_keys, ['task:merged']);
+});
+
+test('Gate2 R2-2: inconsistent host_pool_cap or non-reciprocal peer list fails closed at allocation and publication', t => {
+  const slot = '20261226-1000';
+  // (a) Cap mismatch (Alpha cap 3, Beta cap 4)
+  {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    const betaPolPath = join(roots.beta, 'services', 'hub-digest', 'policy.json');
+    const betaPol = JSON.parse(readFileSync(betaPolPath, 'utf8'));
+    writeFileSync(betaPolPath, JSON.stringify({...betaPol, host_pool_cap: 4}, null, 2));
+    const alphaRes = allocateDigestSlot({
+      instanceRoot: roots.alpha, slot, ranked: mkItems('alpha', 2, '2026-12-26T09:00:00+08:00'),
+      now: '2026-12-26T10:00:00+08:00', lockDir
+    });
+    assert.equal(alphaRes.allow_publish, false);
+    assert.equal(alphaRes.status, 'blocked_peer_unreadable');
+  }
+  // (b) Non-reciprocal peer list (Beta removes Alpha from host_pool_peers)
+  {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    const betaPolPath = join(roots.beta, 'services', 'hub-digest', 'policy.json');
+    const betaPol = JSON.parse(readFileSync(betaPolPath, 'utf8'));
+    writeFileSync(betaPolPath, JSON.stringify({...betaPol, host_pool_peers: []}, null, 2));
+    const alphaRes = allocateDigestSlot({
+      instanceRoot: roots.alpha, slot, ranked: mkItems('alpha', 2, '2026-12-26T09:00:00+08:00'),
+      now: '2026-12-26T10:00:00+08:00', lockDir
+    });
+    assert.equal(alphaRes.allow_publish, false);
+    assert.equal(alphaRes.status, 'blocked_peer_unreadable');
+  }
+});
+
+test('Gate2 R2-3 & R2-4: contradictory receipt missing selected_keys and post-allocation corrupt peer event JSON both fail closed', t => {
+  const slot = '20261226-1000';
+  // (a) Delivered receipt with allocated_count=1, missing selected_keys, and 2 selected_revisions -> blocked_peer_unreadable
+  {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    writeFileSync(join(roots.alpha, 'services', 'hub-digest', 'editions', `${slot}.json`), JSON.stringify({
+      schema_version: 1,
+      project_id: 'alpha',
+      host_pool_id: 'hostA',
+      slot,
+      status: 'delivered',
+      allocated_count: 1,
+      selected_revisions: {'alpha:1': 'rev:1', 'alpha:2': 'rev:2'},
+      published_at: '2026-12-26T10:00:00+08:00'
+    }));
+    const res = allocateDigestSlot({
+      instanceRoot: roots.beta, slot, ranked: mkItems('beta', 2, '2026-12-26T09:00:00+08:00'),
+      now: '2026-12-26T10:05:00+08:00', lockDir
+    });
+    assert.equal(res.allow_publish, false);
+    assert.equal(res.status, 'blocked_peer_unreadable');
+  }
+  // (b) Corrupt peer event JSON introduced AFTER reservation and BEFORE publish-gate -> blocked_peer_unreadable
+  {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    const betaItems = mkItems('beta', 2, '2026-12-26T09:00:00+08:00');
+    const alloc = allocateDigestSlot({
+      instanceRoot: roots.beta, slot, ranked: betaItems,
+      now: '2026-12-26T10:05:00+08:00', lockDir
+    });
+    assert.equal(alloc.allow_publish, true);
+    writeFileSync(join(roots.alpha, 'services', 'hub-digest', 'events', 'corrupt.json'), '{not-valid');
+    const gate = publishGateDigestSlot({
+      instanceRoot: roots.beta, slot, now: '2026-12-26T10:05:05+08:00', lockDir
+    });
+    assert.equal(gate.allow_publish, false);
+    assert.equal(gate.status, 'blocked_peer_unreadable');
+    assert.equal(gate.allocated_cap, 0);
+    assert.equal(gate.blocking_peer, 'alpha');
+  }
+});

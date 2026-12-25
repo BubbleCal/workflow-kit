@@ -116,7 +116,8 @@ function readJsonStrict(filePath) {
 }
 
 function loadPolicy(instanceRoot) {
-  const policyPath = join(resolve(instanceRoot), 'services', 'hub-digest', 'policy.json');
+  const root = resolve(instanceRoot);
+  const policyPath = join(root, 'services', 'hub-digest', 'policy.json');
   const data = readJsonStrict(policyPath);
   if (!record(data)) throw Error(`Invalid policy.json: ${policyPath}`);
   if (!text(data.host_pool_id)) throw Error(`Missing host_pool_id in ${policyPath}`);
@@ -135,12 +136,23 @@ function loadPolicy(instanceRoot) {
   if (!Number.isFinite(slotExpiry) || slotExpiry <= 0) {
     throw Error(`Invalid slot_expiry_minutes in ${policyPath}`);
   }
-  const projectId = text(data.project_id) ? data.project_id.trim() : basename(resolve(instanceRoot));
+  const projectId = text(data.project_id) ? data.project_id.trim() : basename(root);
   const peers = Array.isArray(data.host_pool_peers) ? data.host_pool_peers : [];
+  const seenPeers = new Set();
+  const seenRoots = new Set();
+  const normalizedPeers = [];
   for (const p of peers) {
     if (!record(p) || !text(p.id) || !text(p.root)) {
       throw Error(`Invalid host_pool_peers entry in ${policyPath}`);
     }
+    const pid = p.id.trim();
+    const proot = resolve(p.root);
+    if (pid === projectId || proot === root || seenPeers.has(pid) || seenRoots.has(proot)) {
+      throw Error(`Duplicate or self-referencing host_pool_peers entry "${pid}" in ${policyPath}`);
+    }
+    seenPeers.add(pid);
+    seenRoots.add(proot);
+    normalizedPeers.push({id: pid, root: proot});
   }
   return {
     ...data,
@@ -150,8 +162,34 @@ function loadPolicy(instanceRoot) {
     delivery_offset_minutes: deliveryOffset,
     min_spacing_seconds: minSpacing,
     slot_expiry_minutes: slotExpiry,
-    host_pool_peers: peers.map(p => ({id: p.id.trim(), root: resolve(p.root)}))
+    host_pool_peers: normalizedPeers
   };
+}
+
+function poolMemberSignature(policy, instanceRoot) {
+  return [
+    `${policy.project_id}:${resolve(instanceRoot)}`,
+    ...policy.host_pool_peers.map(p => `${p.id}:${resolve(p.root)}`)
+  ].sort();
+}
+
+function validatePeerPolicy(ownPolicy, ownRoot, peer) {
+  const peerPolicy = loadPolicy(peer.root);
+  if (peerPolicy.project_id !== peer.id) {
+    throw Error(`Peer ${peer.id} project_id mismatch: ${peerPolicy.project_id} !== ${peer.id}`);
+  }
+  if (peerPolicy.host_pool_id !== ownPolicy.host_pool_id) {
+    throw Error(`Peer ${peer.id} host_pool_id mismatch: ${peerPolicy.host_pool_id} !== ${ownPolicy.host_pool_id}`);
+  }
+  if (peerPolicy.host_pool_cap !== ownPolicy.host_pool_cap) {
+    throw Error(`Peer ${peer.id} host_pool_cap mismatch: ${peerPolicy.host_pool_cap} !== ${ownPolicy.host_pool_cap}`);
+  }
+  const ownSig = poolMemberSignature(ownPolicy, ownRoot);
+  const peerSig = poolMemberSignature(peerPolicy, peer.root);
+  if (ownSig.length !== peerSig.length || ownSig.some((v, i) => v !== peerSig[i])) {
+    throw Error(`Peer ${peer.id} host_pool_peers membership mismatch with ${ownPolicy.project_id}`);
+  }
+  return peerPolicy;
 }
 
 function validateReceiptShape(data, filePath) {
@@ -162,26 +200,43 @@ function validateReceiptShape(data, filePath) {
   if (!Number.isInteger(data.allocated_count) || data.allocated_count < 0) {
     throw Error(`Receipt missing valid non-negative integer allocated_count: ${filePath}`);
   }
+  if (data.selected_revisions !== undefined) {
+    if (!record(data.selected_revisions) ||
+        Object.entries(data.selected_revisions).some(([k, v]) => !text(k) || (v !== null && !text(v)))) {
+      throw Error(`Receipt has invalid selected_revisions: ${filePath}`);
+    }
+  }
   if (CHARGED_STATUSES.has(data.status)) {
     if (data.allocated_count < 1) {
       throw Error(`Charged receipt status "${data.status}" must have allocated_count >= 1: ${filePath}`);
     }
-    if (data.selected_keys !== undefined) {
-      if (!Array.isArray(data.selected_keys) || !data.selected_keys.every(text) ||
-          data.selected_keys.length !== data.allocated_count) {
-        throw Error(`Charged receipt selected_keys inconsistent with allocated_count: ${filePath}`);
+    if (!Array.isArray(data.selected_keys) || !data.selected_keys.every(text)) {
+      throw Error(`Charged receipt missing valid selected_keys array: ${filePath}`);
+    }
+    const trimmedKeys = data.selected_keys.map(k => k.trim());
+    if (new Set(trimmedKeys).size !== trimmedKeys.length || trimmedKeys.length !== data.allocated_count) {
+      throw Error(`Charged receipt selected_keys inconsistent with allocated_count: ${filePath}`);
+    }
+    if (data.selected_revisions !== undefined) {
+      const keySet = new Set(trimmedKeys);
+      for (const revKey of Object.keys(data.selected_revisions)) {
+        if (!keySet.has(revKey.trim())) {
+          throw Error(`Charged receipt selected_revisions key "${revKey}" missing from selected_keys: ${filePath}`);
+        }
       }
     }
     if (data.status === 'delivered' && !Number.isFinite(Date.parse(data.published_at))) {
       throw Error(`Delivered receipt missing valid published_at: ${filePath}`);
     }
-  } else if (data.allocated_count !== 0) {
-    throw Error(`Non-charged receipt status "${data.status}" must have allocated_count === 0: ${filePath}`);
-  }
-  if (data.selected_revisions !== undefined) {
-    if (!record(data.selected_revisions) ||
-        Object.entries(data.selected_revisions).some(([k, v]) => !text(k) || (v !== null && !text(v)))) {
-      throw Error(`Receipt has invalid selected_revisions: ${filePath}`);
+  } else {
+    if (data.allocated_count !== 0) {
+      throw Error(`Non-charged receipt status "${data.status}" must have allocated_count === 0: ${filePath}`);
+    }
+    if (data.selected_keys !== undefined && (!Array.isArray(data.selected_keys) || data.selected_keys.length !== 0)) {
+      throw Error(`Non-charged receipt must not carry non-empty selected_keys: ${filePath}`);
+    }
+    if (data.selected_revisions !== undefined && Object.keys(data.selected_revisions).length !== 0) {
+      throw Error(`Non-charged receipt must not carry non-empty selected_revisions: ${filePath}`);
     }
   }
   return data;
@@ -198,14 +253,36 @@ function readEditionReceiptIfExists(editionsDir, slot) {
   }
 }
 
+function unpackRevisionTokens(revisionKey) {
+  if (!text(revisionKey)) return [];
+  const trimmed = revisionKey.trim();
+  if (trimmed.startsWith('revision_ids:')) {
+    try {
+      const arr = JSON.parse(trimmed.slice('revision_ids:'.length));
+      if (Array.isArray(arr) && arr.length > 0 && arr.every(text)) {
+        return arr.map(s => `rev:${s.trim()}`);
+      }
+    } catch {
+      // Fall through to literal token below.
+    }
+  }
+  if (trimmed.startsWith('revision_id:')) {
+    return [`rev:${trimmed.slice('revision_id:'.length).trim()}`];
+  }
+  return [trimmed];
+}
+
 function recordDeliveredRevision(map, eventKey, revisionKey) {
   const key = eventKey.trim();
-  let revs = map.get(key);
-  if (!revs) {
-    revs = new Set();
-    map.set(key, revs);
+  let state = map.get(key);
+  if (!state) {
+    state = {any: false, tokens: new Set()};
+    map.set(key, state);
   }
-  revs.add(text(revisionKey) ? revisionKey.trim() : null);
+  state.any = true;
+  for (const tok of unpackRevisionTokens(revisionKey)) {
+    state.tokens.add(tok);
+  }
 }
 
 function candidateRevisionId(item) {
@@ -221,9 +298,12 @@ function candidateRevisionId(item) {
 }
 
 function isDeliveredCandidate(item, deliveredRevisions) {
-  const priorRevs = deliveredRevisions.get(item.event_key);
-  if (!priorRevs || priorRevs.size === 0) return false;
-  if (item._revision_key !== null) return priorRevs.has(item._revision_key);
+  const state = deliveredRevisions.get(item.event_key);
+  if (!state || !state.any) return false;
+  if (item._revision_key !== null) {
+    const tokens = unpackRevisionTokens(item._revision_key);
+    if (tokens.length > 0) return tokens.every(tok => state.tokens.has(tok));
+  }
   return true;
 }
 
@@ -521,15 +601,12 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
       };
     }
 
-    // 5. Read all host-pool peers strictly read-only (fail closed on any unreadable/corrupt peer!)
+    // 5. Read all host-pool peers strictly read-only (fail closed on any unreadable/corrupt/mismatched peer!)
     let peerUsed = 0;
     const unrunNonemptyPeers = [];
     for (const peer of policy.host_pool_peers) {
       try {
-        const peerPolicy = loadPolicy(peer.root);
-        if (peerPolicy.host_pool_id !== policy.host_pool_id) {
-          throw Error(`Peer ${peer.id} host_pool_id mismatch: ${peerPolicy.host_pool_id} !== ${policy.host_pool_id}`);
-        }
+        validatePeerPolicy(policy, root, peer);
         const peerEditionsDir = join(peer.root, 'services', 'hub-digest', 'editions');
         const peerEventsDir = join(peer.root, 'services', 'hub-digest', 'events');
         const peerSlotReceipt = readEditionReceiptIfExists(peerEditionsDir, slot);
@@ -791,16 +868,16 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
       };
     }
 
-    // 3. Revalidate peer policy, pool cap, in-flight & terminal spacing (fail closed!)
+    // 3. Revalidate peer policy, reciprocal membership, cap, events, receipts, in-flight & spacing (fail closed!)
     let peerUsed = 0;
     for (const peer of policy.host_pool_peers) {
       let peerReceipt = null;
       try {
-        const peerPolicy = loadPolicy(peer.root);
-        if (peerPolicy.host_pool_id !== policy.host_pool_id) {
-          throw Error(`Peer ${peer.id} host_pool_id mismatch: ${peerPolicy.host_pool_id} !== ${policy.host_pool_id}`);
-        }
+        validatePeerPolicy(policy, root, peer);
         const peerEditionsDir = join(peer.root, 'services', 'hub-digest', 'editions');
+        const peerEventsDir = join(peer.root, 'services', 'hub-digest', 'events');
+        const peerHistory = scanPriorEditions(peerEditionsDir, slot);
+        readEventsDir(peerEventsDir, peerHistory.delivered_revisions);
         peerReceipt = readEditionReceiptIfExists(peerEditionsDir, slot);
       } catch (err) {
         const updated = {
