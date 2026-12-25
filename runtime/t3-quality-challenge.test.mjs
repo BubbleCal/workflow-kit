@@ -5,8 +5,9 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
 import {qualityStep, qualityAcceptance, qualitySummary} from '../t3/quality-challenge.mjs';
-import {numberLedgerTask} from '../t3/task-number.mjs';
+import {numberCommand, numberLedgerTask} from '../t3/task-number.mjs';
 import {initInstance} from '../t3/init.mjs';
 
 const identity = {task_id:'T3-111',owner_thread_id:'owner'};
@@ -145,4 +146,101 @@ test('direct intake emits actionable domain prompts and keeps the withheld case 
     assert.equal(JSON.stringify(neutral).includes(delivery.held_back_case),false);
     assert.equal(qualitySummary(root,{project_id:'project'}).groups[domain+'/product'].compared,0);
   }
+});
+
+test('quality-check start rejects public task numbers without side effects, guides bound ledger retry, and preserves historical post-start stages',t=>{
+  const root=mkdtempSync(join(tmpdir(),'wf-pub-label-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  initInstance(root,{domain_profile:'code',project_id:'project',environment_id:'env',
+    project_root:root,roles:{main:'hub',decision_report_inbox:'hub',maintenance:'maint'},
+    features:{review_gate:{mode:'gate1_and_gate2'}}});
+  const configPath=join(root,'t3-workflow.json');
+  const config=JSON.parse(readFileSync(configPath,'utf8'));
+  config.task_prefix='AB';
+  writeFileSync(configPath,JSON.stringify(config,null,2));
+  function cli(...args){
+    const r=spawnSync(process.execPath,[fileURLToPath(new URL('../workflow.mjs',import.meta.url)),'t3',...args],
+      {encoding:'utf8',cwd:root});
+    return {status:r.status,value:JSON.parse(r.stdout)};
+  }
+
+  // Before task-numbers.sqlite exists, rejecting AB-1 creates neither evidence nor task-numbers.sqlite.
+  const preFile=join(root,'pre-start.json');
+  writeFileSync(preFile,JSON.stringify({...brief,task_id:'AB-1',canonical_key:'canon:one',goal_key:'canon:one'}));
+  const preRes=cli('quality-check','--stage','start','--instance',root,'--file',preFile);
+  assert.equal(preRes.status,2);
+  assert.equal(preRes.value.ok,false);
+  assert.deepEqual(preRes.value.errors,['task_id_is_public_task_number']);
+  assert.match(preRes.value.message,/supply the canonical task key/);
+  assert.match(preRes.value.message,/canonical_key\/goal_key fields are not used for identity/);
+  assert.equal(existsSync(join(root,'quality-evidence')),false);
+  assert.equal(existsSync(join(root,'task-numbers.sqlite')),false);
+
+  // Real bound ledger fixture: populate t3-workflow.sqlite tasks row T3-111 + numberLedgerTask -> AB-111.
+  const ledgerDb=new DatabaseSync(join(root,'t3-workflow.sqlite'));
+  ledgerDb.exec('CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,canonical_key TEXT UNIQUE NOT NULL,data TEXT NOT NULL,owner TEXT,state TEXT NOT NULL,version INTEGER NOT NULL,created_at INTEGER NOT NULL)');
+  const now=Date.now();
+  ledgerDb.prepare("INSERT INTO tasks VALUES (?,?,?,?, 'assigned', 1, ?)").run(
+    'T3-111','fixture:111',JSON.stringify({quality_tier:'product',project_id:'project'}),
+    JSON.stringify({thread_id:'owner'}),now);
+  ledgerDb.prepare("INSERT INTO tasks VALUES (?,?,?,?, 'registered', 1, ?)").run(
+    'T3-112','fixture:112',JSON.stringify({quality_tier:'product',project_id:'project'}),
+    null,now+1);
+  ledgerDb.close();
+  const projected=numberLedgerTask(root,config,{task_id:'T3-111',canonical_key:'fixture:111',owner:{thread_id:'owner'}});
+  const projectedUnbound=numberLedgerTask(root,config,{task_id:'T3-112',canonical_key:'fixture:112',owner:null});
+  assert.equal(projected.task_number,'AB-111');
+  assert.equal(projectedUnbound.task_number,'AB-112');
+
+  // Bound ledger task: AB-111 is rejected and guides caller to task_id "T3-111"; retry with T3-111 succeeds with AB-111 and no duplicate row.
+  const boundFile=join(root,'bound-start.json');
+  writeFileSync(boundFile,JSON.stringify({...brief,task_id:'AB-111',canonical_key:'fixture:111'}));
+  const boundReject=cli('quality-check','--stage','start','--instance',root,'--file',boundFile);
+  assert.equal(boundReject.status,2);
+  assert.deepEqual(boundReject.value.errors,['task_id_is_public_task_number']);
+  assert.match(boundReject.value.message,/use bound ledger task_id "T3-111" \(canonical key: "fixture:111"\)/);
+  assert.equal(existsSync(join(root,'quality-evidence')),false);
+  assert.equal(numberCommand(root,config,'list',{project_id:'project'}).length,2);
+
+  // Unbound ledger task diagnostic and different-owner diagnostic.
+  const unboundReject=qualityStep(root,config,{...brief,task_id:'AB-112'},{stage:'start'});
+  assert.equal(unboundReject.ok,false);
+  assert.match(unboundReject.message,/refers to unbound ledger task "T3-112"; bind its owner first/);
+  const otherOwnerReject=qualityStep(root,config,{...brief,task_id:'AB-111',owner_thread_id:'other-owner'},{stage:'start'});
+  assert.equal(otherOwnerReject.ok,false);
+  assert.match(otherOwnerReject.message,/belongs to another owner/);
+  assert.doesNotMatch(otherOwnerReject.message,/T3-111|fixture:111/);
+
+  // Retry with bound ledger task_id "T3-111" passes ledgerTask() and returns AB-111 without creating a duplicate row.
+  const retryFile=join(root,'retry-start.json');
+  writeFileSync(retryFile,JSON.stringify({...brief,task_id:'T3-111'}));
+  const retryRes=cli('quality-check','--stage','start','--instance',root,'--file',retryFile);
+  assert.equal(retryRes.status,0);
+  assert.equal(retryRes.value.ok,true);
+  assert.equal(retryRes.value.task_number,'AB-111');
+  assert.equal(numberCommand(root,config,'list',{project_id:'project'}).length,2);
+
+  // Non-ledger reserved task: rejects AB-113 and suggests canonical key.
+  const nonLedger=numberCommand(root,config,'reserve',{project_id:'project',key:'loop3:alpha:test',owner:'owner2'});
+  assert.equal(nonLedger.task_number,'AB-113');
+  const nonLedgerReject=qualityStep(root,config,{...brief,owner_thread_id:'owner2',task_id:'AB-113'},{stage:'start'});
+  assert.equal(nonLedgerReject.ok,false);
+  assert.match(nonLedgerReject.message,/use canonical key "loop3:alpha:test"/);
+
+  // Pre-existing historical public-label start.json still passes challenge, design, delivery, and acceptance.
+  const histRoot=mkdtempSync(join(tmpdir(),'wf-hist-pub-'));
+  t.after(()=>rmSync(histRoot,{recursive:true,force:true}));
+  initInstance(histRoot,{domain_profile:'code',project_id:'project',environment_id:'env',
+    project_root:histRoot,roles:{main:'hub',decision_report_inbox:'hub',maintenance:'maint'},
+    features:{review_gate:{mode:'gate1_and_gate2'}}});
+  const histConfig=JSON.parse(readFileSync(join(histRoot,'t3-workflow.json'),'utf8'));
+  const histBrief={...brief,task_id:'AB-23',owner_thread_id:'hist-owner'};
+  const histStart=qualityStep(histRoot,histConfig,histBrief,{stage:'start'});
+  assert.equal(histStart.ok,true);
+  histConfig.task_prefix='AB';
+  const histProposal={...idea,task_id:'AB-23',owner_thread_id:'hist-owner',brief_id:histStart.brief_id};
+  assert.equal(qualityStep(histRoot,histConfig,histProposal,{stage:'challenge'}).ok,true);
+  assert.equal(qualityStep(histRoot,histConfig,{...design,task_id:'AB-23',owner_thread_id:'hist-owner'},{stage:'design'}).ok,true);
+  assert.equal(qualityStep(histRoot,histConfig,{...delivery,task_id:'AB-23',owner_thread_id:'hist-owner'},{stage:'delivery',revision:'tree-v1'}).ok,true);
+  assert.equal(qualityStep(histRoot,histConfig,{task_id:'AB-23',owner_thread_id:'hist-owner',quality_revision:'tree-v1'},{stage:'acceptance'}).ok,true);
 });

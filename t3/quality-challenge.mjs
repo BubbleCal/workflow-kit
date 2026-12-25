@@ -8,6 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {isDeepStrictEqual} from 'node:util';
 import {checkQuality, substantive, normalize} from './quality.mjs';
 import {roleBindings} from './domain-profile.mjs';
+import {checkPublicTaskNumberKey} from './task-number.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value, (_,v) =>
   v && typeof v==='object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0)) : v
@@ -118,6 +119,13 @@ export function qualityStep(root, config, doc, {stage,revision}={}) {
   const {dir,ids} = bound;
   const file = join(dir,'start.json');
   if (stage==='start') {
+    const publicNumber = checkPublicTaskNumberKey(root, config, doc.task_id, doc.owner_thread_id, {forQuality: true});
+    if (publicNumber) {
+      const extra = (substantive(doc.canonical_key) || substantive(doc.goal_key))
+        ? ' Put the canonical key (or bound ledger task_id) in task_id (canonical_key/goal_key fields are not used for identity).'
+        : '';
+      return {ok: false, errors: [publicNumber.code], message: publicNumber.message + extra};
+    }
     const result = proposalBrief(doc);
     if (!result.ok) return result;
     const brief = result.brief;

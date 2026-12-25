@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {T3NativeLedger,runT3Ledger} from './t3-native-ledger.mjs';
@@ -335,4 +335,12 @@ test('registration returns the permanent number and the unchanged callback key',
   assert.equal(bound.task_number,'LD-1');
   assert.equal(f.register().task_number,'LD-1');
   assert.equal(f.ledger.task('T3-001').owner.thread_id,'owner');
+});
+
+test('ledger registration rejects public task number canonical keys before commit',t=>{
+  const f=fixture(t);f.ledger.config.task_prefix='AB';
+  assert.throws(()=>f.ledger.register({...f.request,canonical_key:'AB-1',native_proof:f.human()}),
+    /Public task number AB-1 is not a canonical task key/);
+  assert.equal(f.ledger.pending().tasks.length,0);
+  assert.equal(existsSync(join(f.root,'task-numbers.sqlite')),false);
 });

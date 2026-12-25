@@ -1,4 +1,4 @@
-import {numberLedgerTask} from './task-number.mjs';
+import {checkPublicTaskNumberKey,numberLedgerTask} from './task-number.mjs';
 import {checkReport,outcomesOf} from './repair.mjs';
 import {challengeEnabled,qualityAcceptance} from './quality-challenge.mjs';
 import {domainProfile, decisionGates, roleBindings} from './domain-profile.mjs';
@@ -89,6 +89,8 @@ export class T3NativeLedger {
   }
   task(id){const r=this.db.prepare('SELECT * FROM tasks WHERE task_id=? OR canonical_key=?').get(id,id);return r&&{...r,data:JSON.parse(r.data),owner:r.owner?JSON.parse(r.owner):null};}
   insertTask(key,data){
+    const publicNumber=checkPublicTaskNumberKey(this.root,this.config,key);
+    need(!publicNumber,publicNumber?.message);
     let seq=1;while(this.task(`T3-${String(seq).padStart(3,'0')}`))seq++;
     const id=`T3-${String(seq).padStart(3,'0')}`;this.db.prepare("INSERT INTO tasks VALUES (?,?,?,NULL,'registered',1,?)").run(id,key,encode(data),Date.now());return {created:true,task:this.task(id)};
   }

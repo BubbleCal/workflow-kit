@@ -5,6 +5,47 @@ import {join,basename} from 'node:path';
 
 const requireValue=(ok,msg)=>{if(!ok)throw Error(msg);};
 const valid=x=>typeof x==='string'&&!!x.trim()&&x===x.trim()&&!x.includes('\0');
+const configuredPrefix=config=>typeof config?.task_prefix==='string'&&/^[A-Z]{2}$/.test(config.task_prefix)?config.task_prefix:null;
+const isPublicTaskNumberKey=(prefix,key)=>typeof key==='string'&&new RegExp('^'+prefix+'-[0-9]+$','i').test(key);
+function parsePositivePublicLabelNumber(prefix,key){
+  if(typeof key!=='string'||!new RegExp('^'+prefix+'-[1-9][0-9]*$','i').test(key))return null;
+  const n=Number(key.slice(3));
+  return Number.isSafeInteger(n)?n:null;
+}
+function formatPublicTaskNumberMessage(prefix,key,owner,ref,{forQuality=false}={}){
+  if(ref&&owner&&ref.owner&&ref.owner!==owner){
+    return `Public task number ${key} is not a canonical task key and belongs to another owner; look up your task with t3 task-number --op lookup.`;
+  }
+  if(forQuality&&ref?.legacy&&!isPublicTaskNumberKey(prefix,ref.legacy)){
+    if(!owner||ref.owner===owner){
+      return `Public task number ${key} is not a canonical task key; use bound ledger task_id "${ref.legacy}" (canonical key: "${ref.key}").`;
+    }
+    return `Public task number ${key} refers to unbound ledger task "${ref.legacy}"; bind its owner first, then use task_id "${ref.legacy}".`;
+  }
+  if(ref&&!isPublicTaskNumberKey(prefix,ref.key)&&(!owner||!ref.owner||ref.owner===owner)){
+    return `Public task number ${key} is not a canonical task key; use canonical key "${ref.key}".`;
+  }
+  return `Public task number ${key} is not a canonical task key; supply the canonical task key (check t3 task-number --op lookup).`;
+}
+export function checkPublicTaskNumberKey(root,config,key,owner,{forQuality=false}={}){
+  const prefix=configuredPrefix(config);
+  if(!prefix||!isPublicTaskNumberKey(prefix,key))return null;
+  let ref=null;
+  const path=join(root,'task-numbers.sqlite');
+  const n=parsePositivePublicLabelNumber(prefix,key);
+  if(n!==null&&existsSync(path)){
+    let db;
+    try{
+      db=new DatabaseSync(path,{readOnly:true});
+      db.exec('PRAGMA busy_timeout=5000');
+      const bound=db.prepare('SELECT project,prefix FROM identity WHERE singleton=1').get();
+      if(bound?.project===config.project_id&&bound?.prefix===prefix){
+        ref=db.prepare('SELECT key,legacy,owner FROM numbers WHERE n=?').get(n)??null;
+      }
+    }catch{}finally{try{db?.close();}catch{}}
+  }
+  return {code:'task_id_is_public_task_number',message:formatPublicTaskNumberMessage(prefix,key,owner,ref,{forQuality})};
+}
 export function taskPrefix(config){
   const provided=config.task_prefix;
   if(provided!==undefined){
@@ -56,6 +97,12 @@ function index(root,config,fn){
       requireValue(valid(id)&&new RegExp('^'+prefix+'-[1-9][0-9]*$').test(id),'Wrong project or invalid task number');
       return db.prepare('SELECT * FROM numbers WHERE n=?').get(id.slice(3));
     };
+    const assertNotPublicTaskNumberKey=(key,owner)=>{
+      if(!isPublicTaskNumberKey(prefix,key))return;
+      const n=parsePositivePublicLabelNumber(prefix,key);
+      const ref=n===null?null:(db.prepare('SELECT key,legacy,owner FROM numbers WHERE n=?').get(n)??null);
+      throw Error(formatPublicTaskNumberMessage(prefix,key,owner,ref));
+    };
     function reserve({key,owner,legacy,previous_owner,successor_receipt}){
       requireValue(valid(key)&&(!owner||valid(owner))&&(!legacy||valid(legacy)),'Task key and optional owner required');
       const old=get(key);
@@ -77,6 +124,7 @@ function index(root,config,fn){
         }
         if(owner)db.prepare('UPDATE numbers SET owner=? WHERE n=?').run(owner,old.n);
       }else{
+        assertNotPublicTaskNumberKey(key,owner);
         const preferred=legacy?.match(/^T3-0*([1-9]\d*)$/)?.[1];
         const n=preferred&&Number.isSafeInteger(Number(preferred))&&!db.prepare('SELECT 1 FROM numbers WHERE n=?').get(preferred)
           ?Number(preferred):null;
@@ -84,7 +132,7 @@ function index(root,config,fn){
       }
       return present(get(key));
     }
-    const result=fn({reserve,byOwner,byLabel,get,present,all:()=>db.prepare('SELECT * FROM numbers ORDER BY n').all()});
+    const result=fn({reserve,byOwner,byLabel,get,present,assertNotPublicTaskNumberKey,all:()=>db.prepare('SELECT * FROM numbers ORDER BY n').all()});
     db.exec('COMMIT');
     return result;
   }finally{db.close();}
@@ -92,9 +140,10 @@ function index(root,config,fn){
 
 export function numberCommand(root,config,op,input={}){
   requireValue(config.task_prefix&&config.project_id===input.project_id,'Expected configured project_id and task_prefix');
-  return index(root,config,({get,byOwner,byLabel,present,reserve,all})=>{
+  return index(root,config,({get,byOwner,byLabel,present,reserve,assertNotPublicTaskNumberKey,all})=>{
     if(op==='reserve'){
       requireValue(valid(input.key)&&!input.legacy,'Use a canonical task key');
+      assertNotPublicTaskNumberKey(input.key,input.owner);
       if(/^T3-\d+$/.test(input.key))requireValue(get(input.key)?.legacy===input.key,'Bind the original ledger task first');
       return reserve({...input,legacy:undefined});
     }
