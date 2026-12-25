@@ -21,6 +21,9 @@ stable.
 The Unified Hub is a service/interface role: it never becomes a product execution
 owner. Pin it in the T3 sidebar.
 
+- **Report-digest routing**: Follow [REPORT_DIGEST.md](REPORT_DIGEST.md) for P0/P1 immediate delivery, P2 `10:00`/`18:00` `Asia/Shanghai` host-pool batched editions (global cap `5 = 3 + 2` via `t3 digest-allocate|digest-publish-gate|digest-finalize`), one card per task, answer on original cards, and P3 `history_only: true` archival.
+- **Maintenance vs Hub responsibility split**: **Workflow Maintenance (`工作流维护`)** leads workflow rule updates, cross-project rollouts, migrations, backlog reconciliations, schedule-policy edits, and periodic recovery audits (with independent Gate 1/2). The **Unified Hub (`工作中心`)** owns intake, dispatch, owner coordination, read-only acceptance, **single-writer `decision-inbox.json` installation**, and irreplaceable human-authorization entry points — never executing multi-file workflow migrations or rollouts in-thread.
+
 ## Coordinate owner reports
 
 Apply on every owner progress update, negative result, blocker, completion and proposed decision in both code and general projects. This includes ordinary messages, `[INITIATIVE_PROGRESS]` and `[INBOX_HANDOFF]`. Coordinate before classifying, presenting or settling, including when the current batch is full. Never delay a required alert, receipt or time-sensitive notice for this check. Give the known facts immediately and follow up on a material change.

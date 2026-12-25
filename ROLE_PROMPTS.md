@@ -13,7 +13,9 @@
 
 # T3 standard roles
 
-On owner updates, apply [Coordinate owner reports](DECISION_REPORT_INBOX.md#coordinate-owner-reports) before routing, presenting or settling. Verify the original outcome and any missing authorized step before asking the user.
+On owner updates, apply [Coordinate owner reports](DECISION_REPORT_INBOX.md#coordinate-owner-reports) before routing, presenting or settling. Verify the original outcome and any missing authorized step before asking the user. For informational report batching, cross-project host-pool quotas, and `history_only: true` archival, follow [REPORT_DIGEST.md](REPORT_DIGEST.md).
+
+- **Maintenance vs Hub responsibility split**: **Workflow Maintenance (`工作流维护`)** owns workflow rule updates, cross-project rollouts, migrations, backlog reconciliations, schedule-policy edits, and recovery audits (under independent Gate 1/2). **Unified Hub (`工作中心`)** owns intake, dispatch, owner coordination, read-only acceptance, single-writer `decision-inbox.json` installation, and irreplaceable human-authorization entry points (never running multi-file workflow rollouts or migrations in-thread).
 
 For an installed T3 instance, Main (`roles.main`) and the Decision & Report Inbox
 (`roles.decision_report_inbox`) are unified into **one single pinned hub
