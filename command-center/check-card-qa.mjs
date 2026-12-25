@@ -20,7 +20,8 @@ function verify() {
   if (root) {
     const config=read(join(root,'t3-workflow.json'));
     const hub=config.roles.main;
-    const {ok,policy,inbox}=syncLocalProject({id:'check',instance_dir:root,project_id:config.project_id,
+    const {ok,policy,inbox}=syncLocalProject({id:'check',instance_dir:root,environment_id:config.environment_id,
+      project_id:config.project_id,
       hub_thread_id:typeof hub==='string'?hub:hub.thread_id});
     if (!ok || policy.policy_error || !policy.review_hub_id) throw Error('qa_policy_unavailable');
     const prevFile=join(root,'web-card-qa.json');

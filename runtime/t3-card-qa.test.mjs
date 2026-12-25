@@ -15,14 +15,14 @@ function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'card-qa-'));
   const key=generateSigningKeypair();
   const project={id:'demo',name:'Demo',instance_dir:root,project_id:'pid',hub_thread_id:'hub',environment_id:'env'};
-  const cfg={project_id:'pid',roles:{main:'hub',decision_report_inbox:'hub'},
+  const cfg={environment_id:'env',project_id:'pid',roles:{main:'hub',decision_report_inbox:'hub'},
     authority:{web_command_center:{enabled:true,key_id:key.key_id,public_key_pem:key.public_key_pem}}};
   const cards=['a','c'].map(event_key=>({event_key,title:'Review '+event_key,kind:'decision',
     owner_thread_id:'owner-'+event_key,options:['1 Hold','2 Approve']}));
   const inbox={schema_version:2,open_decisions:cards,pending_completions:[],active_item:'a',
     active_batch:cards.map(c=>({slot:c.event_key.toUpperCase(),event_key:c.event_key,options:c.options}))};
   const pairs=cards.map(row=>({
-    event_key:row.event_key,title:row.title,project_id:'pid',hub_thread_id:'hub',slot:row.event_key.toUpperCase(),
+    event_key:row.event_key,title:row.title,environment_id:'env',project_id:'pid',hub_thread_id:'hub',slot:row.event_key.toUpperCase(),
     owner_thread_id:row.owner_thread_id,presentation_digest:classifyWebCard(row,{inbox}).presentation_digest,
     question:'Why '+row.event_key+'?',question_message_id:'question-msg',question_position:12,
     asked_at:'2026-12-23T00:00:00Z',answer_message_id:'answer-msg',answer_position:15,
@@ -53,7 +53,7 @@ test('native intake checks the actual version and source, not a ticket or a reus
   const {check,source,pairs,qa,write}=fixture(t);
   assert.equal(check('--instance').pairs,2);
   for(const change of [{presentation_digest:'sha256:'+'a'.repeat(64)},{owner_thread_id:'other'},
-    {project_id:'other'},{hub_thread_id:'other'},{answer_position:10},{options:['1 Send']},{source_refs:[]}]){
+    {environment_id:'other'},{environment_id:undefined},{project_id:'other'},{hub_thread_id:'other'},{answer_position:10},{options:['1 Send']},{source_refs:[]}]){
     assert.throws(()=>check('--instance',{...source,web_card_qa:[{...pairs[0],...change}]}));
   }
   assert.throws(()=>check('--instance',{...source,web_card_qa:[pairs[0],pairs[0]]}));
@@ -149,6 +149,20 @@ test('late first sync, source compaction, policy change, restart, rebind and ove
   assert.equal(view().unread.length,0);
   write(qa,source);sync();
   assert.equal(view().unread.length,2);
+});
+
+test('a retained sidecar cannot move to another environment during resync',t=>{
+  const {project,qa,source,write,sync,store,view}=fixture(t);
+  write(qa,source);
+  sync();
+  const rebound={...project,environment_id:'other'};
+  sync(rebound);
+  assert.deepEqual(nativeReplies(rebound,store),[]);
+  assert.equal(store.getProjectOverviewRow(project.id).inbox.qa_error,'invalid_card_qa');
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM hub_card_qa').get().n,2);
+  assert.equal(view().cards.length,2);
+  sync();
+  assert.equal(view().history.length,2);
 });
 
 test('SSH sheds Q&A before decisions and receipts, then catches up exactly once',async t=>{

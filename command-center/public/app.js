@@ -1,4 +1,4 @@
-import {restoreDecisionSelection, decisionVersion, reconcileRows, inDecisionStatus, ossQueue, nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
+import {restoreDecisionSelection, decisionVersion, reconcileRows, inDecisionStatus, ossRepository, ossQueue, nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
 
 // Upgrade only visible message text when Markdown arrives after the first render.
 let {blocks, markdown, plainMarkdown, replySections} = textRenderer;
@@ -290,14 +290,15 @@ async function loadOverview({forceDashboards = false} = {}) {
     if (seq === overviewSeq) {
       const anchors = captureDecisionView();
       clearProgress();
+      // An unsuccessful refresh also invalidates cached native data off-tab.
+      state.answers = state.answers.filter(r=>r.source!=='hub');
+      state.answerHistory = null;
+      for (const card of state.allDecisions) {
+        card.replies = (card.replies || []).filter(r=>r.source!=='hub');
+        delete card.prior_reply_count;
+      }
+      updateDecisionsBadge();
       if (anchors && !$('app-shell').classList.contains('hidden')) {
-        state.answers = state.answers.filter(r=>r.source!=='hub');
-        state.answerHistory = null;
-        for (const card of state.allDecisions) {
-          card.replies = (card.replies || []).filter(r=>r.source!=='hub');
-          delete card.prior_reply_count;
-        }
-        updateDecisionsBadge();
         renderMain(anchors);
       }
     }
@@ -1322,9 +1323,12 @@ function openAnswerSource(reply, ask) {
     state.noteEdits.set(key,{digest:source.presentation_digest,mode:'question',text:'',parent:reply.item_id});
   }
   state.answerScope=null;
-  state.decisionFilter='all';
-  state.ossRepo='';
-  state.search='';
+  // An inline follow-up must keep the exact visible submission scope.
+  if (state.decisionFilter==='answers') {
+    state.decisionFilter='all';
+    state.search='';
+    if (state.ossRepo && state.selectedProject==='oss') state.ossRepo=ossRepository(source);
+  }
   renderMain();
   const node=[...$('content').querySelectorAll('.decision-card')].find(n=>n.dataset.key===key);
   if (!node) return;

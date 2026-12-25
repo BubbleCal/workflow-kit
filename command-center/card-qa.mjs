@@ -7,7 +7,7 @@ import {classifyWebCard} from '../t3/web-decision-batch.mjs';
 
 export const MAX_QA_BYTES = 256 * 1024;
 const text = (s, max=512) => typeof s==='string' && !!s.trim() && Array.from(s).length<=max;
-const fields = new Set(['project_id','hub_thread_id','event_key','presentation_digest','owner_thread_id','slot',
+const fields = new Set(['environment_id','project_id','hub_thread_id','event_key','presentation_digest','owner_thread_id','slot',
   'question_message_id','question_position','asked_at','question','answer_message_id','answer_position',
   'answered_at','answer_verbatim','title','tldr','source_refs']);
 
@@ -18,7 +18,8 @@ export function pairId(scope, r) {
 
 function validPair(row, policy) {
   if (!row || typeof row!=='object' || Object.keys(row).some(k=>!fields.has(k))) return false;
-  return row.project_id===policy.native_project_id && row.hub_thread_id===policy.review_hub_id &&
+  return text(row.environment_id) && row.environment_id===policy.native_environment_id &&
+    row.project_id===policy.native_project_id && row.hub_thread_id===policy.review_hub_id &&
     text(row.event_key) && text(row.owner_thread_id) && text(row.title) &&
     text(row.slot,1) && /^[A-E]$/.test(row.slot) && /^sha256:[0-9a-f]{64}$/.test(row.presentation_digest) &&
     text(row.question_message_id) && text(row.answer_message_id) && row.question_message_id!==row.answer_message_id &&

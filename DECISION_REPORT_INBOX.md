@@ -554,7 +554,8 @@ The Hub alone maintains a private (0600) `<instance>/web-card-qa.json`, separate
 from the decision inbox and receipt state. The file contains
 `{"schema_version":1,"web_card_qa":[]}`. Each immutable entry contains:
 
-- `project_id` (native), `hub_thread_id`, `owner_thread_id`, `event_key`,
+- `environment_id` and `project_id` (native, from the verified original instance),
+  `hub_thread_id`, `owner_thread_id`, `event_key`,
   original `slot`, exact `presentation_digest`, and public card `title`;
 - `question_message_id`, integer `question_position`, ISO `asked_at`,
   `question` (up to 4000 characters), `answer_message_id`, integer
