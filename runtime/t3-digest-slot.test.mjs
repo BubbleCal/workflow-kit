@@ -498,3 +498,185 @@ test('concurrent parallel CLI digest-allocate processes serialize on host-pool l
     assert.equal(r.project_id, id);
   }
 });
+
+test('Gate2 R1-1: substantive revision with same event_key and new revision_ids is eligible in evening slot while same revision is deduped', t => {
+  const {lockDir, roots} = makePool(t, 'hostA', 3, [
+    {id: 'alpha', offset: 0},
+    {id: 'beta', offset: 5}
+  ]);
+  const morningItem = [{
+    event_key: 'task:stable-card',
+    revision_ids: ['rev-1'],
+    received_at: '2026-12-26T09:00:00+08:00'
+  }];
+  writeEvents(roots.alpha, morningItem);
+  const m = runProjectSlot({
+    root: roots.alpha, slot: '20261226-1000', ranked: morningItem,
+    now: '2026-12-26T10:00:00+08:00', lockDir
+  });
+  assert.equal(m.alloc.allocated_cap, 1);
+  assert.deepEqual(m.alloc.selected_keys, ['task:stable-card']);
+  assert.equal(m.fin.ok, true);
+
+  // Re-submitting identical revision_ids in evening is deduped
+  const dup = allocateDigestSlot({
+    instanceRoot: roots.alpha, slot: '20261226-1800', ranked: morningItem,
+    now: '2026-12-26T18:00:00+08:00', lockDir
+  });
+  assert.equal(dup.status, 'empty');
+  assert.equal(dup.rearm_next_slot, false);
+
+  // New substantive revision_ids on the SAME event_key in next slot MUST be eligible!
+  const updatedItem = [{
+    event_key: 'task:stable-card',
+    revision_ids: ['rev-2'],
+    received_at: '2026-12-26T17:00:00+08:00'
+  }];
+  writeEvents(roots.alpha, [...morningItem, ...updatedItem]);
+  const nextRes = runProjectSlot({
+    root: roots.alpha, slot: '20261227-1000', ranked: updatedItem,
+    now: '2026-12-27T10:00:00+08:00', lockDir
+  });
+  assert.equal(nextRes.alloc.allow_publish, true);
+  assert.equal(nextRes.alloc.allocated_cap, 1);
+  assert.deepEqual(nextRes.alloc.selected_keys, ['task:stable-card']);
+  assert.equal(nextRes.fin.ok, true);
+
+  // Also verify events/ fallback (ranked=null) picks undelivered R3 even when R1 & R2 remain in events/
+  const rev3Item = {
+    event_key: 'task:stable-card',
+    revision_ids: ['rev-3'],
+    received_at: '2026-12-27T16:00:00+08:00'
+  };
+  writeEvents(roots.alpha, [...morningItem, ...updatedItem, rev3Item]);
+  const fromEvents = allocateDigestSlot({
+    instanceRoot: roots.alpha, slot: '20261227-1800', ranked: null,
+    now: '2026-12-27T18:00:00+08:00', lockDir
+  });
+  assert.equal(fromEvents.allow_publish, true);
+  assert.deepEqual(fromEvents.selected_keys, ['task:stable-card']);
+  assert.deepEqual(fromEvents.selected_items[0].revision_ids, ['rev-3']);
+});
+
+test('Gate2 R1-2: unknown/inconsistent peer receipt status and post-allocation peer policy corruption both fail closed', t => {
+  const slot = '20261226-1000';
+  // (a) Unknown peer status "partial_web_published" with allocated_count: 3 MUST fail closed (NOT peer_used=0!)
+  {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    writeFileSync(join(roots.alpha, 'services', 'hub-digest', 'editions', `${slot}.json`), JSON.stringify({
+      schema_version: 1,
+      project_id: 'alpha',
+      host_pool_id: 'hostA',
+      slot,
+      status: 'partial_web_published',
+      allocated_count: 3,
+      selected_keys: ['alpha:1', 'alpha:2', 'alpha:3']
+    }));
+    const res = allocateDigestSlot({
+      instanceRoot: roots.beta, slot, ranked: mkItems('beta', 3, '2026-12-26T09:00:00+08:00'),
+      now: '2026-12-26T10:05:00+08:00', lockDir
+    });
+    assert.equal(res.allow_publish, false);
+    assert.equal(res.status, 'blocked_peer_unreadable');
+    assert.equal(res.allocated_cap, 0);
+    assert.equal(res.blocking_peer, 'alpha');
+  }
+  // (b) Non-charged status "empty" with inconsistent allocated_count: 2 MUST fail closed
+  {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    writeFileSync(join(roots.alpha, 'services', 'hub-digest', 'editions', `${slot}.json`), JSON.stringify({
+      schema_version: 1,
+      project_id: 'alpha',
+      host_pool_id: 'hostA',
+      slot,
+      status: 'empty',
+      allocated_count: 2
+    }));
+    const res = allocateDigestSlot({
+      instanceRoot: roots.beta, slot, ranked: mkItems('beta', 2, '2026-12-26T09:00:00+08:00'),
+      now: '2026-12-26T10:05:00+08:00', lockDir
+    });
+    assert.equal(res.allow_publish, false);
+    assert.equal(res.status, 'blocked_peer_unreadable');
+  }
+  // (c) Peer policy corrupted AFTER allocation and BEFORE publish-gate MUST fail closed at publish-gate!
+  {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    const betaItems = mkItems('beta', 2, '2026-12-26T09:00:00+08:00');
+    const alloc = allocateDigestSlot({
+      instanceRoot: roots.beta, slot, ranked: betaItems,
+      now: '2026-12-26T10:05:00+08:00', lockDir
+    });
+    assert.equal(alloc.allow_publish, true);
+    writeFileSync(join(roots.alpha, 'services', 'hub-digest', 'policy.json'), '{corrupted');
+    const gate = publishGateDigestSlot({
+      instanceRoot: roots.beta, slot, now: '2026-12-26T10:05:05+08:00', lockDir
+    });
+    assert.equal(gate.allow_publish, false);
+    assert.equal(gate.status, 'blocked_peer_unreadable');
+    assert.equal(gate.allocated_cap, 0);
+    assert.equal(gate.blocking_peer, 'alpha');
+  }
+  // (d) Pool cap overrun detected at publish-gate fails closed with deferred_pool_cap!
+  {
+    const {lockDir, roots} = makePool(t, 'hostA', 3, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    const betaItems = mkItems('beta', 3, '2026-12-26T09:00:00+08:00');
+    const alloc = allocateDigestSlot({
+      instanceRoot: roots.beta, slot, ranked: betaItems,
+      now: '2026-12-26T10:05:00+08:00', lockDir
+    });
+    assert.equal(alloc.allocated_cap, 3);
+    // Simulate unexpected peer delivered receipt written before beta publish-gate
+    writeFileSync(join(roots.alpha, 'services', 'hub-digest', 'editions', `${slot}.json`), JSON.stringify({
+      schema_version: 1,
+      project_id: 'alpha',
+      host_pool_id: 'hostA',
+      slot,
+      status: 'delivered',
+      allocated_count: 1,
+      selected_keys: ['alpha:1'],
+      published_at: '2026-12-26T10:00:00+08:00'
+    }));
+    const gate = publishGateDigestSlot({
+      instanceRoot: roots.beta, slot, now: '2026-12-26T10:05:05+08:00', lockDir
+    });
+    assert.equal(gate.allow_publish, false);
+    assert.equal(gate.status, 'deferred_pool_cap');
+    assert.equal(gate.allocated_cap, 0);
+  }
+});
+
+test('Gate2 R1-3: explicit Hub --ranked semantic order is preserved even when #1 candidate is newest and omits priority_rank', t => {
+  const {lockDir, roots} = makePool(t, 'hostA', 3, [
+    {id: 'alpha', offset: 0},
+    {id: 'beta', offset: 5}
+  ]);
+  // 4 ranked candidates without priority_rank: newest highest-impact item FIRST, followed by 3 older items
+  const ranked = [
+    {event_key: 'alpha:top-impact-newest', received_at: '2026-12-26T09:55:00+08:00'},
+    {event_key: 'alpha:older-1', received_at: '2026-12-26T08:00:00+08:00'},
+    {event_key: 'alpha:older-2', received_at: '2026-12-26T08:10:00+08:00'},
+    {event_key: 'alpha:older-3', received_at: '2026-12-26T08:20:00+08:00'}
+  ];
+  const alloc = allocateDigestSlot({
+    instanceRoot: roots.alpha, slot: '20261226-1000', ranked,
+    now: '2026-12-26T10:00:00+08:00', lockDir
+  });
+  assert.equal(alloc.allow_publish, true);
+  assert.equal(alloc.allocated_cap, 3);
+  assert.deepEqual(alloc.selected_keys, ['alpha:top-impact-newest', 'alpha:older-1', 'alpha:older-2']);
+  assert.equal(alloc.overflow_count, 1);
+  assert.equal(alloc.rearm_next_slot, true);
+});

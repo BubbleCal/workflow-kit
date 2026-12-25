@@ -29,8 +29,9 @@ const CHARGED_STATUSES = new Set(['reserved', 'publishing', 'awaiting_readback',
 const IN_FLIGHT_STATUSES = new Set(['reserved', 'publishing', 'awaiting_readback']);
 const RECONCILE_OWN_STATUSES = new Set(['delivered', 'awaiting_readback', 'publishing']);
 const TERMINAL_NON_PUBLISH_STATUSES = new Set([
-  'empty', 'deferred_pool_cap', 'deferred_spacing', 'expired_deferred', 'blocked_peer_unreadable'
+  'empty', 'deferred_pool_cap', 'deferred_spacing', 'expired_deferred', 'blocked_peer_unreadable', 'cancelled'
 ]);
+const KNOWN_RECEIPT_STATUSES = new Set([...CHARGED_STATUSES, ...TERMINAL_NON_PUBLISH_STATUSES]);
 const DELIVERED_DEDUP_STATUSES = new Set(['delivered', 'awaiting_readback', 'publishing']);
 const SERVED_STATUSES = new Set(['delivered', 'awaiting_readback']);
 
@@ -155,9 +156,33 @@ function loadPolicy(instanceRoot) {
 
 function validateReceiptShape(data, filePath) {
   if (!record(data)) throw Error(`Receipt must be an object: ${filePath}`);
-  if (!text(data.status)) throw Error(`Receipt missing status: ${filePath}`);
+  if (!text(data.status) || !KNOWN_RECEIPT_STATUSES.has(data.status)) {
+    throw Error(`Receipt has unknown or invalid status "${data.status}": ${filePath}`);
+  }
   if (!Number.isInteger(data.allocated_count) || data.allocated_count < 0) {
     throw Error(`Receipt missing valid non-negative integer allocated_count: ${filePath}`);
+  }
+  if (CHARGED_STATUSES.has(data.status)) {
+    if (data.allocated_count < 1) {
+      throw Error(`Charged receipt status "${data.status}" must have allocated_count >= 1: ${filePath}`);
+    }
+    if (data.selected_keys !== undefined) {
+      if (!Array.isArray(data.selected_keys) || !data.selected_keys.every(text) ||
+          data.selected_keys.length !== data.allocated_count) {
+        throw Error(`Charged receipt selected_keys inconsistent with allocated_count: ${filePath}`);
+      }
+    }
+    if (data.status === 'delivered' && !Number.isFinite(Date.parse(data.published_at))) {
+      throw Error(`Delivered receipt missing valid published_at: ${filePath}`);
+    }
+  } else if (data.allocated_count !== 0) {
+    throw Error(`Non-charged receipt status "${data.status}" must have allocated_count === 0: ${filePath}`);
+  }
+  if (data.selected_revisions !== undefined) {
+    if (!record(data.selected_revisions) ||
+        Object.entries(data.selected_revisions).some(([k, v]) => !text(k) || (v !== null && !text(v)))) {
+      throw Error(`Receipt has invalid selected_revisions: ${filePath}`);
+    }
   }
   return data;
 }
@@ -173,13 +198,42 @@ function readEditionReceiptIfExists(editionsDir, slot) {
   }
 }
 
+function recordDeliveredRevision(map, eventKey, revisionKey) {
+  const key = eventKey.trim();
+  let revs = map.get(key);
+  if (!revs) {
+    revs = new Set();
+    map.set(key, revs);
+  }
+  revs.add(text(revisionKey) ? revisionKey.trim() : null);
+}
+
+function candidateRevisionId(item) {
+  if (Array.isArray(item.revision_ids)) {
+    const ids = [...new Set(item.revision_ids.filter(text).map(s => s.trim()))].sort();
+    if (ids.length > 0) return `revision_ids:${JSON.stringify(ids)}`;
+  }
+  if (text(item.revision_id)) return `revision_id:${item.revision_id.trim()}`;
+  if (text(item.revision)) return `revision:${item.revision.trim()}`;
+  if (text(item.version)) return `version:${item.version.trim()}`;
+  if (text(item.content_hash)) return `content_hash:${item.content_hash.trim()}`;
+  return null;
+}
+
+function isDeliveredCandidate(item, deliveredRevisions) {
+  const priorRevs = deliveredRevisions.get(item.event_key);
+  if (!priorRevs || priorRevs.size === 0) return false;
+  if (item._revision_key !== null) return priorRevs.has(item._revision_key);
+  return true;
+}
+
 function scanPriorEditions(editionsDir, currentSlot) {
   let entries;
   try {
     entries = readdirSync(editionsDir);
   } catch (err) {
     if (err?.code === 'ENOENT') {
-      return {consecutive_missed_grants: 0, last_served_slot: '', delivered_keys: new Set()};
+      return {consecutive_missed_grants: 0, last_served_slot: '', delivered_revisions: new Map()};
     }
     throw err;
   }
@@ -195,13 +249,26 @@ function scanPriorEditions(editionsDir, currentSlot) {
   let consecutiveMissed = 0;
   let countingMissed = true;
   let lastServedSlot = '';
-  const deliveredKeys = new Set();
+  const deliveredRevisions = new Map();
 
   for (const {slotKey, file} of priorSlots) {
     const r = validateReceiptShape(readJsonStrict(file), file);
-    if (DELIVERED_DEDUP_STATUSES.has(r.status) && Array.isArray(r.selected_keys)) {
-      for (const k of r.selected_keys) {
-        if (text(k)) deliveredKeys.add(k.trim());
+    if (DELIVERED_DEDUP_STATUSES.has(r.status)) {
+      const seenInReceipt = new Set();
+      if (record(r.selected_revisions)) {
+        for (const [k, rev] of Object.entries(r.selected_revisions)) {
+          if (text(k)) {
+            recordDeliveredRevision(deliveredRevisions, k, rev);
+            seenInReceipt.add(k.trim());
+          }
+        }
+      }
+      if (Array.isArray(r.selected_keys)) {
+        for (const k of r.selected_keys) {
+          if (text(k) && !seenInReceipt.has(k.trim())) {
+            recordDeliveredRevision(deliveredRevisions, k, null);
+          }
+        }
       }
     }
     const served = r.allocated_count > 0 && SERVED_STATUSES.has(r.status);
@@ -216,7 +283,11 @@ function scanPriorEditions(editionsDir, currentSlot) {
       }
     }
   }
-  return {consecutive_missed_grants: consecutiveMissed, last_served_slot: lastServedSlot, delivered_keys: deliveredKeys};
+  return {
+    consecutive_missed_grants: consecutiveMissed,
+    last_served_slot: lastServedSlot,
+    delivered_revisions: deliveredRevisions
+  };
 }
 
 function extractRawItems(payload) {
@@ -239,29 +310,44 @@ function normalizeCandidate(item) {
     event_key: item.event_key.trim(),
     priority_rank: pr,
     received_at: new Date(receivedMs).toISOString(),
-    _received_ms: receivedMs
+    _received_ms: receivedMs,
+    _revision_key: candidateRevisionId(item)
   };
 }
 
-function normalizeCandidateList(rawItems, deliveredKeys) {
-  const seen = new Set();
-  const out = [];
+function normalizeCandidateList(rawItems, deliveredRevisions, {preserveOrder = false} = {}) {
+  if (preserveOrder) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of rawItems) {
+      const item = normalizeCandidate(raw);
+      if (!item) continue;
+      if (isDeliveredCandidate(item, deliveredRevisions) || seen.has(item.event_key)) continue;
+      seen.add(item.event_key);
+      out.push({...item, _ranked_idx: out.length});
+    }
+    return out;
+  }
+  const byKey = new Map();
   for (const raw of rawItems) {
     const item = normalizeCandidate(raw);
-    if (!item) continue;
-    if (deliveredKeys.has(item.event_key) || seen.has(item.event_key)) continue;
-    seen.add(item.event_key);
-    out.push(item);
+    if (!item || isDeliveredCandidate(item, deliveredRevisions)) continue;
+    const prev = byKey.get(item.event_key);
+    if (!prev || item._received_ms > prev._received_ms ||
+        (item._received_ms === prev._received_ms && item.priority_rank < prev.priority_rank)) {
+      byKey.set(item.event_key, item);
+    }
   }
+  const out = [...byKey.values()];
   out.sort((a, b) =>
     (a.priority_rank - b.priority_rank) ||
     (a._received_ms - b._received_ms) ||
     cmpStr(a.event_key, b.event_key)
   );
-  return out;
+  return out.map((item, idx) => ({...item, _ranked_idx: idx}));
 }
 
-function readEventsDir(eventsDir, deliveredKeys) {
+function readEventsDir(eventsDir, deliveredRevisions) {
   let names;
   try {
     names = readdirSync(eventsDir).filter(n => n.endsWith('.json')).sort();
@@ -275,7 +361,7 @@ function readEventsDir(eventsDir, deliveredKeys) {
     const data = readJsonStrict(full);
     raw.push(...extractRawItems(data));
   }
-  return normalizeCandidateList(raw, deliveredKeys);
+  return normalizeCandidateList(raw, deliveredRevisions, {preserveOrder: false});
 }
 
 function parseNowMs(now) {
@@ -286,7 +372,7 @@ function parseNowMs(now) {
 }
 
 function stripInternal(item) {
-  const {_received_ms: _ignore, ...rest} = item;
+  const {_received_ms: _ignoreMs, _revision_key: _ignoreRev, _ranked_idx: _ignoreIdx, ...rest} = item;
   return rest;
 }
 
@@ -364,11 +450,11 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
       };
     }
 
-    // 3. Scan own prior editions & normalize own eligible candidates (receipt dedup)
+    // 3. Scan own prior editions & normalize own eligible candidates (revision-aware receipt dedup)
     const ownHistory = scanPriorEditions(editionsDir, slot);
     const eligible = ranked !== null && ranked !== undefined
-      ? normalizeCandidateList(extractRawItems(ranked), ownHistory.delivered_keys)
-      : readEventsDir(eventsDir, ownHistory.delivered_keys);
+      ? normalizeCandidateList(extractRawItems(ranked), ownHistory.delivered_revisions, {preserveOrder: true})
+      : readEventsDir(eventsDir, ownHistory.delivered_revisions);
 
     if (eligible.length === 0) {
       const receipt = {
@@ -448,7 +534,7 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
         const peerEventsDir = join(peer.root, 'services', 'hub-digest', 'events');
         const peerSlotReceipt = readEditionReceiptIfExists(peerEditionsDir, slot);
         const peerHistory = scanPriorEditions(peerEditionsDir, slot);
-        const peerItems = readEventsDir(peerEventsDir, peerHistory.delivered_keys);
+        const peerItems = readEventsDir(peerEventsDir, peerHistory.delivered_revisions);
         if (peerSlotReceipt) {
           if (CHARGED_STATUSES.has(peerSlotReceipt.status)) {
             peerUsed += peerSlotReceipt.allocated_count;
@@ -528,7 +614,7 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
       assigned.set(c.project_id, 1);
       slotsLeft--;
     }
-    // Round 2: distribute leftover slots by global (missed_grants desc, priority_rank asc, received_at asc)
+    // Round 2: distribute leftover slots by global (missed_grants desc, priority_rank asc, ranked_idx asc, received_at asc)
     if (slotsLeft > 0) {
       const extras = [];
       for (const c of contenders) {
@@ -538,6 +624,7 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
             project_id: c.project_id,
             consecutive_missed_grants: c.consecutive_missed_grants,
             priority_rank: c.items[i].priority_rank,
+            ranked_idx: c.items[i]._ranked_idx ?? i,
             received_ms: c.items[i]._received_ms,
             event_key: c.items[i].event_key
           });
@@ -546,6 +633,7 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
       extras.sort((a, b) =>
         (b.consecutive_missed_grants - a.consecutive_missed_grants) ||
         (a.priority_rank - b.priority_rank) ||
+        (a.ranked_idx - b.ranked_idx) ||
         (a.received_ms - b.received_ms) ||
         cmpStr(a.project_id, b.project_id) ||
         cmpStr(a.event_key, b.event_key)
@@ -559,6 +647,7 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
     const selfAllocated = assigned.get(policy.project_id) ?? 0;
     const selectedItems = eligible.slice(0, selfAllocated);
     const selectedKeys = selectedItems.map(i => i.event_key);
+    const selectedRevisions = Object.fromEntries(selectedItems.map(i => [i.event_key, i._revision_key]));
     const overflowCount = eligible.length - selectedItems.length;
     const nextSlot = nextLogicalSlot(slot);
 
@@ -607,6 +696,7 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
       allocated_count: selfAllocated,
       reserved_at: nowIso,
       selected_keys: selectedKeys,
+      selected_revisions: selectedRevisions,
       eligible_count: eligible.length,
       deferred_without_grant: false,
       consecutive_missed_grants: ownHistory.consecutive_missed_grants,
@@ -681,6 +771,8 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
         ...own,
         status: 'expired_deferred',
         allocated_count: 0,
+        selected_keys: [],
+        selected_revisions: {},
         deferred_without_grant: true,
         updated_at: nowIso
       };
@@ -699,10 +791,15 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
       };
     }
 
-    // 3. Unresolved peer in-flight & terminal spacing enforcement (for THIS logical slot only!)
+    // 3. Revalidate peer policy, pool cap, in-flight & terminal spacing (fail closed!)
+    let peerUsed = 0;
     for (const peer of policy.host_pool_peers) {
       let peerReceipt = null;
       try {
+        const peerPolicy = loadPolicy(peer.root);
+        if (peerPolicy.host_pool_id !== policy.host_pool_id) {
+          throw Error(`Peer ${peer.id} host_pool_id mismatch: ${peerPolicy.host_pool_id} !== ${policy.host_pool_id}`);
+        }
         const peerEditionsDir = join(peer.root, 'services', 'hub-digest', 'editions');
         peerReceipt = readEditionReceiptIfExists(peerEditionsDir, slot);
       } catch (err) {
@@ -710,6 +807,8 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
           ...own,
           status: 'blocked_peer_unreadable',
           allocated_count: 0,
+          selected_keys: [],
+          selected_revisions: {},
           deferred_without_grant: true,
           blocking_peer: peer.id,
           error_detail: err.message,
@@ -733,6 +832,10 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
       }
       if (!peerReceipt || peerReceipt.allocated_count <= 0) continue;
 
+      if (CHARGED_STATUSES.has(peerReceipt.status)) {
+        peerUsed += peerReceipt.allocated_count;
+      }
+
       if (IN_FLIGHT_STATUSES.has(peerReceipt.status)) {
         const updated = {
           ...own,
@@ -740,6 +843,8 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
           defer_reason: 'wait_peer_in_flight',
           blocking_peer: peer.id,
           allocated_count: 0,
+          selected_keys: [],
+          selected_revisions: {},
           deferred_without_grant: true,
           updated_at: nowIso
         };
@@ -767,6 +872,8 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
             ...own,
             status: 'blocked_peer_unreadable',
             allocated_count: 0,
+            selected_keys: [],
+            selected_revisions: {},
             deferred_without_grant: true,
             blocking_peer: peer.id,
             error_detail: `Peer ${peer.id} delivered receipt missing valid published_at`,
@@ -798,6 +905,8 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
             elapsed_seconds: elapsedSec,
             min_spacing_seconds: policy.min_spacing_seconds,
             allocated_count: 0,
+            selected_keys: [],
+            selected_revisions: {},
             deferred_without_grant: true,
             updated_at: nowIso
           };
@@ -820,6 +929,33 @@ export function publishGateDigestSlot({instanceRoot, slot, now = null, lockDir =
           };
         }
       }
+    }
+
+    if (peerUsed + own.allocated_count > policy.host_pool_cap) {
+      const updated = {
+        ...own,
+        status: 'deferred_pool_cap',
+        allocated_count: 0,
+        selected_keys: [],
+        selected_revisions: {},
+        deferred_without_grant: true,
+        updated_at: nowIso
+      };
+      atomicWriteJson(ownReceiptPath, updated);
+      return {
+        ok: true,
+        allow_publish: false,
+        status: 'deferred_pool_cap',
+        slot,
+        project_id: policy.project_id,
+        allocated_cap: 0,
+        selected_keys: [],
+        peer_used: peerUsed,
+        host_pool_cap: policy.host_pool_cap,
+        rearm_next_slot: true,
+        next_slot: nextSlot,
+        receipt: updated
+      };
     }
 
     // 4. All checks passed -> transition reserved -> publishing
@@ -889,6 +1025,8 @@ export function finalizeDigestSlot({
         ...own,
         status: 'cancelled',
         allocated_count: 0,
+        selected_keys: [],
+        selected_revisions: {},
         deferred_without_grant: true,
         reconciled_unsent_web: true,
         reconciled_unsent_chat: true,
