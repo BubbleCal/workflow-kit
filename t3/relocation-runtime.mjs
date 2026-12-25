@@ -6,6 +6,7 @@ const roleID = value => typeof value === 'string' ? value : value?.thread_id;
 const fullSha = /^[a-f0-9]{40}$/;
 const prActions = new Set(['pr_ready', 'slack_pr', 'merge']);
 const standingRoles = ['main', 'decision_report_inbox', 'maintenance', 'discovery'];
+const allowedReviewModels = new Set(['gpt-6.2-astra', 'gpt-6.3-astra']);
 
 function unwrapNative(proof) {
   assert.equal(proof?.source, 't3code.mcp.t3_thread_read', 'Native T3 thread read proof required');
@@ -97,7 +98,7 @@ function verifyColdStartReview(root, reviewRef, { target, controlParents, expect
     Array.isArray(reviewNative.recentRuns) && reviewNative.recentRuns.length === 1 &&
     run?.runId === runId && run.ordinal === 1 && reviewNative.thread.latestRunId === runId &&
     run.status === 'completed' &&
-    run.providerInstanceId === 'codex' && run.model === 'gpt-6.2-astra' && run.executedModel === 'gpt-6.2-astra' &&
+    run.providerInstanceId === 'codex' && allowedReviewModels.has(run.model) && run.executedModel === run.model &&
     (!Number.isFinite(minRequestedAt) || Date.parse(run.requestedAt) >= minRequestedAt) &&
     Date.parse(run.completedAt) <= Date.now() &&
     Array.isArray(reviewNative.items) && reviewNative.items.length > 0 &&
@@ -321,6 +322,8 @@ export function loadRelocation(root, target) {
     assert(Array.isArray(target.relocation_role_successions), 'Relocation role successions must be an array');
     if (target.relocation_role_successions.length > 0) {
       assert(activated && Number.isFinite(sealedAt), 'Post-cutover role succession requires an activated relocation');
+      const activeRoleSince = new Map(standingRoles.map(role => [role, sealedAt]));
+      const delegatedMainHandoffs = new Map();
       const excluded = new Set([
         ...(source.authority?.agent_authored_message_ids ?? []),
         ...(target.authority?.agent_authored_message_ids ?? []),
@@ -348,24 +351,67 @@ export function loadRelocation(root, target) {
           (typeof record.required_provider_instance_id === 'string' && record.required_provider_instance_id.trim()),
           'Role succession required_provider_instance_id must be null or a non-empty string');
 
+        const hasAuthority = record.authority_thread_id !== undefined || record.authority_proof !== undefined;
+        let authorityThreadId = record.from_thread_id;
+
         const fromNative = unwrapNative(read(root, record.from_proof).value);
         const fromThread = fromNative?.thread;
         assert(fromThread?.threadId === record.from_thread_id && fromThread.projectId === target.project_id &&
           matchesNativeThreadLink(fromThread.link, target.environment_id, record.from_thread_id) &&
           !fromThread.activeRunId && (fromThread.settled === true || fromThread.archived === true),
           'Superseded role thread must be settled or archived without an active run');
-        const authMsg = (fromNative.items ?? []).find(item => item.messageId === record.authorization_message_id);
+        const fromCreatedAt = Date.parse(fromThread.createdAt);
+        assert(Number.isFinite(fromCreatedAt), 'Superseded role thread must have a valid createdAt timestamp');
+
+        let authNative = fromNative;
+        let authThread = fromThread;
+        if (hasAuthority) {
+          assert(typeof record.authority_thread_id === 'string' && record.authority_thread_id.trim() &&
+            record.authority_proof?.path && record.authority_proof?.sha256,
+            'Delegated role succession requires paired authority_thread_id and hashed authority_proof');
+          assert(record.roles.every(role => role !== 'main' && role !== 'decision_report_inbox'),
+            'Unified Hub roles main and decision_report_inbox cannot use delegated authority');
+          assert.equal(record.authority_thread_id, activeRoles.get('main'),
+            'Delegated role succession authority_thread_id must match active main role');
+          assert(record.authority_thread_id !== record.from_thread_id &&
+            record.authority_thread_id !== record.to_thread_id,
+            'Delegated role succession authority_thread_id must be distinct from predecessor and successor');
+          authorityThreadId = record.authority_thread_id;
+          authNative = unwrapNative(read(root, record.authority_proof).value);
+          authThread = authNative?.thread;
+          assert(authThread?.threadId === authorityThreadId && authThread.projectId === target.project_id &&
+            matchesNativeThreadLink(authThread.link, target.environment_id, authorityThreadId),
+            'Delegated role succession authority proof must identify the active main thread in the target project');
+        }
+
+        const authMsg = (authNative.items ?? []).find(item => item.messageId === record.authorization_message_id);
         assert(authMsg?.type === 'user_message' && authMsg.createdBy === 'user' &&
           ['web', 'mobile', 'server'].includes(authMsg.creationSource) && authMsg.visibility === 'local' &&
           authMsg.textTruncated === false && typeof authMsg.text === 'string' && authMsg.text.trim() &&
-          authMsg.text === record.verbatim_text && (!authMsg.sourceThreadId || authMsg.sourceThreadId === record.from_thread_id) &&
+          authMsg.text === record.verbatim_text && (!authMsg.sourceThreadId || authMsg.sourceThreadId === authorityThreadId) &&
           !excluded.has(authMsg.messageId),
-          'Role succession requires direct complete human authorization in the superseded role thread');
+          'Role succession requires direct complete human authorization in the authorizing role thread');
         const authAt = Date.parse(authMsg.updatedAt);
-        const fromCreatedAt = Date.parse(fromThread.createdAt);
-        assert(Number.isFinite(authAt) && authAt >= sealedAt && Number.isFinite(fromCreatedAt) && authAt >= fromCreatedAt,
+        assert(Number.isFinite(authAt) && authAt >= sealedAt && authAt >= fromCreatedAt,
           'Role succession authorization must postdate cutoff and predecessor creation');
-        const handoffMsg = (fromNative.items ?? []).find(item => item.messageId === record.handoff_message_id);
+        for (const role of record.roles) {
+          assert(authAt >= activeRoleSince.get(role),
+            'Role succession authorization must postdate current role binding');
+        }
+        if (hasAuthority) {
+          const authCreatedAt = Date.parse(authThread.createdAt);
+          assert(Number.isFinite(authCreatedAt) && authAt >= authCreatedAt &&
+            authAt >= activeRoleSince.get('main'),
+            'Delegated role succession authorization must postdate active main creation and binding');
+        }
+        if (record.roles.includes('main')) {
+          const lastDelegated = delegatedMainHandoffs.get(record.from_thread_id);
+          if (lastDelegated !== undefined) {
+            assert(authAt >= lastDelegated,
+              'Delegated role succession handoff must finish before the authorizing Hub relinquishes main');
+          }
+        }
+        const handoffMsg = (authNative.items ?? []).find(item => item.messageId === record.handoff_message_id);
         assert(handoffMsg?.type === 'assistant_message' && handoffMsg.createdBy === 'agent' &&
           handoffMsg.creationSource === 'provider' && handoffMsg.visibility === 'local' &&
           handoffMsg.status === 'completed' && handoffMsg.textTruncated === false &&
@@ -375,6 +421,27 @@ export function loadRelocation(root, target) {
           'Role succession requires completed assistant handoff confirmation in the same run');
         const handoffAt = Date.parse(handoffMsg.updatedAt);
         assert(Number.isFinite(handoffAt) && handoffAt >= authAt, 'Invalid role succession handoff timestamp');
+
+        if (hasAuthority) {
+          if (authThread.settled === true) {
+            assert(authThread.settledAt !== undefined && authThread.settledAt !== null,
+              'Settled authorizing thread must include a valid settledAt timestamp');
+          }
+          if (authThread.settledAt !== undefined && authThread.settledAt !== null) {
+            const authSettledAt = Date.parse(authThread.settledAt);
+            assert(Number.isFinite(authSettledAt) && authSettledAt >= handoffAt,
+              'Authorizing thread cannot settle before the delegated role succession handoff');
+          }
+        }
+        if (fromThread.settledAt !== undefined && fromThread.settledAt !== null) {
+          const fromSettledAt = Date.parse(fromThread.settledAt);
+          assert(Number.isFinite(fromSettledAt) && fromSettledAt >= fromCreatedAt,
+            'Superseded role thread settledAt must be valid and postdate creation');
+          if (!hasAuthority) {
+            assert(fromSettledAt >= handoffAt,
+              'Superseded role thread cannot settle before completing self-succession handoff');
+          }
+        }
 
         const toNative = unwrapNative(read(root, record.to_proof).value);
         const toThread = toNative?.thread;
@@ -389,8 +456,12 @@ export function loadRelocation(root, target) {
         const launchMsg = (toNative.items ?? []).find(item => item.position === 0);
         assert(launchMsg?.type === 'user_message' && launchMsg.createdBy === 'agent' &&
           launchMsg.creationSource === 'mcp' && launchMsg.visibility === 'local' &&
-          launchMsg.senderThreadId === record.from_thread_id && launchMsg.textTruncated === false,
-          'Successor role thread must be natively launched by its predecessor');
+          launchMsg.senderThreadId === authorityThreadId && launchMsg.textTruncated === false,
+          'Successor role thread must be natively launched by its predecessor or authorizing role thread');
+        if (hasAuthority) {
+          assert(typeof launchMsg.text === 'string' && launchMsg.text.includes(record.from_thread_id),
+            'Delegated role succession genesis message must corroborate superseded predecessor thread');
+        }
         const launchAt = Date.parse(launchMsg.updatedAt);
         assert(Number.isFinite(launchAt) && launchAt >= authAt && launchAt <= handoffAt,
           'Successor role thread launch must occur during the authorized handoff run');
@@ -404,7 +475,14 @@ export function loadRelocation(root, target) {
           errorMessage: 'Role succession requires cold-start single-run independent review approving the exact record SHA',
         });
 
-        for (const role of record.roles) activeRoles.set(role, record.to_thread_id);
+        if (hasAuthority) {
+          delegatedMainHandoffs.set(authorityThreadId,
+            Math.max(delegatedMainHandoffs.get(authorityThreadId) ?? -Infinity, handoffAt));
+        }
+        for (const role of record.roles) {
+          activeRoles.set(role, record.to_thread_id);
+          activeRoleSince.set(role, handoffAt);
+        }
         targets.add(record.to_thread_id);
         retiredRoles.add(record.from_thread_id);
       }

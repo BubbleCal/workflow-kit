@@ -823,28 +823,51 @@ test('a relocated public ledger fails closed while frozen and permits only the e
   };
   const makeSuccession=(tag,{roles:sRoles,fromId,toId,provider='alt-provider',requiredProvider='alt-provider',
     parentId='new-maintenance',authAtMs,launchAtMs,handoffAtMs,reviewAtMs,fromSettled=true,fromArchived=false,
-    fromActiveRun=null,toSettled=false,authCreatedBy='user',authSource='web',handoffRunId='rot-run',authRunId='rot-run',
-    handoffText,launchSender,reviewRunCount=1,reviewRecentRuns,reviewHasMore=false,reviewAfterPosition=-1,
-    reviewExtraItems=[],reviewModel='gpt-6.2-astra',reviewApproveHash}={})=>{
+    fromActiveRun=null,fromCreatedAtMs=NOW-500,fromSettledAt,toSettled=false,authCreatedBy='user',authSource='web',
+    handoffRunId='rot-run',authRunId='rot-run',handoffText,launchSender,launchText,reviewRunCount=1,reviewRecentRuns,
+    reviewHasMore=false,reviewAfterPosition=-1,reviewExtraItems=[],reviewModel='gpt-6.2-astra',
+    reviewExecutedModel,reviewApproveHash,authorityId,includeAuthorityProof=true,authThreadCreatedAtMs=NOW-500,
+    authThreadSettled=false,authThreadSettledAt,omitAuthorityId=false}={})=>{
     const authText=`Rotate ${sRoles.join(',')} to a new thread on ${requiredProvider??'default'}`;
+    const isDelegated=authorityId!==undefined;
+    const effectiveAuthId=isDelegated?authorityId:fromId;
+    const authItems=[
+      {position:11,type:'user_message',messageId:`auth-${tag}`,runId:authRunId,createdBy:authCreatedBy,
+        creationSource:authSource,visibility:'local',textTruncated:false,sourceThreadId:effectiveAuthId,
+        updatedAt:new Date(authAtMs).toISOString(),text:authText},
+      {position:12,type:'assistant_message',messageId:`handoff-${tag}`,runId:handoffRunId,createdBy:'agent',
+        creationSource:'provider',visibility:'local',status:'completed',textTruncated:false,
+        updatedAt:new Date(handoffAtMs).toISOString(),text:handoffText??`Handed over to ${toId}`},
+    ];
+    const fromThreadObj=nativeThread(fromId,'new-project','target-env',{
+      settled:fromSettled,archived:fromArchived,activeRunId:fromActiveRun,
+      createdAt:new Date(fromCreatedAtMs).toISOString(),
+      ...(fromSettledAt!==undefined?{settledAt:fromSettledAt}:{}),
+    });
     const fromProof=saveRef(`succ-from-${tag}.json`,{
       source:'t3code.mcp.t3_thread_read',
       request:{threadId:fromId,view:'messages',afterPosition:10},
       response:{
-        thread:nativeThread(fromId,'new-project','target-env',{
-          settled:fromSettled,archived:fromArchived,activeRunId:fromActiveRun,
-          createdAt:new Date(NOW-500).toISOString(),
-        }),
-        items:[
-          {position:11,type:'user_message',messageId:`auth-${tag}`,runId:authRunId,createdBy:authCreatedBy,
-            creationSource:authSource,visibility:'local',textTruncated:false,sourceThreadId:fromId,
-            updatedAt:new Date(authAtMs).toISOString(),text:authText},
-          {position:12,type:'assistant_message',messageId:`handoff-${tag}`,runId:handoffRunId,createdBy:'agent',
+        thread:fromThreadObj,
+        items:isDelegated?[
+          {position:11,type:'assistant_message',messageId:`stop-${tag}`,runId:'stop-run',createdBy:'agent',
             creationSource:'provider',visibility:'local',status:'completed',textTruncated:false,
-            updatedAt:new Date(handoffAtMs).toISOString(),text:handoffText??`Handed over to ${toId}`},
-        ],
+            updatedAt:new Date(handoffAtMs).toISOString(),text:`Stopped ${fromId}`},
+        ]:authItems,
       },
     });
+    const authProof=isDelegated&&includeAuthorityProof?saveRef(`succ-auth-${tag}.json`,{
+      source:'t3code.mcp.t3_thread_read',
+      request:{threadId:authorityId,view:'messages',afterPosition:10},
+      response:{
+        thread:nativeThread(authorityId,'new-project','target-env',{
+          createdAt:new Date(authThreadCreatedAtMs).toISOString(),
+          settled:authThreadSettled,
+          ...(authThreadSettledAt!==undefined?{settledAt:authThreadSettledAt}:{}),
+        }),
+        items:authItems,
+      },
+    }):undefined;
     const toProof=saveRef(`succ-to-${tag}.json`,{
       source:'t3code.mcp.t3_thread_read',
       request:{threadId:toId,view:'messages',afterPosition:-1},
@@ -852,21 +875,25 @@ test('a relocated public ledger fails closed while frozen and permits only the e
         thread:nativeThread(toId,'new-project','target-env',{providerInstanceId:provider,model:'alt-model',settled:toSettled}),
         items:[
           {position:0,type:'user_message',messageId:`launch-${tag}`,runId:`${toId}-r1`,createdBy:'agent',
-            creationSource:'mcp',visibility:'local',senderThreadId:launchSender===undefined?fromId:launchSender,
-            textTruncated:false,updatedAt:new Date(launchAtMs).toISOString(),text:`Take over ${sRoles.join(',')}`},
+            creationSource:'mcp',visibility:'local',senderThreadId:launchSender===undefined?effectiveAuthId:launchSender,
+            textTruncated:false,updatedAt:new Date(launchAtMs).toISOString(),
+            text:launchText??(isDelegated?`Take over ${sRoles.join(',')} from ${fromId}`:`Take over ${sRoles.join(',')}`)},
         ],
       },
     });
-    const record=saveRef(`succ-record-${tag}.json`,{
+    const recordObj={
       schema_version:1,project_id:'new-project',environment_id:'target-env',roles:sRoles,
       from_thread_id:fromId,to_thread_id:toId,required_provider_instance_id:requiredProvider,
       authorization_message_id:`auth-${tag}`,verbatim_text:authText,handoff_message_id:`handoff-${tag}`,
       from_proof:fromProof,to_proof:toProof,
-    });
+      ...(isDelegated&&!omitAuthorityId?{authority_thread_id:authorityId}:{}),
+      ...(authProof?{authority_proof:authProof}:{}),
+    };
+    const record=saveRef(`succ-record-${tag}.json`,recordObj);
     const revRunId=`rev-run-${tag}`;
     const revThreadId=`rev-thread-${tag}`;
     const runs=reviewRecentRuns??[{runId:revRunId,ordinal:1,status:'completed',providerInstanceId:'codex',
-      model:reviewModel,executedModel:reviewModel,
+      model:reviewModel,executedModel:reviewExecutedModel??reviewModel,
       requestedAt:new Date(reviewAtMs).toISOString(),completedAt:new Date(reviewAtMs+500).toISOString()}];
     const reviewProof=saveRef(`succ-review-${tag}.json`,{
       source:'t3code.mcp.t3_thread_read',
@@ -1135,4 +1162,153 @@ test('a relocated public ledger fails closed while frozen and permits only the e
     relocation_cutover_approval:{record:phraseRecord,review:{...phraseReview,run_id:'phrase-rev-run'}},
     migration_stage2:{...target.migration_stage2,activation_blocked:true}});
   assert.equal(invoke({op:'source_lookup',task_id:'T-014'}).source_state,'historical_archive');
+
+  // Cutover phrase approval with gpt-6.3-astra succeeds, while model !== executedModel is rejected.
+  const phraseReview63=saveRef('cutover-phrase-rev-63.json',{
+    source:'t3code.mcp.t3_thread_read',
+    request:{threadId:'phrase-rev-63',view:'messages',afterPosition:-1},
+    response:{
+      thread:nativeThread('phrase-rev-63','new-project','target-env',{
+        parentThreadId:'new-maintenance',relationshipToParent:'subagent',providerInstanceId:'codex',
+        model:'gpt-6.3-astra',latestRunId:'phrase-rev-63-run',runCount:1,
+      }),
+      hasMore:false,
+      recentRuns:[{runId:'phrase-rev-63-run',ordinal:1,status:'completed',providerInstanceId:'codex',
+        model:'gpt-6.3-astra',executedModel:'gpt-6.3-astra',
+        requestedAt:new Date(NOW+1000).toISOString(),completedAt:new Date(NOW+1500).toISOString()}],
+      items:[
+        {position:0,type:'user_message',runId:'phrase-rev-63-run',createdBy:'agent',creationSource:'mcp',
+          visibility:'local',textTruncated:false,text:'Verify cutover phrase'},
+        {position:1,type:'assistant_message',runId:'phrase-rev-63-run',createdBy:'agent',creationSource:'provider',
+          visibility:'local',status:'completed',textTruncated:false,
+          text:`APPROVE CUTOVER PHRASE ${phraseRecord.sha256}`},
+      ],
+    },
+  });
+  f.save('t3-workflow.json',{...target,processing:false,relocation_contract:legacyContract,
+    relocation_cutover_approval:{record:phraseRecord,review:{...phraseReview63,run_id:'phrase-rev-63-run'}},
+    migration_stage2:{...target.migration_stage2,activation_blocked:true}});
+  assert.equal(invoke({op:'source_lookup',task_id:'T-014'}).source_state,'historical_archive');
+
+  const phraseReviewMismatch=saveRef('cutover-phrase-rev-mismatch.json',{
+    source:'t3code.mcp.t3_thread_read',
+    request:{threadId:'phrase-rev-mm',view:'messages',afterPosition:-1},
+    response:{
+      thread:nativeThread('phrase-rev-mm','new-project','target-env',{
+        parentThreadId:'new-maintenance',relationshipToParent:'subagent',providerInstanceId:'codex',
+        model:'gpt-6.3-astra',latestRunId:'phrase-rev-mm-run',runCount:1,
+      }),
+      hasMore:false,
+      recentRuns:[{runId:'phrase-rev-mm-run',ordinal:1,status:'completed',providerInstanceId:'codex',
+        model:'gpt-6.3-astra',executedModel:'gpt-6.2-astra',
+        requestedAt:new Date(NOW+1000).toISOString(),completedAt:new Date(NOW+1500).toISOString()}],
+      items:[
+        {position:0,type:'user_message',runId:'phrase-rev-mm-run',createdBy:'agent',creationSource:'mcp',
+          visibility:'local',textTruncated:false,text:'Verify cutover phrase'},
+        {position:1,type:'assistant_message',runId:'phrase-rev-mm-run',createdBy:'agent',creationSource:'provider',
+          visibility:'local',status:'completed',textTruncated:false,
+          text:`APPROVE CUTOVER PHRASE ${phraseRecord.sha256}`},
+      ],
+    },
+  });
+  f.save('t3-workflow.json',{...target,processing:false,relocation_contract:legacyContract,
+    relocation_cutover_approval:{record:phraseRecord,review:{...phraseReviewMismatch,run_id:'phrase-rev-mm-run'}},
+    migration_stage2:{...target.migration_stage2,activation_blocked:true}});
+  assert.throws(()=>invoke({op:'pending'}),/Cutover phrase requires cold-start single-run independent review/);
+
+  // Hub-authorized non-Hub standing role succession (discovery) with gpt-6.3-astra review,
+  // historical authority-chain preservation across subsequent Hub rotation, and full negative checks.
+  const discSucc=makeSuccession('disc-v2',{
+    roles:['discovery'],fromId:'new-discovery',toId:'disc-v2',authorityId:'hub-v2',
+    provider:'codex',requiredProvider:'codex',reviewModel:'gpt-6.3-astra',
+    authAtMs:NOW+3500,launchAtMs:NOW+4000,handoffAtMs:NOW+4500,reviewAtMs:NOW+5000,
+  });
+  const rotatedWithDisc={...rotated,roles:{...rotated.roles,discovery:'disc-v2'},
+    relocation_role_successions:[succ1,discSucc]};
+  f.save('t3-workflow.json',rotatedWithDisc);
+  assert.equal(invoke({op:'source_lookup',task_id:'T-014'}).source_state,'historical_archive');
+  assert.ok(Array.isArray(invoke({op:'pending'}).tasks));
+  assert.throws(()=>invoke({op:'bind_owner',task_id:regFirst.task.task_id,environment_id:'target-env',thread_id:'new-discovery',
+    native_proof:newProof('bind-retired-disc','new-discovery')}),/service role cannot become/);
+  assert.throws(()=>invoke({op:'register',canonical_key:'from-retired-disc',objective:'No',
+    requirements:['No'],workspace:f.root,project_id:'new-project',source_message_id:'ret-disc-req',
+    verbatim_text:'No',native_proof:newProof('ret-disc-req','new-discovery',[user('ret-disc-req','No')])}),/different workflow conversation/);
+
+  // Subsequent Hub rotation (hub-v2 -> hub-v3) after discSucc preserves historical authority chain.
+  const succHubV3AfterDisc=makeSuccession('hub-v3-after-disc',{
+    roles:['main','decision_report_inbox'],fromId:'hub-v2',toId:'hub-v3',
+    authAtMs:NOW+6000,launchAtMs:NOW+7000,handoffAtMs:NOW+8000,reviewAtMs:NOW+9000,
+    fromSettledAt:new Date(NOW+8500).toISOString(),
+  });
+  f.save('t3-workflow.json',{...rotatedWithDisc,roles:{...rotatedWithDisc.roles,main:'hub-v3',decision_report_inbox:'hub-v3'},
+    relocation_role_successions:[succ1,discSucc,succHubV3AfterDisc]});
+  assert.equal(invoke({op:'source_lookup',task_id:'T-014'}).source_state,'historical_archive');
+
+  // Reversed-chronology Hub authority expiry (Gate 2 mandatory fixture):
+  // hubV3HandoffAt (NOW+8000) < discAuthAt (NOW+8100) <= discHandoffAt (NOW+8300) < hubV2SettledAt (NOW+8500).
+  // Even though hub-v2 has not yet settled during the post-handoff pre-settlement window,
+  // listing discSuccLate before succHubV3Early must fail on Hub authority expiry.
+  const discSuccLate=makeSuccession('disc-late-after-hub-v3-handoff',{
+    roles:['discovery'],fromId:'new-discovery',toId:'disc-late',authorityId:'hub-v2',
+    provider:'codex',requiredProvider:'codex',reviewModel:'gpt-6.3-astra',
+    authThreadSettled:true,authThreadSettledAt:new Date(NOW+8500).toISOString(),
+    authAtMs:NOW+8100,launchAtMs:NOW+8200,handoffAtMs:NOW+8300,reviewAtMs:NOW+8400,
+  });
+  f.save('t3-workflow.json',{...rotated,roles:{...rotated.roles,main:'hub-v3',decision_report_inbox:'hub-v3',discovery:'disc-late'},
+    relocation_role_successions:[succ1,discSuccLate,succHubV3AfterDisc]});
+  assert.throws(()=>invoke({op:'pending'}),/Delegated role succession handoff must finish before the authorizing Hub relinquishes main/);
+
+  // Chained Discovery rotation disc-v2 -> disc-v3 with authAt < discV2HandoffAt rejected.
+  const discV3Early=makeSuccession('disc-v3-early',{
+    roles:['discovery'],fromId:'disc-v2',toId:'disc-v3',authorityId:'hub-v2',
+    provider:'codex',requiredProvider:'codex',reviewModel:'gpt-6.3-astra',
+    authAtMs:NOW+4200,launchAtMs:NOW+4300,handoffAtMs:NOW+4400,reviewAtMs:NOW+5100,
+  });
+  f.save('t3-workflow.json',{...rotatedWithDisc,roles:{...rotatedWithDisc.roles,discovery:'disc-v3'},
+    relocation_role_successions:[succ1,discSucc,discV3Early]});
+  assert.throws(()=>invoke({op:'pending'}),/postdate current role binding/);
+
+  // Delegated authority negative cases.
+  const delegatedNegCases=[
+    ['half-auth-no-proof',{authorityId:'hub-v2',includeAuthorityProof:false},/paired authority_thread_id and hashed authority_proof/],
+    ['half-auth-no-id',{authorityId:'hub-v2',omitAuthorityId:true},/paired authority_thread_id and hashed authority_proof/],
+    ['delegated-main',{roles:['main','decision_report_inbox'],fromId:'hub-v2',toId:'hub-del',authorityId:'hub-v2'},/Unified Hub roles main and decision_report_inbox cannot use delegated authority/],
+    ['delegated-retired-hub',{authorityId:'new-main'},/authority_thread_id must match active main role/],
+    ['delegated-maint-auth',{authorityId:'new-maintenance'},/authority_thread_id must match active main role/],
+    ['delegated-self-auth',{roles:['discovery'],fromId:'hub-v2',toId:'disc-self',authorityId:'hub-v2'},/Role succession predecessor mismatch/],
+    ['delegated-before-main-handoff',{authorityId:'hub-v2',authThreadCreatedAtMs:NOW+500,authAtMs:NOW+2500,launchAtMs:NOW+2600,handoffAtMs:NOW+2700,reviewAtMs:NOW+5000},/postdate active main creation and binding/],
+    ['auth-settled-before-handoff',{authorityId:'hub-v2',authThreadSettled:true,authThreadSettledAt:new Date(NOW+4400).toISOString()},/Authorizing thread cannot settle before/],
+    ['auth-settled-null-ts',{authorityId:'hub-v2',authThreadSettled:true,authThreadSettledAt:null},/Settled authorizing thread must include a valid settledAt/],
+    ['from-settled-before-created',{authorityId:'hub-v2',fromSettledAt:new Date(NOW-1000).toISOString()},/Superseded role thread settledAt must be valid and postdate creation/],
+    ['delegated-wrong-sender',{authorityId:'hub-v2',launchSender:'new-discovery'},/natively launched by its predecessor/],
+    ['delegated-missing-from-corroboration',{authorityId:'hub-v2',launchText:'Take over discovery without predecessor id'},/corroborate superseded predecessor thread/],
+    ['delegated-unsettled-from',{authorityId:'hub-v2',fromSettled:false,fromArchived:false},/settled or archived/],
+    ['delegated-active-from',{authorityId:'hub-v2',fromActiveRun:'disc-still-running'},/settled or archived/],
+    ['review-model-mismatch',{authorityId:'hub-v2',reviewModel:'gpt-6.3-astra',reviewExecutedModel:'gpt-6.2-astra'},/cold-start single-run independent review/],
+    ['review-disallowed-sol',{authorityId:'hub-v2',reviewModel:'gpt-6.2-sol',reviewExecutedModel:'gpt-6.2-sol'},/cold-start single-run independent review/],
+  ];
+  for(const [tag,opts,pattern] of delegatedNegCases){
+    const rolesForCase=opts.roles??['discovery'];
+    const fromForCase=opts.fromId??'new-discovery';
+    const toForCase=opts.toId??`disc-${tag}`;
+    const bad=makeSuccession(tag,{
+      roles:rolesForCase,fromId:fromForCase,toId:toForCase,
+      provider:'codex',requiredProvider:'codex',reviewModel:'gpt-6.3-astra',
+      authAtMs:NOW+3500,launchAtMs:NOW+4000,handoffAtMs:NOW+4500,reviewAtMs:NOW+5000,...opts,
+    });
+    const nextRoles={...rotated.roles};
+    for(const r of rolesForCase) nextRoles[r]=toForCase;
+    f.save('t3-workflow.json',{...rotated,roles:nextRoles,relocation_role_successions:[succ1,bad]});
+    assert.throws(()=>invoke({op:'pending'}),pattern,`expected rejection for ${tag}`);
+  }
+
+  // Self-succession with fromThread.settledAt < handoffAt is rejected.
+  const selfEarlySettle=makeSuccession('self-early-settle',{
+    roles:['main','decision_report_inbox'],fromId:'new-main',toId:'hub-early-settle',
+    authAtMs:NOW+1000,launchAtMs:NOW+2000,handoffAtMs:NOW+3000,reviewAtMs:NOW+4000,
+    fromSettledAt:new Date(NOW+2500).toISOString(),
+  });
+  f.save('t3-workflow.json',{...target,roles:{...target.roles,main:'hub-early-settle',decision_report_inbox:'hub-early-settle'},
+    relocation_role_successions:[selfEarlySettle]});
+  assert.throws(()=>invoke({op:'pending'}),/cannot settle before completing self-succession handoff/);
 });
