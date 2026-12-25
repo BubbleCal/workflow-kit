@@ -11,7 +11,7 @@ function verify() {
   const [, , projectId, dir=join(homedir(),'.workflow-command-center')] = process.argv;
   const project = JSON.parse(readFileSync(join(dir,'config.json'),'utf8')).projects.find(p=>p.id===projectId);
   const input = JSON.parse(readFileSync(0,'utf8'));
-  if (!project || input?.web_report!==true || !reportContent(input)) return false;
+  if (!project || input?.web_report!==true || !reportContent(input,true)) return false;
   const db = new DatabaseSync(join(dir,'state.sqlite'),{readOnly:true});
   try {
     const snap = db.prepare('SELECT policy_json,sync_error,inbox_json FROM project_snapshots WHERE project_id=?').get(projectId);

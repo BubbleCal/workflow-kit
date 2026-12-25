@@ -395,3 +395,28 @@ test('retirement cannot remove an event with a pending recheck or active web cla
   assert.equal(checkFinalBatch(before,after,{state:{claims:{'old-B':{status:'sending'}}}}).ok,false);
   assert.equal(checkFinalBatch(before,after).ok,true);
 });
+
+test('history_only archive and preserve_read_revision validation rules match runtime ingestion', () => {
+  const legacy={web_report:true,kind:'completion',event_key:'arch:legacy',task_id:'AB-101',requires_yang_action:false,
+    source_refs:['AB-101'],received_at:'2026-12-22T12:00:00Z',title:'AB-101',tldr:'Superseded progress.'};
+  const check = web_reports => checkWebCards(empty(), {...empty(), web_reports}).report;
+  // history_only: true without report_context succeeds (demoted to warnings)
+  const okArchive = check([{...legacy, history_only: true}]);
+  assert.equal(okArchive.ok, true);
+  assert(okArchive.warnings.some(w => w.event_key === 'arch:legacy' && w.issues.includes('report_needs_subject_and_background')));
+  // valid 64-hex preserve_read_revision succeeds with report_context
+  const rich = {...legacy, report_context: {subject: 'Compaction throughput test', background: 'Checks whether batching reduces S3 requests.'}};
+  assert.equal(check([{...rich, preserve_read_revision: 'a'.repeat(64)}]).ok, true);
+  // invalid flags, drafts, and contradictory withdrawals are blocked
+  for (const bad of [
+    [{...legacy, history_only: true, draft: 'test'}],
+    [{...legacy, history_only: true, web_card: {draft_reply: 'test'}}],
+    [{...legacy, history_only: 'true'}],
+    [{...rich, preserve_read_revision: 'not-a-sha'}],
+    [{event_key: 'w1', web_report: false, history_only: true}],
+    [{event_key: 'w2', web_report: false, draft: 'nope'}],
+    [{event_key: 'w3', web_report: false, preserve_read_revision: 'a'.repeat(64)}]
+  ]) {
+    assert.equal(check(bad).ok, false, JSON.stringify(bad));
+  }
+});

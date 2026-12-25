@@ -1,6 +1,7 @@
 // The Hub is the only inbox writer. Validate a proposed inbox against the live
 // one, returning a separate prepared candidate. Never edit the supplied objects.
-import {reportContext, validReportSource} from './card-copy.mjs';
+import {hasReportDraft, reportContext, validHistoryOnlyFlag, validPreserveReadRevision,
+  validReportSource, validWithdrawalSource} from './card-copy.mjs';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {DRAFT_ALIASES, EFFECTIVE_DISPLAY_FIELDS, VERSION_FIELDS, classifyWebCard,
   normalizeRichOptions, webCardSourceId} from './web-decision-batch.mjs';
@@ -153,22 +154,33 @@ export function checkWebCards(live, proposed = null, {backfill = false} = {}) {
   const priorReports = new Map(reports(live).map(r=>[r?.event_key,r]));
   const seenReports = new Set();
   for (const row of reports(candidate)) {
-    if (!text(row?.event_key) || typeof row.web_report !== 'boolean' || seenReports.has(row.event_key)) {
+    if (!text(row?.event_key) || typeof row.web_report !== 'boolean' || seenReports.has(row.event_key) ||
+        !validHistoryOnlyFlag(row) || !validPreserveReadRevision(row)) {
       batchIssues.push({event_key:row?.event_key ?? 'web_reports',issues:['invalid_or_duplicate_report']});
       continue;
     }
     seenReports.add(row.event_key);
-    if (!row.web_report) continue;
+    if (!row.web_report) {
+      if (!validWithdrawalSource(row)) {
+        batchIssues.push({event_key:row.event_key,issues:['invalid_or_duplicate_report']});
+      }
+      continue;
+    }
     const old = priorReports.get(row.event_key);
     const issues = [];
+    const archiveWarnings = [];
     const context = reportContext(row);
-    if (!context) issues.push('report_needs_subject_and_background');
-    else issues.push(...checkCardCopy({title:context.subject,tldr:row.tldr,
-      sections:[{label:'Background',text:context.background}]}));
+    if (!context) {
+      if (row.history_only === true) archiveWarnings.push('report_needs_subject_and_background');
+      else issues.push('report_needs_subject_and_background');
+    } else {
+      issues.push(...checkCardCopy({title:context.subject,tldr:row.tldr,
+        sections:[{label:'Background',text:context.background}]}));
+    }
     const valid = validReportSource(row,true);
     if (!valid) issues.push('invalid_report_source');
-    if (DRAFT_ALIASES.some(k=>row[k]!=null || row.web_card?.[k]!=null))
-      issues.push('report_must_be_read_only');
+    if (hasReportDraft(row)) issues.push('report_must_be_read_only');
+    if (archiveWarnings.length) warnings.push({event_key:row.event_key,issues:archiveWarnings});
     if (issues.length) {
       const target = valid && equal(old,row) ? warnings : batchIssues;
       target.push({event_key:row.event_key,issues});

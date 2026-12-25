@@ -3,7 +3,7 @@ import {closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, st
 import {dirname, join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {parseBundleReply} from '../guards/blocked-tasks.mjs';
-import {overlayDraftMatches} from './card-copy.mjs';
+import {DRAFT_ALIASES, overlayDraftMatches} from './card-copy.mjs';
 import {hasZeroChoice} from '../guards/handoff-preflight.mjs';
 
 export const MAX_BATCH_LIFETIME_MS = 15 * 60 * 1000; // 15 minutes max signed payload lifetime
@@ -12,7 +12,7 @@ export const MAX_CLOCK_SKEW_MS = 2 * 60 * 1000; // 2 minutes future skew toleran
 const record = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = v => typeof v === 'string' && v.trim().length > 0;
 
-export const DRAFT_ALIASES = Object.freeze(['draft', 'draft_reply', 'comment_draft', 'suggested_comment']);
+export {DRAFT_ALIASES};
 export const VERSION_FIELDS = Object.freeze([
   'revision', 'revision_id', 'revision_ids', 'head_sha', 'target_commit',
   'source_head_sha', 'pr_head_at_intake', 'task_version'

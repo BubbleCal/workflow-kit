@@ -56,14 +56,39 @@ export function reportContext(row) {
   return {subject:subject.trim(),background:background.trim()};
 }
 
+export const DRAFT_ALIASES = Object.freeze(['draft', 'draft_reply', 'comment_draft', 'suggested_comment']);
+
+export function hasReportDraft(row) {
+  return DRAFT_ALIASES.some(k => row?.[k] != null || row?.web_card?.[k] != null);
+}
+
+export function validHistoryOnlyFlag(row) {
+  return row?.history_only === undefined || typeof row.history_only === 'boolean';
+}
+
+export function validPreserveReadRevision(row) {
+  return row?.preserve_read_revision === undefined ||
+    (typeof row.preserve_read_revision === 'string' && /^[0-9a-f]{64}$/.test(row.preserve_read_revision));
+}
+
+export function validWithdrawalSource(row) {
+  const text = value => typeof value === 'string' && value.trim().length > 0;
+  return Boolean(row) && typeof row === 'object' && !Array.isArray(row) &&
+    text(row.event_key) && row.web_report === false &&
+    row.history_only !== true && validHistoryOnlyFlag(row) &&
+    row.preserve_read_revision === undefined && !hasReportDraft(row);
+}
+
 // Shared by intake and snapshot ingestion. A bad publication can invalidate
 // a whole report batch. Missing editorial context alone must never do that.
 export function validReportSource(row, explicit) {
   const text = value => typeof value === 'string' && value.trim().length > 0;
-  if (!text(row?.event_key) || row.kind !== 'completion' || row.requires_yang_action !== false ||
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+  if (!text(row.event_key) || row.kind !== 'completion' || row.requires_yang_action !== false ||
       !text(row.title) || (!text(row.tldr) && !text(row.summary)) || !Number.isFinite(Date.parse(row.received_at)) ||
       (row.options != null && (!Array.isArray(row.options) || row.options.length)) ||
-      row.web_card?.options?.length || row.quiet || row.silent || row.web_report === false) return false;
-  return !explicit || (row.web_report === true && Array.isArray(row.source_refs) &&
-    row.source_refs.length > 0 && row.source_refs.every(text));
+      row.web_card?.options?.length || row.quiet || row.silent || row.web_report === false ||
+      !validHistoryOnlyFlag(row) || !validPreserveReadRevision(row)) return false;
+  return !explicit || (row.web_report === true && !hasReportDraft(row) &&
+    Array.isArray(row.source_refs) && row.source_refs.length > 0 && row.source_refs.every(text));
 }

@@ -173,6 +173,7 @@ export class CommandCenterStore {
         source_json TEXT,
         received_at INTEGER NOT NULL,
         read_at INTEGER,
+        history_only INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(scope,event_key)
       );
 
@@ -249,6 +250,10 @@ export class CommandCenterStore {
     }
     if (!this.db.prepare('PRAGMA table_info(web_submissions)').all().some(c => c.name === 'queue_binding')) {
       this.db.exec('ALTER TABLE web_submissions ADD COLUMN queue_binding TEXT');
+    }
+    const reportCols = new Set(this.db.prepare('PRAGMA table_info(material_reports)').all().map(c => c.name));
+    if (!reportCols.has('history_only')) {
+      this.db.exec('ALTER TABLE material_reports ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0');
     }
     const waitActCols = new Set(this.db.prepare('PRAGMA table_info(waiting_actions)').all().map(c => c.name));
     if (!waitActCols.has('review_binding')) this.db.exec('ALTER TABLE waiting_actions ADD COLUMN review_binding TEXT');

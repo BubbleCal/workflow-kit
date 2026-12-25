@@ -560,8 +560,9 @@ export function createCommandCenterServer({
       const historyRows = urlObj.searchParams.get('progress_history') === '1' ? [] : null;
       const reports = [];
       const history = urlObj.searchParams.get('report_history') === '1';
+      const includeArchive = history && urlObj.searchParams.get('report_archive') === '1';
       for (const p of projects) {
-        reports.push(...visibleReports(p,store,{history}));
+        reports.push(...visibleReports(p,store,{history,includeArchive}));
         const snap = store.getProjectOverviewRow(p.id);
         const {cards, unread, history: all} = decisionFeed(p, snap, store);
         historyRows?.push(...all);

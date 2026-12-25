@@ -629,6 +629,55 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
       execution_status_source:'t3_thread_read / t3_thread_list',attention_source:'native pending requests / native thread controls',
       note:'Local records preserve contracts, human authority and receipts; they do not schedule, wake, poll or set native execution/attention state.'});return;
   }
+  if(command==='digest-allocate'){
+    const instance=option('instance'),slot=option('slot'),rankedFile=option('ranked'),out=option('out');
+    if(!instance||!slot)throw Error('Use t3 digest-allocate --instance <root> --slot <YYYYMMDD-1000|1800> [--ranked <ranked.json>] [--out <alloc.json>] [--now <ISO>] [--lock-dir <dir>]');
+    const {allocateDigestSlot}=await import('./digest-slot.mjs');
+    const ranked=rankedFile?JSON.parse(readFileSync(rankedFile==='-'?0:resolve(rankedFile),'utf8')):null;
+    const res=allocateDigestSlot({
+      instanceRoot:resolve(instance),
+      slot,
+      ranked,
+      now:option('now')??null,
+      lockDir:option('lock-dir')??null
+    });
+    if(out){
+      const outPath=resolve(out);
+      mkdirSync(dirname(outPath),{recursive:true});
+      writeFileSync(outPath,JSON.stringify(res,null,2)+'\n',{mode:0o600});
+    }
+    output(res);return;
+  }
+  if(command==='digest-publish-gate'){
+    const instance=option('instance'),slot=option('slot');
+    if(!instance||!slot)throw Error('Use t3 digest-publish-gate --instance <root> --slot <YYYYMMDD-1000|1800> [--now <ISO>] [--lock-dir <dir>]');
+    const {publishGateDigestSlot}=await import('./digest-slot.mjs');
+    const res=publishGateDigestSlot({
+      instanceRoot:resolve(instance),
+      slot,
+      now:option('now')??null,
+      lockDir:option('lock-dir')??null
+    });
+    output(res);return;
+  }
+  if(command==='digest-finalize'){
+    const instance=option('instance'),slot=option('slot'),status=option('status');
+    if(!instance||!slot||!status)throw Error('Use t3 digest-finalize --instance <root> --slot <YYYYMMDD-1000|1800> --status delivered|awaiting_readback|cancelled [--published-at <ISO>] [--reconciled-unsent-web] [--reconciled-unsent-chat] [--note <text>] [--now <ISO>] [--lock-dir <dir>]');
+    const {finalizeDigestSlot}=await import('./digest-slot.mjs');
+    const res=finalizeDigestSlot({
+      instanceRoot:resolve(instance),
+      slot,
+      status,
+      publishedAt:option('published-at')??null,
+      reconciledUnsentWeb:args.includes('--reconciled-unsent-web'),
+      reconciledUnsentChat:args.includes('--reconciled-unsent-chat'),
+      note:option('note')??null,
+      now:option('now')??null,
+      lockDir:option('lock-dir')??null
+    });
+    if(!res.ok)process.exitCode=2;
+    output(res);return;
+  }
   if(command==='detach-runtime'){
     const instance=option('instance'),file=option('file');
     if(!instance||!file)throw Error('Use t3 detach-runtime --instance <T3-native root> --file <native-human-proof operation.json>');
@@ -667,6 +716,9 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     't3 eval-harness --instance <root> [--threads <threads.json>] [--since <YYYY-MM-DD>] [--output <out.json>]',
     't3 upgrade-plan --instance <root> [--migrations <UPGRADE_MIGRATIONS.json>] [--target-commit <sha>] [--commit-summary "<text>"]',
     't3 upgrade-record --instance <root> --file <record.json> [--migrations <UPGRADE_MIGRATIONS.json>]',
+    't3 digest-allocate --instance <root> --slot <YYYYMMDD-1000|1800> [--ranked <ranked.json>] [--out <alloc.json>] [--now <ISO>] [--lock-dir <dir>]',
+    't3 digest-publish-gate --instance <root> --slot <YYYYMMDD-1000|1800> [--now <ISO>] [--lock-dir <dir>]',
+    't3 digest-finalize --instance <root> --slot <YYYYMMDD-1000|1800> --status delivered|awaiting_readback|cancelled [--published-at <ISO>] [--reconciled-unsent-web] [--reconciled-unsent-chat] [--note <text>]',
     't3 detach-runtime --instance <root> --file <native-human-proof operation.json>'
   ],execution:'T3 native tools',local_scheduler:false});
 }

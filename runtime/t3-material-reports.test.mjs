@@ -292,3 +292,260 @@ test('missing, invalid or ID-only context does not hide an otherwise valid repor
   assert.equal(visibleReports(project,store).length,2);
   assert(visibleReports(project,store).every(r=>!r.report_context));
 });
+
+import {DatabaseSync} from 'node:sqlite';
+import {checkWebCards} from '../t3/web-card-intake.mjs';
+import {reportScope} from '../command-center/material-reports.mjs';
+
+test('schema migration adds history_only column to pre-existing state.sqlite', t=>{
+  const root = mkdtempSync(join(tmpdir(),'material-reports-mig-'));
+  const dbPath = join(root,'state.sqlite');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const legacyDb = new DatabaseSync(dbPath);
+  legacyDb.exec(`CREATE TABLE material_reports (
+    scope TEXT NOT NULL, event_key TEXT NOT NULL, id TEXT NOT NULL UNIQUE,
+    revision TEXT NOT NULL, explicit INTEGER NOT NULL, source_json TEXT,
+    received_at INTEGER NOT NULL, read_at INTEGER, PRIMARY KEY(scope,event_key)
+  );`);
+  legacyDb.close();
+  const store = new CommandCenterStore(dbPath);
+  t.after(()=>store.close());
+  const cols = store.db.prepare('PRAGMA table_info(material_reports)').all().map(c=>c.name);
+  assert(cols.includes('history_only'));
+});
+
+for (const host of ['local','ssh']) test(host+' history_only archive, malformed archive protection, draft rejection and dual-client counterexample', async t=>{
+  const {project,store,save} = fixture(t);
+  const root = project.instance_dir;
+  writeFileSync(join(root,'config.json'),JSON.stringify({projects:[project]}));
+  const runSsh = async(args,input)=>{
+    const source = args.at(-1).match(/b64decode\('([^']+)'\)/)[1];
+    return {stdout:execFileSync('python3',['-c',Buffer.from(source,'base64').toString()],{input,encoding:'utf8'})};
+  };
+  const syncInbox = async inbox => {
+    save(inbox);
+    const synced = host==='local' ? syncLocalProject(project)
+      : (await syncSshHostProjects('fixture',[project],{runSsh})).get(project.id);
+    assert.equal(synced.ok,true);
+    store.saveProjectSnapshot(project.id,synced);
+  };
+  const checkReportCli = r => JSON.parse(execFileSync(process.execPath,[
+    fileURLToPath(new URL('../command-center/check-report.mjs',import.meta.url)),project.id,root],
+    {input:JSON.stringify(r),encoding:'utf8'}));
+
+  // Start with active unread explicit report + legacy explicit=0 report + sibling S
+  const activeCard = {...publication,event_key:'active:1',title:'Active card'};
+  const archiveCard = {...publication,event_key:'archive:1',title:'Archived card'};
+  const siblingCard = {...publication,event_key:'sibling:1',title:'Sibling card'};
+  const legacyRow = {...result,event_key:'legacy:1',title:'Legacy explicit=0 card'};
+  await syncInbox({recent_completions:[legacyRow],web_reports:[activeCard,archiveCard,siblingCard]});
+  assert.equal(visibleReports(project,store).length,4);
+
+  // Mark archiveCard read once to test read_at preservation under malformed archive
+  const archiveVis = visibleReports(project,store).find(r=>r.title==='Archived card');
+  assert(markReportRead([project],store,archiveVis.id));
+  const origReadAt = visibleReports(project,store,{history:true}).find(r=>r.id===archiveVis.id).read_at;
+  assert(origReadAt > 0);
+
+  // Test all malformed archive shapes fail closed without wiping existing row or blocking valid sibling suppression
+  const badDraft = {...archiveCard,history_only:true,draft:'test'};
+  assert.equal(checkWebCards({open_decisions:[],pending_completions:[],active_batch:[]},
+    {open_decisions:[],pending_completions:[],active_batch:[],web_reports:[badDraft]}).report.ok,false);
+  assert.throws(()=>checkReportCli(badDraft));
+
+  for (const badRows of [
+    [{event_key:archiveCard.event_key,web_report:false,history_only:true}],
+    [{...archiveCard,history_only:'true'}],
+    [archiveCard,{...archiveCard,history_only:true}],
+    [badDraft]
+  ]) {
+    await syncInbox({web_reports:[...badRows,{event_key:siblingCard.event_key,web_report:false}]});
+    assert.equal(store.getProjectOverviewRow(project.id).inbox.report_error,'invalid_web_reports');
+    assert.deepEqual(visibleReports(project,store,{history:true}),[]);
+  }
+
+  // Repair archiveCard and archive legacyRow via explicit history_only: true
+  const validArchive = {...archiveCard,history_only:true};
+  const validLegacyArchive = {...publication,event_key:legacyRow.event_key,title:legacyRow.title,
+    tldr:legacyRow.summary,received_at:legacyRow.received_at,history_only:true};
+  const unreadArchive = {...publication,event_key:'archive:unread',title:'Unread archived card',history_only:true};
+  await syncInbox({recent_completions:[legacyRow],web_reports:[activeCard,validArchive,validLegacyArchive,unreadArchive]});
+  assert.equal(store.getProjectOverviewRow(project.id).inbox.report_error,undefined);
+
+  // Sibling S was durably suppressed even during malformed batch
+  const allHist = visibleReports(project,store,{history:true,includeArchive:true});
+  assert.equal(allHist.some(r=>r.title==='Sibling card'),false);
+  // archiveCard kept its original read_at!
+  const repaired = allHist.find(r=>r.title==='Archived card');
+  assert.equal(repaired.read_at,origReadAt);
+  assert.equal(repaired.history_only,true);
+  // check-report.mjs accepts valid history_only: true
+  assert.equal(checkReportCli(validArchive).ok,true);
+
+  // Legacy explicit=0 overridden to history_only=1 with read_at=null; zero active unread bounce-back
+  const legacyAfter = allHist.find(r=>r.title==='Legacy explicit=0 card');
+  assert.equal(legacyAfter.history_only,true);
+  assert.equal(legacyAfter.read_at,null);
+  assert.equal(visibleReports(project,store).length,1);
+  assert.equal(visibleReports(project,store)[0].title,'Active card');
+
+  // Legacy recent_completions with history_only: true CANNOT archive
+  const legacyAttempt = {...result,event_key:'legacy:no-archive',title:'Cannot archive via legacy',history_only:true};
+  await syncInbox({recent_completions:[legacyAttempt],web_reports:[activeCard,validArchive,validLegacyArchive,unreadArchive]});
+  const legacyNoArch = visibleReports(project,store).find(r=>r.title==='Cannot archive via legacy');
+  assert(legacyNoArch);
+  assert.equal(legacyNoArch.history_only,false);
+
+  // Dual-client HTTP counterexample + POST /read 404 on history_only=1
+  const server=createCommandCenterServer({host:'127.0.0.1',port:0,projects:[project],store});
+  const base='http://127.0.0.1:'+(await server.start()).port;
+  t.after(()=>server.stop());
+  store.setPassword('fixture-only-password');
+  const login=await fetch(base+'/api/auth/login',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},
+    body:JSON.stringify({password:'fixture-only-password'})});
+  const headers={Origin:base,Cookie:login.headers.get('set-cookie').split(';')[0],'X-CC-CSRF':(await login.json()).csrf_token};
+
+  // Pre-deployment client (?report_history=1 WITHOUT report_archive=1): NEVER sees history_only=1, read_at=null rows!
+  const staleHistory = await (await fetch(base+'/api/overview?report_history=1',{headers})).json();
+  const staleOldUnreadCount = staleHistory.reports.filter(r=>r.read_at==null).length;
+  assert.equal(staleOldUnreadCount,2); // activeCard + legacyAttempt ONLY; zero archived leaks!
+  assert.equal(staleHistory.reports.some(r=>r.title==='Unread archived card'),false);
+  assert.equal(staleHistory.reports.some(r=>r.title==='Legacy explicit=0 card'),false);
+  // Pre-deployment client still sees already-read archived row in history
+  assert.equal(staleHistory.reports.some(r=>r.title==='Archived card'),true);
+
+  // Upgraded client (?report_history=1&report_archive=1): sees ALL archived rows with history_only=true, read_at=null
+  const isUnreadReport = r => r.read_at == null && !r.history_only;
+  const upgradedHistory = await (await fetch(base+'/api/overview?report_history=1&report_archive=1',{headers})).json();
+  assert.equal(upgradedHistory.reports.filter(isUnreadReport).length,2);
+  const unreadArchRow = upgradedHistory.reports.find(r=>r.title==='Unread archived card');
+  assert(unreadArchRow);
+  assert.equal(unreadArchRow.history_only,true);
+  assert.equal(unreadArchRow.read_at,null);
+
+  // Counterexample flow: 打开历史 -> 切回全部 (/api/overview) -> 再同步
+  const backToAll = await (await fetch(base+'/api/overview',{headers})).json();
+  assert.equal(backToAll.reports.length,2);
+  assert(backToAll.reports.every(isUnreadReport));
+  await syncInbox({recent_completions:[legacyAttempt],web_reports:[activeCard,validArchive,validLegacyArchive,unreadArchive]});
+  const afterResync = await (await fetch(base+'/api/overview',{headers})).json();
+  assert.equal(afterResync.reports.length,2);
+  assert(afterResync.reports.every(isUnreadReport));
+
+  // POST /api/reports/:id/read on history_only=1 returns 404 and keeps read_at=null
+  const readResp = await fetch(base+'/api/reports/'+unreadArchRow.id+'/read',{method:'POST',headers});
+  assert.equal(readResp.status,404);
+  const recheck = await (await fetch(base+'/api/overview?report_history=1&report_archive=1',{headers})).json();
+  assert.equal(recheck.reports.find(r=>r.id===unreadArchRow.id).read_at,null);
+});
+
+test('malformed archive + legacy reclassification + repair preserves explicit=0 read_at (never 123 -> NULL -> NULL)', t=>{
+  const {project,store,save} = fixture(t);
+  const sync = inbox => {
+    save(inbox);
+    store.saveProjectSnapshot(project.id,syncLocalProject(project));
+  };
+  const K = {...result,event_key:'legacy:K',title:'Legacy K'};
+  const S = {...publication,event_key:'sibling:S',title:'Sibling S'};
+  sync({recent_completions:[K],web_reports:[S]});
+  const visK = visibleReports(project,store).find(r=>r.title==='Legacy K');
+  assert(markReportRead([project],store,visK.id));
+  const readAtK = visibleReports(project,store,{history:true}).find(r=>r.id===visK.id).read_at;
+  assert(readAtK > 0);
+
+  // Sync malformed archive for K alongside legacy quiet:true reclassification AND valid suppression for S
+  const badArchiveK = {...publication,event_key:K.event_key,title:K.title,tldr:K.summary,
+    received_at:K.received_at,history_only:'true'};
+  sync({recent_completions:[{...K,quiet:true}],web_reports:[badArchiveK,{event_key:S.event_key,web_report:false}]});
+  assert.equal(store.getProjectOverviewRow(project.id).inbox.report_error,'invalid_web_reports');
+
+  // Verify raw SQLite row for K still has source_json AND read_at intact, while S is withdrawn
+  const scope = reportScope(project.id,store.getProjectPolicy(project.id));
+  const rawK = store.db.prepare('SELECT source_json,read_at FROM material_reports WHERE scope=? AND event_key=?').get(scope,K.event_key);
+  assert(rawK.source_json);
+  assert.equal(rawK.read_at,readAtK);
+  const rawS = store.db.prepare('SELECT source_json FROM material_reports WHERE scope=? AND event_key=?').get(scope,S.event_key);
+  assert.equal(rawS.source_json,null);
+
+  // Repair history_only: 'true' -> true while legacy quiet:true is STILL present -> read_at MUST survive!
+  const goodArchiveK = {...badArchiveK,history_only:true};
+  sync({recent_completions:[{...K,quiet:true}],web_reports:[goodArchiveK]});
+  assert.equal(store.getProjectOverviewRow(project.id).inbox.report_error,undefined);
+  const hist = visibleReports(project,store,{history:true,includeArchive:true});
+  assert.equal(hist.length,1);
+  assert.equal(hist[0].title,'Legacy K');
+  assert.equal(hist[0].history_only,true);
+  assert.equal(hist[0].read_at,readAtK);
+});
+
+test('preserve_read_revision and concurrent read+archive interleaving satisfy exact set identity', t=>{
+  const {project,store,save} = fixture(t);
+  const sync = inbox => {
+    save(inbox);
+    store.saveProjectSnapshot(project.id,syncLocalProject(project));
+  };
+  const c1 = {...publication,event_key:'consolidate:1',title:'Consolidation target'};
+  const k1 = {...publication,event_key:'arch:1',title:'Archive 1'};
+  const k2 = {...publication,event_key:'arch:2',title:'Archive 2'};
+  const keep = {...publication,event_key:'keep:1',title:'Keep active'};
+  sync({web_reports:[c1,k1,k2,keep]});
+
+  const scope = reportScope(project.id,store.getProjectPolicy(project.id));
+  const sqlUnreadKeys = () => new Set(
+    store.db.prepare('SELECT event_key FROM material_reports WHERE scope=? AND source_json IS NOT NULL AND read_at IS NULL AND history_only=0')
+      .all(scope).map(r=>r.event_key)
+  );
+  const visUnreadKeys = () => {
+    const byId = new Map(store.db.prepare('SELECT id,event_key FROM material_reports WHERE scope=?').all(scope).map(r=>[r.id,r.event_key]));
+    return new Set(visibleReports(project,store).map(r=>byId.get(r.id)));
+  };
+
+  // Capture U_pre baseline
+  const U_pre_sql = sqlUnreadKeys();
+  const U_pre_vis = visUnreadKeys();
+  assert.deepEqual(U_pre_sql,new Set(['consolidate:1','arch:1','arch:2','keep:1']));
+  assert.deepEqual(U_pre_vis,U_pre_sql);
+
+  // Capture old revision of consolidation target before user reads it
+  const oldRev = store.db.prepare('SELECT revision FROM material_reports WHERE scope=? AND event_key=?').get(scope,'consolidate:1').revision;
+
+  // Concurrent user reads between baseline capture and migration sync:
+  // user reads BOTH consolidate:1 AND arch:1 (so arch:1 ∈ A ∩ R_mid!)
+  const visNow = visibleReports(project,store);
+  assert(markReportRead([project],store,visNow.find(r=>r.title==='Consolidation target').id));
+  assert(markReportRead([project],store,visNow.find(r=>r.title==='Archive 1').id));
+  const readAtC1 = store.db.prepare('SELECT read_at FROM material_reports WHERE scope=? AND event_key=?').get(scope,'consolidate:1').read_at;
+  const readAtK1 = store.db.prepare('SELECT read_at FROM material_reports WHERE scope=? AND event_key=?').get(scope,'arch:1').read_at;
+
+  // Migration arrives: consolidates c1 with preserve_read_revision, archives k1 & k2, plus new arrival N_mid
+  const c1Folded = {...c1,summary:'Consolidated 3 -> 1 summary',preserve_read_revision:oldRev};
+  const newArrival = {...publication,event_key:'new:mid',title:'Concurrent arrival'};
+  sync({web_reports:[c1Folded,{...k1,history_only:true},{...k2,history_only:true},keep,newArrival]});
+
+  // Verify exact set identity U_post == (U_pre \ (A ∪ R_mid)) ∪ N_mid on BOTH SQLite and visibleReports
+  const A = new Set(['arch:1','arch:2']);
+  const R_mid = new Set(['consolidate:1','arch:1']);
+  const N_mid = new Set(['new:mid']);
+  const expected = new Set([...[...U_pre_sql].filter(k=>!A.has(k) && !R_mid.has(k)), ...N_mid]);
+  assert.deepEqual(expected,new Set(['keep:1','new:mid']));
+  assert.deepEqual(sqlUnreadKeys(),expected);
+  assert.deepEqual(visUnreadKeys(),expected);
+
+  // c1 kept its real read_at despite consolidated summary text
+  const rowC1 = store.db.prepare('SELECT read_at,history_only FROM material_reports WHERE scope=? AND event_key=?').get(scope,'consolidate:1');
+  assert.equal(rowC1.read_at,readAtC1);
+  assert.equal(rowC1.history_only,0);
+  // k1 ∈ A ∩ R_mid retained real read_at AND history_only=1
+  const rowK1 = store.db.prepare('SELECT read_at,history_only FROM material_reports WHERE scope=? AND event_key=?').get(scope,'arch:1');
+  assert.equal(rowK1.read_at,readAtK1);
+  assert.equal(rowK1.history_only,1);
+  // k2 ∈ A \ R_mid has history_only=1 AND read_at=null (zero forged read!)
+  const rowK2 = store.db.prepare('SELECT read_at,history_only FROM material_reports WHERE scope=? AND event_key=?').get(scope,'arch:2');
+  assert.equal(rowK2.read_at,null);
+  assert.equal(rowK2.history_only,1);
+
+  // Future substantive update to c1 without matching preserve_read_revision surfaces as unread again
+  sync({web_reports:[{...c1,summary:'Brand new follow-up update'}]});
+  const rowC1After = store.db.prepare('SELECT read_at FROM material_reports WHERE scope=? AND event_key=?').get(scope,'consolidate:1');
+  assert.equal(rowC1After.read_at,null);
+});

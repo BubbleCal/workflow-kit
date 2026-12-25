@@ -277,6 +277,8 @@ function showAppShell() {
   $('app-shell').classList.remove('hidden');
 }
 
+const isUnreadReport = r => r.read_at == null && !r.history_only;
+
 let overviewSeq = 0;
 async function loadOverview({forceDashboards = false} = {}) {
   const seq = ++overviewSeq;
@@ -285,7 +287,7 @@ async function loadOverview({forceDashboards = false} = {}) {
   let data;
   try {
     data = await api(history ? '/api/overview?progress_history=1' :
-      reportHistory ? '/api/overview?report_history=1' : '/api/overview');
+      reportHistory ? '/api/overview?report_history=1&report_archive=1' : '/api/overview');
   } catch (err) {
     if (seq === overviewSeq) {
       const anchors = captureDecisionView();
@@ -438,7 +440,7 @@ function updateDecisionsBadge() {
   const count = state.selectedProject === 'all'
     ? state.allDecisions.length
     : state.allDecisions.filter(c => c.project_id === state.selectedProject).length;
-  const unread = state.reports.filter(r=>r.read_at==null).length + state.answers.length + (state.progress?.answers.filter(r => !r.read_at).length || 0);
+  const unread = state.reports.filter(isUnreadReport).length + state.answers.length + (state.progress?.answers.filter(r => !r.read_at).length || 0);
   const tab = $('answers-count');
   if (tab) {
     tab.classList.toggle('hidden', !unread);
@@ -856,7 +858,7 @@ async function switchTab(tabName) {
 function renderNav() {
   const nav = $('project-nav');
   nav.innerHTML = '';
-  const reports = state.reports.filter(r=>r.read_at==null);
+  const reports = state.reports.filter(isUnreadReport);
   const totalPending = state.allDecisions.length + reports.length;
   const countFor = p => p.pending_count + reports.filter(r=>r.project_id===p.id).length;
   nav.appendChild(el('button', {
@@ -1478,9 +1480,11 @@ function reportCard(r) {
   const rest = lead ? tokens.slice(1) : tokens;
   if (rest.length) details.push(markdown(rest));
   for (const chart of r.charts) details.push(reportChart(chart));
+  const unreadReport = isUnreadReport(r);
+  const reportBadgeText = unreadReport ? '未读汇报' : (r.read_at != null ? '已读汇报' : '历史归档');
   return el('article',{class:'card report-item','data-report-id':r.id},[
     el('div',{class:'card-badges report-meta'},[
-      el('span',{class:r.read_at == null ? 'badge tone-accent' : '',text:r.read_at == null ? '未读汇报' : '已读汇报'}),
+      el('span',{class:unreadReport ? 'badge tone-accent' : '',text:reportBadgeText}),
       el('span',{text:project?.name || r.project_id}),
       context && refs.length ? el('span',{class:'report-refs',text:refs.join(' · ')}) : null,
       el('time',{text:dashboardTime(r.received_at)})
@@ -1495,7 +1499,7 @@ function reportCard(r) {
     ]) : null,
     details.length ? replyDisclosure('report:'+r.id,el('summary',{text:r.charts.length ?
       '查看详情 · '+r.charts.length+' 张图' : '查看详情'}),details,Boolean(state.search.trim())) : null,
-    r.read_at == null ? el('button',{type:'button',class:'btn ghost report-read',text:'标为已读',onclick:async e=>{
+    unreadReport ? el('button',{type:'button',class:'btn ghost report-read',text:'标为已读',onclick:async e=>{
       const button=e.currentTarget;
       button.disabled=true;
       try {
@@ -1521,11 +1525,11 @@ function showReports(allProjects=false) {
 function renderReports(content, scoped) {
   const history=state.decisionFilter==='reports';
   const query=searchText(state.search.trim());
-  const matching=scoped.filter(r=>(history || r.read_at==null) &&
+  const matching=scoped.filter(r=>(history || isUnreadReport(r)) &&
     (!query || [r.report_context?.subject,r.report_context?.background,r.title,r.task_id,r.tldr,r.summary,r.next_action,...r.charts.map(c=>c.title)]
       .some(s=>searchText(s).includes(query))));
-  const globalUnread=state.reports.filter(r=>r.read_at==null).length;
-  if (globalUnread>scoped.filter(r=>r.read_at==null).length ||
+  const globalUnread=state.reports.filter(isUnreadReport).length;
+  if (globalUnread>scoped.filter(isUnreadReport).length ||
       (globalUnread && !history && state.decisionFilter!=='all')) {
     content.appendChild(el('button',{class:'btn answer-notice',type:'button','data-report':'notice',
       text:'全部项目有 '+globalUnread+' 条未读汇报 · 查看',onclick:()=>showReports(true)}));
@@ -3051,7 +3055,7 @@ function renderMain(anchors = null) {
     if (proj.hub_link) meta.appendChild(el('a', {href: proj.hub_link, text: '打开 Hub ↗'}));
     if (proj.side_chat_link) meta.appendChild(el('a', {href: proj.side_chat_link, text: `${proj.side_chat_name} ↗`}));
   } else {
-    const reportCount=state.reports.filter(r=>r.read_at==null).length;
+    const reportCount=state.reports.filter(isUnreadReport).length;
     meta.appendChild(el('span', {text: `共 ${state.projects.length} 个项目 · ${state.allDecisions.length} 项待决`+
       (reportCount ? ` · ${reportCount} 条未读汇报` : '')}));
   }
@@ -3111,7 +3115,7 @@ function renderMain(anchors = null) {
       ? ossQueue(list,state.ossRepo,state.decisionFilter,isHistory ? ()=>true : matchesDecision) : null;
     if (byRepo) list = byRepo.scoped;
     const reports=state.reports.filter(r=>!proj || r.project_id===proj.id);
-    const reportCount=reports.filter(r=>r.read_at==null).length;
+    const reportCount=reports.filter(isUnreadReport).length;
     const allReplies = [...state.answers, ...(state.progress?.answers || [])];
     const unread = allReplies.filter(r => !r.read_at && (!proj || r.project_id === proj.id));
     const progressUnread = unread.filter(r=>r.chat_link);
