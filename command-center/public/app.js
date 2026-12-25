@@ -1,4 +1,4 @@
-import {restoreDecisionSelection, decisionVersion, reconcileRows, inDecisionStatus, ossQueue, nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
+import {restoreDecisionSelection, decisionVersion, reconcileRows, inDecisionStatus, ossRepository, ossQueue, nudgeBlockLabel, noteIsQuestion, nudgeErrorStatus, nudgeSkipReason, mobileColumns, projectSnapshot, queueScope, queueTotal, initialSession, textRenderer, cardKey, releasePosting, submissionUncertain} from './dashboard.js';
 
 // Upgrade only visible message text when Markdown arrives after the first render.
 let {blocks, markdown, plainMarkdown, replySections} = textRenderer;
@@ -22,6 +22,7 @@ const state = {
   answers: [],
   reports: [],
   answerHistory: null,
+  answerScope: null,
   replyDisclosure: new Map(),
   progress: null,
   asking: new Set(),
@@ -260,6 +261,7 @@ function showAuthGate() {
   state.answers = [];
   state.ossRepo = '';
   state.answerHistory = null;
+  state.answerScope = null;
   state.replyDisclosure.clear();
   closeMobileSidebar();
   closeDrawer();
@@ -288,7 +290,17 @@ async function loadOverview({forceDashboards = false} = {}) {
     if (seq === overviewSeq) {
       const anchors = captureDecisionView();
       clearProgress();
-      restoreDecisionView(anchors);
+      // An unsuccessful refresh also invalidates cached native data off-tab.
+      state.answers = state.answers.filter(r=>r.source!=='hub');
+      state.answerHistory = null;
+      for (const card of state.allDecisions) {
+        card.replies = (card.replies || []).filter(r=>r.source!=='hub');
+        delete card.prior_reply_count;
+      }
+      updateDecisionsBadge();
+      if (anchors && !$('app-shell').classList.contains('hidden')) {
+        renderMain(anchors);
+      }
     }
     throw err;
   }
@@ -307,6 +319,7 @@ async function loadOverview({forceDashboards = false} = {}) {
   }
   state.allDecisions = data.all_decisions || [];
   state.answers = data.answers || [];
+  state.answerHistory = data.answer_history ?? null;
   state.reports = data.reports || [];
   state.waitingSummary = data.waiting_summary ?? null;
   state.oauthConfigured = Boolean(data.oauth_configured);
@@ -431,8 +444,13 @@ function updateDecisionsBadge() {
     tab.classList.toggle('hidden', !unread);
     tab.textContent = unread ? `${formatBadgeCount(unread)} 未读` : '';
   }
-  if (count > 0 || unread) {
-    mBadge.textContent = formatBadgeCount(count + unread);
+  // A pending event already occupies one place in the feed. Only count
+  // additional, closed conversations once, regardless of the number of turns.
+  const pending = new Set(state.allDecisions.map(cardKey));
+  const closed = new Set(state.answers.map(cardKey).filter(key=>!pending.has(key)));
+  const extra = unread - state.answers.length + closed.size;
+  if (count > 0 || extra) {
+    mBadge.textContent = formatBadgeCount(count + extra);
     mBadge.className = 'mobile-tab-badge';
   } else {
     mBadge.className = 'mobile-tab-badge hidden';
@@ -769,6 +787,7 @@ function selectProject(projectId, {scrollTop = true, skipIfSame = false} = {}) {
   }
   const reselect = state.selectedProject === projectId;
   if (!reselect) state.ossRepo = '';
+  state.answerScope = null;
   state.selectedProject = projectId;
   state.waitingRequestSeq++;
   state.waitingLoading = state.waitingRefreshing = false;
@@ -822,7 +841,9 @@ async function switchTab(tabName) {
     $('mobile-project-strip').scrollLeft = 0;
   }
   window.scrollTo({top: 0, behavior: 'instant'});
-  if (state.activeTab === 'waiting') {
+  if (state.activeTab === 'decisions' && state.decisionFilter === 'answers') {
+    loadOverview().catch(()=>{});
+  } else if (state.activeTab === 'waiting') {
     loadWaiting({refresh: false}).catch(() => {});
   } else if (state.activeTab === 'dashboard') {
     preloadDashboards(true);
@@ -1020,11 +1041,10 @@ function clearProgress() {
 }
 
 function showProgressReplies() {
+  state.answerScope = null;
   state.decisionFilter = 'answers';
   state.search = '';
   switchTab('decisions');
-  loadAnswers();
-  loadOverview().catch(() => {});
 }
 
 async function askProgress(chat) {
@@ -1177,7 +1197,7 @@ function searchText(value) {
 
 function replyMatches(reply, query) {
   const {answer} = reply;
-  return [reply.event_key, reply.question, answer.title, answer.tldr, answer.details, answer.about_choice?.label]
+  return [reply.event_key, reply.presentation_digest, reply.question, answer.title, answer.tldr, answer.details, answer.about_choice?.label]
     .some(value => searchText(value).includes(query));
 }
 
@@ -1226,7 +1246,7 @@ function matchesDecision(c) {
   const q = searchText(state.search.trim());
   return !q || [c.title, c.tldr, c.task_id, c.event_key, c.sections, c.tables, c.source, c.options]
     .some(field => searchText(JSON.stringify(field ?? '')).includes(q)) ||
-    c.replies?.some(r => replyMatches(r, q));
+    (c.recheck && replyMatches(c.recheck,q)) || c.replies?.some(r => replyMatches(r, q));
 }
 
 function repoSelectionKeys() {
@@ -1269,28 +1289,134 @@ function eligibleSelections() {
   return {active,held,hidden};
 }
 
-function decisionReplies(card) {
-  const replies = card.replies || [];
-  const slot = el('div', {class: 'reply-slot', 'data-version': card.presentation_digest});
-  if (!replies.length) return slot;
-  const latest = replies[0];
-  const unread = replies.filter(r => r.read_at == null).length;
-  const heading = el('summary', {}, [
-    el('span', {class: 'reply-count', text: unread ? `追问回复 · ${unread} 条未读` : `追问回复 · ${replies.length} 条`}),
-    el('span', {class: 'reply-toggle'}),
-    el('span', {class: 'reply-preview', text: plainMarkdown(latest.answer.tldr)})
+function currentAnswerCard(reply) {
+  const card = state.allDecisions.find(c=>cardKey(c)===cardKey(reply));
+  if (!card || !card.presentation_digest || card.presentation_digest!==reply.presentation_digest ||
+      (reply.owner_thread_id && reply.owner_thread_id!==card.owner_thread_id)) return null;
+  if (reply.answer.kind==='decision_recheck' && card.recheck_id!==reply.submission_id+':'+reply.item_id) return null;
+  return card;
+}
+
+function markReplyButton(reply) {
+  if (reply.read_at != null) return null;
+  return el('button',{type:'button',class:'btn ghost reply-read',text:'标为已读',onclick:async e=>{
+    const button=e.currentTarget;
+    button.disabled=true;
+    try {
+      await api('/api/answers/'+encodeURIComponent(reply.item_id)+'/read',{method:'POST'});
+      await loadOverview();
+    } catch {
+      button.disabled=false;
+      showToast('无法确认已读状态，请刷新');
+    }
+  }});
+}
+
+function openAnswerSource(reply, ask) {
+  const source=currentAnswerCard(reply);
+  if (!source) return showToast('原卡已变化，请查看历史问答');
+  const key=cardKey(source);
+  if (ask) {
+    if (state.selections.has(key) || state.noteEdits.get(key)?.text || state.posting.has(key)) {
+      return showToast('原卡已有选择或备注，请先核对后再追问');
+    }
+    state.noteEdits.set(key,{digest:source.presentation_digest,mode:'question',text:'',parent:reply.item_id});
+  }
+  state.answerScope=null;
+  // An inline follow-up must keep the exact visible submission scope.
+  if (state.decisionFilter==='answers') {
+    state.decisionFilter='all';
+    state.search='';
+    if (state.ossRepo && state.selectedProject==='oss') state.ossRepo=ossRepository(source);
+  }
+  renderMain();
+  const node=[...$('content').querySelectorAll('.decision-card')].find(n=>n.dataset.key===key);
+  if (!node) return;
+  const target=ask ? node.querySelector('.card-note-input') : node.querySelector('.reply-slot');
+  (target || node).scrollIntoView({block:'center'});
+  if (ask) target?.focus({preventScroll:true});
+}
+
+function replyActions(reply) {
+  const source=currentAnswerCard(reply);
+  const canAsk=source && !source.read_only && !state.posting.has(cardKey(source)) &&
+    (!source.submission || ['conflict','failed_before_send'].includes(source.submission.status));
+  if (!canAsk && reply.read_at != null) return null;
+  return el('div',{class:'answer-actions'},[
+    canAsk ? el('button',{class:'btn ghost reply-ask',type:'button',text:'继续追问',
+      onclick:()=>openAnswerSource(reply,true)}) : null,
+    markReplyButton(reply)
   ]);
-  const query = searchText(state.search.trim());
-  const id = JSON.stringify([card.project_id, card.event_key, card.presentation_digest, query]);
-  slot.appendChild(replyDisclosure(id, heading, replies.map(r => el('section', {class: 'reply-exchange'}, [
-    el('time', {text: dashboardTime(r.answered_at) + (r.read_at == null ? ' · 未读' : '')}),
-    r.answer.kind==='decision_recheck' ? el('small',{class:'answer-status',text:'历史复核 · 上次选择未执行'}) : el('blockquote', {text: r.question}),
-    r.answer.about_choice ? el('small', {text: `关于选项 ${r.answer.about_choice.num} · ${r.answer.about_choice.label}`}) : null,
-    markdown(r.answer.tldr, 'answer-lead'),
-    answerBody(r, 'inline')
-  ])), Boolean(query && replies.some(r => replyMatches(r, query)))));
+}
+
+function exchange(reply, family, location) {
+  const check=reply.answer.kind==='decision_recheck';
+  const parent=family.find(r=>r.item_id===reply.parent_answer_id);
+  return el('section',{class:'reply-exchange','data-turn':reply.item_id},[
+    el('div',{class:'qa-meta'},[
+      el('strong',{text:check ? '决策复核' : '你的提问'}),
+      reply.read_at==null ? el('span',{class:'badge tone-accent',text:'未读'}) : null,
+      el('time',{text:dashboardTime(reply.answered_at)})
+    ]),
+    parent ? el('small',{class:'qa-parent',text:'接着上次回复 · '+parent.answer.tldr}) : null,
+    !check ? el('blockquote',{text:reply.question}) : null,
+    !check && reply.answer.about_choice ? el('small',{text:'关于选项 '+reply.answer.about_choice.num+' · '+reply.answer.about_choice.label}) : null,
+    check ? concernBody(reply) : markdown(reply.answer.tldr,'answer-lead'),
+    !check ? answerBody(reply,location) : null,
+    replyActions(reply)
+  ]);
+}
+
+function decisionReplies(card) {
+  const replies=card.replies || [];
+  const slot=el('div',{class:'reply-slot','data-version':card.presentation_digest});
+  if (replies.length) {
+    const [latest,...older]=replies;
+    const unread=replies.filter(r=>r.read_at==null).length;
+    const query=searchText(state.search.trim());
+    const id=JSON.stringify([card.project_id,card.event_key,card.presentation_digest,latest.item_id,query]);
+    const label=unread ? ' · '+unread+' 条未读' : '';
+    slot.appendChild(replyDisclosure(id,el('summary',{},[
+      el('span',{class:'reply-count',text:'原卡问答 · '+replies.length+' 轮'+label}),
+      el('span',{class:'reply-toggle'}),
+      el('span',{class:'reply-preview',text:plainMarkdown(latest.answer.tldr)})
+    ]),[
+      exchange(latest,replies,'inline'),
+      older.length ? replyDisclosure('older:'+id,el('summary',{text:'此前 '+older.length+' 轮问答'}),
+        older.map(r=>exchange(r,replies,'inline')),older.some(r=>r.read_at==null || (query && replyMatches(r,query)))) : null
+    ],true));
+  }
+  if (card.prior_reply_count) slot.appendChild(el('button',{class:'btn ghost qa-prior',type:'button',
+    text:'查看旧版问答 ('+card.prior_reply_count+')',onclick:()=>{
+      state.decisionFilter='answers';
+      state.answerScope=cardKey(card);
+      state.search='';
+      renderMain();
+      loadOverview().catch(()=>showToast('历史问答暂时无法加载'));
+      window.scrollTo({top:0,behavior:'instant'});
+    }}));
   return slot;
 }
+
+function answerGroup(family) {
+  const latest=family[0];
+  const source=state.allDecisions.find(c=>cardKey(c)===cardKey(latest));
+  const current=family.find(currentAnswerCard);
+  const version=latest.presentation_digest?.split(':').pop()?.slice(0,8);
+  const title=latest.answer.title || latest.event_key;
+  const project=state.projects.find(p=>p.id===latest.project_id);
+  return el('article',{'data-answer-id':latest.item_id,'data-source-version':latest.presentation_digest,class:'card answer-card qa-history'},[
+    el('div',{class:'card-badges'},[
+      el('span',{class:'badge tone-accent',text:current?'当前版本':source?'旧版问答':'已离开待决'}),
+      el('span',{text:project?.name || latest.project_id}),
+      el('small',{text:(version?'版本 '+version+' · ':'')+family.length+' 轮'})
+    ]),
+    el('h3',{class:'card-title',text:title}),
+    current ? el('button',{class:'btn ghost',type:'button',text:'查看原卡',onclick:()=>openAnswerSource(current,false)}) : null,
+    ...family.map(r=>exchange(r,family,'history'))
+  ]);
+}
+
 
 function reportChart(chart) {
   const plot = el('figure', {class:'report-chart'});
@@ -1417,71 +1543,6 @@ function renderReports(content, scoped) {
   content.appendChild(box);
 }
 
-function renderAnswerCard(reply) {
-  const {answer} = reply;
-  const source = state.allDecisions.find(c => cardKey(c) === cardKey(reply));
-  const check = answer.kind === 'decision_recheck';
-  const current = source && source.presentation_digest === reply.presentation_digest &&
-    (!check || source.recheck_id === reply.submission_id + ':' + reply.item_id);
-  const project = state.projects.find(p => p.id === reply.project_id);
-  const jump = (ask = false) => {
-    state.decisionFilter = 'all';
-    state.ossRepo = '';
-    state.search = '';
-    const key = cardKey(reply);
-    if (ask) {
-      if (state.selections.has(key) || state.noteEdits.get(key)?.text) {
-        showToast('原卡已有选择或备注，请先核对后再追问');
-        return;
-      }
-      state.noteEdits.set(key, {digest: reply.presentation_digest, mode: 'question', text: '', parent: reply.item_id});
-    }
-    renderMain();
-    const node = [...$('content').querySelectorAll('.decision-card')].find(n => n.dataset.key === key);
-    if (!node) return;
-    node.scrollIntoView({block: 'center'});
-    if (ask) node.querySelector('.card-note-input')?.focus({preventScroll: true});
-  };
-  return el('article', {'data-answer-id':reply.item_id,'data-source-version':reply.presentation_digest,class: 'card answer-card' + (check ? ' recheck-card' : '')}, [
-    el('div', {class: 'card-badges'}, [
-      check ? el('span', {class:'badge tone-warning',text:current ? '请再确认 · 未执行' : '历史复核'})
-        : el('span', {class: 'badge tone-accent', text: reply.read_at ? '提问回复' : '新回复'}),
-      el('span', {text: project?.name || reply.project_id}),
-      el('time', {text: dashboardTime(reply.answered_at)})
-    ]),
-    el('h3', {class: 'card-title', text: answer.title}),
-    check ? concernBody(reply) : el('blockquote', {text: reply.question}),
-    !check && answer.about_choice ? el('small', {text: `关于选项 ${answer.about_choice.num} · ${answer.about_choice.label}`}) : null,
-    check ? null : markdown(answer.tldr, 'answer-lead'),
-    check ? null : answerBody(reply, 'standalone'),
-    !current ? el('p', {class: 'answer-status', text: source ? '原卡已有更新，请以新版本为准。' : '原事项已离开待决队列。'}) : null,
-    el('div', {class: 'answer-actions'}, [
-      current && !source.read_only && (!source.submission || ['conflict','failed_before_send'].includes(source.submission.status))
-        ? el('button', {class: 'btn primary', type: 'button', text: '继续追问', onclick: () => jump(true)}) : null,
-      current ? el('button', {class: 'btn ghost', type: 'button', text: check ? '回原卡重新选择' : '查看原卡', onclick: () => jump()}) : null,
-      !reply.read_at ? el('button', {
-        type: 'button', class: 'btn ghost', text: '标为已读',
-        onclick: async e => {
-          e.currentTarget.disabled = true;
-          try {
-            await api(`/api/answers/${encodeURIComponent(reply.item_id)}/read`, {method: 'POST'});
-            state.answerHistory = null;
-            await loadOverview();
-            if (state.decisionFilter === 'answers') await loadAnswers();
-          } catch (err) { showToast(`已读状态更新失败：${err.message}`); renderMain(); }
-        }
-      }) : null
-    ])
-  ]);
-}
-
-async function loadAnswers() {
-  try {
-    state.answerHistory = (await api('/api/answers')).answers || [];
-    if (state.activeTab === 'decisions' && state.decisionFilter === 'answers') renderMain(captureDecisionView());
-  } catch (err) { showToast(`加载历史回复失败：${err.message}`); }
-}
-
 function renderDecisionCard(card) {
   const key = cardKey(card);
   const currentSelection = () => {
@@ -1564,7 +1625,7 @@ function renderDecisionCard(card) {
 
   // A waiting receipt should not push the next decision off a phone screen.
   // Unknown outcomes and cards with replies always retain their full controls.
-  if (isLocked && sub.status !== 'unknown' && !isExpanded && !card.replies?.length) {
+  if (isLocked && sub.status !== 'unknown' && !isExpanded && !card.replies?.length && !card.recheck && !card.prior_reply_count) {
     return el('article', {class: 'card decision-card queued-row', 'data-key': key}, [
       el('button', {type:'button', class:'queued-toggle', 'aria-expanded':'false', onclick:toggleExpand}, [
         el('span', {class:'badge tone-info', text:queueLabel || (asking ? '等待回复' : '等待回执')}),
@@ -1730,7 +1791,9 @@ function renderDecisionCard(card) {
     decisionReplies(card),
     card.recheck_id ? el('section',{class:'decision-concern'},[
       el('span',{class:'badge tone-warning',text:isLocked ? '复核中的事项' : '请再确认 · 上次选择未执行'}),
-      card.recheck ? concernBody(card.recheck) : el('p',{text:'正在同步复核依据，请稍后刷新。'})
+      card.recheck && card.recheck.read_at==null ? el('span',{class:'badge tone-accent',text:'未读'}) : null,
+      card.recheck ? concernBody(card.recheck) : el('p',{text:'正在同步复核依据，请稍后刷新。'}),
+      card.recheck ? replyActions(card.recheck) : null
     ]) : null,
     el('div', {class: 'card-options'}, optNodes),
     canPick && card.recheck ? el('label',{class:'concern-ack',hidden:!sel || noteIsQuestion(sel.note,sel.note_mode)},[
@@ -1758,6 +1821,10 @@ function renderDecisionCard(card) {
         el('option', {value: 'instruction', text: '按指令'})
       ]);
       mode.value = sel?.note_mode || savedNote?.mode || 'auto';
+      if (savedNote?.parent) {
+        mode.value='question';
+        mode.disabled=true;
+      }
       const hint = el('small', {class: 'note-hint', 'aria-live': 'polite'});
       const describe = () => {
         const question = noteIsQuestion(noteInput.value, mode.value);
@@ -1775,7 +1842,7 @@ function renderDecisionCard(card) {
         type: 'text',
         'aria-label': '备注或提问',
         onfocus: revealFocusedNote,
-        placeholder: '写下问题、指令或限制条件',
+        placeholder: savedNote?.parent ? '继续追问，不执行选项' : '写下问题、指令或限制条件',
         oninput: e => {
           const liveCard = state.allDecisions.find(c => cardKey(c) === key);
           if (!liveCard || liveCard.read_only || liveCard.presentation_digest !== card.presentation_digest) {
@@ -1839,7 +1906,14 @@ function renderDecisionCard(card) {
       };
       // Include hint height in the very first layout measurement.
       describeNote = describe;
-      return el('div', {class: 'card-note-row'}, [mode, noteInput, hint]);
+      return el('div', {class: 'card-note-row'}, [mode, noteInput, hint,
+        savedNote?.parent ? el('button',{type:'button',class:'btn ghost qa-cancel',text:'退出追问',onclick:()=>{
+          if (noteInput.value.trim()) return showToast('请先清空追问内容');
+          state.noteEdits.delete(key);
+          if (state.selections.get(key)?.parent_answer_id) state.selections.delete(key);
+          renderMain();
+        }}) : null
+      ]);
     })() : null,
     el('div', {class: 'card-controls', style: 'margin-top:10px'}, [
       el('div', {class: 'card-links'}, links),
@@ -3040,10 +3114,12 @@ function renderMain(anchors = null) {
     const reportCount=reports.filter(r=>r.read_at==null).length;
     const allReplies = [...state.answers, ...(state.progress?.answers || [])];
     const unread = allReplies.filter(r => !r.read_at && (!proj || r.project_id === proj.id));
+    const progressUnread = unread.filter(r=>r.chat_link);
+    const archivedUnread = unread.filter(r=>!r.chat_link && !currentAnswerCard(r));
     const filters = [
-      ['all', `全部 (${list.length+(state.ossRepo ? 0 : reportCount+unread.length)})`],
+      ['all', `全部 (${list.length+(state.ossRepo ? 0 : reportCount+progressUnread.length)})`],
       ['reports', reportCount ? `汇报 · ${reportCount} 未读` : '汇报'],
-      ['answers', unread.length ? `回复 · ${unread.length} 未读` : '回复'],
+      ['answers', unread.length ? `问答 · ${unread.length} 未读` : '问答历史'],
       ...[['submittable','可提交'], ['read_only','仅预览'], ['in_flight','处理中']].map(([id,label])=>
         [id, label+' ('+list.filter(c=>inDecisionStatus(c,id)).length+')'])
     ];
@@ -3053,9 +3129,10 @@ function renderMain(anchors = null) {
       text: label,
       onclick: () => {
         if (id==='reports') return showReports();
+        state.answerScope=null;
         state.decisionFilter = id;
         renderMain();
-        if (id === 'answers') { loadAnswers(); loadOverview().catch(() => {}); }
+        if (id === 'answers') { loadOverview().catch(() => {}); }
       }
     }))));
     const search = el('input', {
@@ -3076,28 +3153,44 @@ function renderMain(anchors = null) {
     const repoFiltered = byRepo && !isHistory && state.ossRepo;
     if (!repoFiltered) renderReports(content,reports);
     else if (reportCount || unread.length) content.appendChild(el('div',{class:'repo-notice',
-      text:'仓库仅筛选待决，未读消息请查看「汇报」和「回复」。'}));
+      text:'仓库仅筛选待决，其他未读消息请查看「汇报」和「问答」。'}));
     if (state.decisionFilter==='reports') return;
+    const qaGaps=state.projects.filter(p=>p.qa_error && (!proj || p.id===proj.id));
+    if (qaGaps.length) content.appendChild(el('p',{class:'answer-status',role:'status',
+      text:qaGaps.map(p=>p.name).join('、')+' 的原卡问答暂未同步，已有待决仍可查看。'}));
     const history = state.decisionFilter === 'answers';
     const unreadCount = allReplies.filter(r => !r.read_at).length;
     if (unreadCount > unread.length || (unread.length && !history && state.decisionFilter !== 'all')) {
-      content.appendChild(el('button', {class: 'btn answer-notice', type: 'button',
-        text: `全部项目有 ${unreadCount} 条新回复 · 查看`,
-        onclick: () => { state.decisionFilter = 'answers'; selectProject('all'); loadAnswers(); loadOverview().catch(() => {}); }}));
+      content.appendChild(el('button', {class:'btn answer-notice',type:'button',
+        text:`全部项目有 ${unreadCount} 条未读问答 · 查看`,
+        onclick:()=>{state.decisionFilter='answers';selectProject('all');loadOverview().catch(()=>{});}}));
+    } else if (!history && archivedUnread.length) {
+      content.appendChild(el('button',{class:'btn answer-notice',type:'button',
+        text:'历史版本有 '+archivedUnread.length+' 条未读 · 查看问答',onclick:showProgressReplies}));
     }
-    if (history || (state.decisionFilter === 'all' && !repoFiltered)) {
-      const replies = new Map(unread.map(r => [r.item_id, r]));
-      if (history) for (const r of [...(state.answerHistory || []), ...(state.progress?.answers || [])]) {
-        if ((!proj || proj.id === r.project_id) && !replies.has(r.item_id)) replies.set(r.item_id, r);
+    if (history) {
+      const query=searchText(state.search.trim());
+      if (state.answerScope) content.appendChild(el('button',{type:'button',class:'btn ghost',
+        text:'仅看此卡的问答 · 查看全部',onclick:()=>{state.answerScope=null;renderMain();}}));
+      const groups=new Map();
+      for (const r of [...(state.answerHistory ?? state.answers), ...(state.progress?.answers || [])]) {
+        if (proj && r.project_id!==proj.id) continue;
+        if (state.answerScope && (r.chat_link || cardKey(r)!==state.answerScope)) continue;
+        const key=JSON.stringify(r.chat_link ? ['chat',r.item_id] :
+          [r.project_id,r.event_key,r.presentation_digest,r.owner_thread_id]);
+        if (!groups.has(key)) groups.set(key,[]);
+        groups.get(key).push(r);
       }
-      const query = searchText(state.search.trim());
-      const matching = [...replies.values()].filter(r => !query || replyMatches(r, query));
-      matching.sort((a,b) => b.answered_at - a.answered_at);
-      for (const r of matching) content.appendChild(r.chat_link ? progressReplyCard(r) : renderAnswerCard(r));
-      if (history) {
-        if (!matching.length) content.appendChild(el('div', {class: 'empty-state', text: '暂无匹配的回复。'}));
-        return;
-      }
+      const matching=[...groups.values()].filter(group=>!query || group.some(r=>replyMatches(r,query)));
+      const hasUnread = turns=>turns.some(r=>r.read_at==null);
+      matching.sort((a,b)=>Number(hasUnread(b))-Number(hasUnread(a)) || b[0].answered_at-a[0].answered_at);
+      for (const group of matching) content.appendChild(group[0].chat_link ? progressReplyCard(group[0]) : answerGroup(group));
+      if (!matching.length) content.appendChild(el('div',{class:'empty-state',text:'暂无匹配的问答。'}));
+      return;
+    }
+    if (state.decisionFilter==='all' && !repoFiltered) {
+      const query=searchText(state.search.trim());
+      for (const r of progressUnread) if (!query || replyMatches(r,query)) content.appendChild(progressReplyCard(r));
     }
     list = byRepo ? byRepo.visible : list.filter(c=>inDecisionStatus(c,state.decisionFilter) && matchesDecision(c));
     if (list.length === 0 && byRepo && state.ossRepo) {

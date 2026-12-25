@@ -1,3 +1,4 @@
+import {nativeReplies} from './card-qa.mjs';
 import {visibleReports, markReportRead} from './material-reports.mjs';
 import {randomUUID, timingSafeEqual} from 'node:crypto';
 import {existsSync, readFileSync, statSync} from 'node:fs';
@@ -270,6 +271,11 @@ export function buildPendingCardsForProject(project, snapshot, activeItemsMap) {
 
 // Attach replies after classification. They are not part of the signed
 // question or its options, and must not follow a reused key to another version.
+function allReplies(project, store) {
+  return [...store.listAnswers(project.id,{includeRead:true}),...nativeReplies(project,store)]
+    .sort((a,b)=>b.answered_at-a.answered_at || a.item_id.localeCompare(b.item_id));
+}
+
 export function decisionFeed(project, snapshot, store) {
   const cards = buildPendingCardsForProject(project, snapshot, store.getActiveItemsMap(project.id));
   const byEvent = new Map();
@@ -278,9 +284,15 @@ export function decisionFeed(project, snapshot, store) {
     byEvent.set(card.event_key, card);
   }
   const unread = [];
-  for (const reply of store.listAnswers(project.id, {relatedTo: cards})) {
+  const history=allReplies(project,store);
+  for (const reply of history) {
     if (reply.read_at == null) unread.push(reply);
     const card = byEvent.get(reply.event_key);
+    if (card && (card.presentation_digest !== reply.presentation_digest ||
+        (reply.owner_thread_id && card.owner_thread_id !== reply.owner_thread_id))) {
+      card.prior_reply_count=(card.prior_reply_count || 0)+1;
+      continue;
+    }
     if (card?.presentation_digest && card.project_id === reply.project_id &&
         card.presentation_digest === reply.presentation_digest) {
       if (reply.answer.kind === 'decision_recheck' && card.recheck_id === reply.submission_id + ':' + reply.item_id) {
@@ -288,7 +300,7 @@ export function decisionFeed(project, snapshot, store) {
       } else card.replies.push(reply);
     }
   }
-  return {cards, unread};
+  return {cards, unread, history};
 }
 
 export function createCommandCenterServer({
@@ -545,12 +557,14 @@ export function createCommandCenterServer({
       const items = [];
       const allDecisions = [];
       const answers = [];
+      const historyRows = urlObj.searchParams.get('progress_history') === '1' ? [] : null;
       const reports = [];
       const history = urlObj.searchParams.get('report_history') === '1';
       for (const p of projects) {
         reports.push(...visibleReports(p,store,{history}));
         const snap = store.getProjectOverviewRow(p.id);
-        const {cards, unread} = decisionFeed(p, snap, store);
+        const {cards, unread, history: all} = decisionFeed(p, snap, store);
+        historyRows?.push(...all);
         allDecisions.push(...cards);
         answers.push(...unread);
         const submittableCount = cards.filter(c => !c.read_only && (!c.submission || ['conflict','failed_before_send'].includes(c.submission.status))).length;
@@ -562,6 +576,7 @@ export function createCommandCenterServer({
           side_chat_name: p.side_chat_group_name ?? `${p.name} Chats`,
           side_chat_link: p.environment_id && p.side_chat_thread_id ? `t3-thread://v2/${p.environment_id}/${p.side_chat_thread_id}` : null,
           report_error: snap?.inbox?.report_error ?? null,
+          qa_error: snap?.inbox?.qa_error ?? null,
           pending_count: cards.length,
           submittable_count: submittableCount,
           has_dashboard: Boolean(snap?.has_dashboard),
@@ -581,6 +596,7 @@ export function createCommandCenterServer({
         reports: reports.sort((a,b)=>b.received_at-a.received_at),
         progress: progress.view({history: urlObj.searchParams.get('progress_history') === '1'}),
         answers: answers.sort((a, b) => b.answered_at - a.answered_at),
+        ...(historyRows ? {answer_history:historyRows} : {}),
         waiting_summary: buildCompactWaitingSummary(projects, store)
       }, req);
       return;
@@ -722,7 +738,7 @@ export function createCommandCenterServer({
     }
 
     if (req.method === 'GET' && pathname === '/api/answers') {
-      const answers = projects.flatMap(p => store.listAnswers(p.id, {includeRead: true}));
+      const answers = projects.flatMap(p => allReplies(p,store));
       sendJson(res, 200, {answers: answers.sort((a, b) => b.answered_at - a.answered_at)}, req);
       return;
     }
@@ -736,7 +752,11 @@ export function createCommandCenterServer({
 
     const answerRead = pathname.match(/^\/api\/answers\/([^/]+)\/read$/);
     if (req.method === 'POST' && answerRead) {
-      const ok = store.markAnswerRead(decodeURIComponent(answerRead[1]));
+      const id = decodeURIComponent(answerRead[1]);
+      const ok = id.startsWith('hub-')
+        ? projects.some(p=>nativeReplies(p,store).some(r=>r.item_id===id)) &&
+          store.db.prepare('UPDATE hub_card_qa SET read_at=COALESCE(read_at,?) WHERE id=?').run(now(),id).changes===1
+        : store.markAnswerRead(id);
       sendJson(res, ok ? 200 : 404, {ok});
       return;
     }
@@ -825,6 +845,10 @@ export function createCommandCenterServer({
           continue;
         }
         const question = choiceNum === 'question' || noteIsQuestion(rawNote, sel.note_mode);
+        if (sel.parent_answer_id && !question) {
+          validationErrors.push({project_id:pid,event_key:ek,reason:'invalid_question_context'});
+          continue;
+        }
         const recheck = snap.web_state?.rechecks?.[recheckKey(ek, expectedDigest)];
         if (!question && (sel.recheck_id ?? null) !== (recheck?.id ?? null)) {
           validationErrors.push({project_id:pid,event_key:ek,reason:'decision_recheck_required'});
@@ -834,7 +858,8 @@ export function createCommandCenterServer({
         let opt, parent;
         if (question) {
           if (sel.parent_answer_id) {
-            parent = store.listAnswers(pid, {includeRead: true}).find(r => r.item_id === sel.parent_answer_id &&
+            parent = allReplies(p,store).find(r => r.item_id === sel.parent_answer_id &&
+              (!r.owner_thread_id || r.owner_thread_id===classified.routing.owner_thread_id) &&
               r.event_key === ek && r.presentation_digest === expectedDigest);
             if (!parent) {
               validationErrors.push({project_id: pid, event_key: ek, reason: 'invalid_question_context'});

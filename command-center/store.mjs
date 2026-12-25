@@ -1,3 +1,4 @@
+import {ingestPairs} from './card-qa.mjs';
 import {ingestReports} from './material-reports.mjs';
 import {createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
@@ -174,6 +175,14 @@ export class CommandCenterStore {
         read_at INTEGER,
         PRIMARY KEY(scope,event_key)
       );
+
+      CREATE TABLE IF NOT EXISTS hub_card_qa (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        source_json TEXT NOT NULL,
+        read_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS hub_card_qa_scope ON hub_card_qa(scope);
 
       CREATE TABLE IF NOT EXISTS web_answer_cards (
         item_id TEXT PRIMARY KEY REFERENCES web_submission_items(item_id) ON DELETE CASCADE,
@@ -426,7 +435,7 @@ export class CommandCenterStore {
     }
   }
 
-  saveProjectSnapshot(projectId, {inbox, webState, dashboard, policy, syncError = null, webStateSynced = false, syncSeq = null}) {
+  saveProjectSnapshot(projectId, {inbox, webState, dashboard, policy, cardQA, qaError, syncError = null, webStateSynced = false, syncSeq = null}) {
     const t = this.now();
     let shouldReconcile = false;
     let appliedSeq = 0;
@@ -451,6 +460,10 @@ export class CommandCenterStore {
         const {web_reports, recent_completions, ...rest} = inbox;
         if (error) rest.report_error = error;
         decisionInbox = rest;
+      }
+      if (!syncError && inbox) {
+        const error = qaError || (cardQA && ingestPairs(this.db,projectId,policy,cardQA));
+        if (error) decisionInbox = {...decisionInbox,qa_error:error};
       }
       const nextInbox = decisionInbox !== undefined ? (decisionInbox ? JSON.stringify(decisionInbox) : null) : (prev?.inbox_json ?? null);
       const nextWebState = webState !== undefined ? (webState ? JSON.stringify(webState) : null) : (prev?.web_state_json ?? null);
@@ -845,7 +858,11 @@ export class CommandCenterStore {
     const versions = relatedTo.filter(c => c.project_id === projectId && c.presentation_digest)
       .map(c => [c.event_key, c.presentation_digest]);
     return this.db.prepare(`
-      SELECT a.item_id, a.answer_json, a.answered_at, a.read_at, i.submission_id,
+      SELECT a.item_id, a.answer_json, a.answered_at, a.read_at, i.submission_id, i.owner_thread_id,
+             (SELECT json_extract(j.value, '$.previous_answer.item_id')
+              FROM web_submissions s, json_each(s.signed_envelope_json,'$.payload.items') j
+              WHERE s.submission_id=i.submission_id AND json_extract(j.value,'$.item_id')=i.item_id
+              LIMIT 1) AS parent_answer_id,
              CASE WHEN i.outcome_reason='decision_recheck' THEN i.edited_draft END AS prior_draft,
              i.project_id, i.event_key, i.presentation_digest, i.note AS question
       FROM web_answer_cards a JOIN web_submission_items i ON a.item_id = i.item_id
