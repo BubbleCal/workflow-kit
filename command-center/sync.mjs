@@ -297,6 +297,7 @@ export function syncLocalProject(project) {
     return {ok: false, errorCode: 'invalid_inbox_structure', policy};
   }
 
+  const qa = readOptionalJsonStrict(join(instDir,'web-card-qa.json'),256 * 1024);
   const stateRes = readOptionalJsonStrict(statePath, MAX_LOCAL_JSON_BYTES);
   const dashRes = readOptionalJsonStrict(dashPath, MAX_LOCAL_JSON_BYTES);
   let dashboard = null;
@@ -307,6 +308,7 @@ export function syncLocalProject(project) {
   return {
     ok: true,
     inbox: trimInboxForSnapshot(inboxRes.data),
+    cardQA: qa.data, qaError: qa.err || (qa.present && !qa.data ? 'invalid_qa_file' : null),
     webState: stateRes.present && !stateRes.err
       ? stateRes.data
       : {schema_version: 1, claims: {}, receipts: {}, seen_submissions: {}},
@@ -392,6 +394,7 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     id: p.id,
     instance_dir: p.instance_dir,
     inbox: join(p.instance_dir, 'decision-inbox.json'),
+    card_qa: join(p.instance_dir,'web-card-qa.json'),
     web_state: join(p.instance_dir, 'web-submission-state.json'),
     dashboard: p.dashboard_path ?? join(p.instance_dir, 'dashboard.json'),
     dashboard_config: join(p.instance_dir, 'dashboard-config.json'),
@@ -414,9 +417,10 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     '    out[s["id"]] = {"ok": False, "instance_dir_missing": True}',
     '    continue',
     '  rec = {"ok": True}',
-    '  for k in ("inbox", "web_state", "dashboard", "dashboard_config", "workflow_config"):',
+    '  for k in ("inbox", "card_qa", "web_state", "dashboard", "dashboard_config", "workflow_config"):',
     '    p = s.get(k)',
     '    limit = MAX_POLICY_BYTES if k in ("dashboard_config", "workflow_config") else MAX_BYTES',
+    '    if k == "card_qa": limit = 256 * 1024',
     '    if not p or not os.path.exists(p):',
     '      rec[k] = None; rec[k + "_present"] = False',
     '      continue',
@@ -469,6 +473,10 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
     '  out[s["id"]] = rec',
     // Protect the decision and receipt path from an oversized report backlog.
     'encoded = json.dumps(out, separators=(",", ":"))',
+    'if len(encoded) > 6 * 1024 * 1024:',
+    '  for rec in out.values():',
+    '    if rec.pop("card_qa", None) is not None: rec["card_qa_err"] = "qa_backlog_oversized"',
+    '  encoded = json.dumps(out, separators=(",", ":"))',
     'if len(encoded) > 6 * 1024 * 1024:',
     '  for rec in out.values():',
     '    inbox = rec.get("inbox")',
@@ -537,6 +545,7 @@ export async function syncSshHostProjects(sshHost, projects, {runSsh = defaultRu
       results.set(p.id, {
         ok: true,
         inbox: rec.inbox,
+        cardQA: rec.card_qa, qaError: rec.card_qa_err || (rec.card_qa_present && !rec.card_qa ? 'invalid_qa_file' : null),
         webState: rec.web_state && !rec.web_state_err
           ? rec.web_state
           : {schema_version: 1, claims: {}, receipts: {}, seen_submissions: {}},

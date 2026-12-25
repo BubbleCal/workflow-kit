@@ -127,8 +127,9 @@ deadlines and approval boundaries.
 ### Visible replies and the next batch
 
 Command Center and the project Hub show the same verified user-facing information.
-For a web question, show the answer from the stored `answer_card` in Hub chat
-in the same turn. Also show rechecks, requested evidence and decision outcomes.
+For a web question, show the stored `answer_card` with the question on the
+original card and in its Hub chat context in the same turn. Never turn it
+into an informational report. Also show rechecks, requested evidence and decision outcomes.
 For each eligible `web_reports` publication or material correction, show its
 subject, context, result, caveats, next action and relevant evidence in chat
 even when the active batch is full. Use the same public content in both views.
@@ -492,7 +493,8 @@ two lightweight rules:
      `details` (evidence, uncertainties or next steps, up to 8,000 characters).
      If the facts are unavailable, say what remains unknown. Run
      `node workflow.mjs t3 web-batch-answer --instance <root> --submission-id <claim.submission_id> --item-id <claim.item_id> --file <answer.json>`.
-     Verify success and `receipt.answer_card`. This delivers a new reply card.
+     Verify success and `receipt.answer_card`. This attaches the reply to its
+     [original card](#original-card-questions-and-answers).
      Do not reply only in Hub chat. During this answer step leave the original
      decision, queue position, snapshot, drafts and A/B/C slots unchanged.
      Do not forward the question, approve, settle, acknowledge, publish or
@@ -520,6 +522,72 @@ two lightweight rules:
    - `service-signal-v1`, legacy `company_signal`/`doc_comment_reply`, cross-thread
      `impacted_threads`, bundled Maintenance `routing_targets`, and workflow
      upgrade cards remain read-only in Command Center V1 and are handled in Hub.
+
+### Original-card questions and answers
+
+Put each answer beside its question on the originating card. Never put Q&A
+in `web_reports`, copy it into an independent decision, or count it as a
+second pending item. Keep the existing Hub visibility rule by showing the
+question and answer in the original card context in chat. Continue delivering
+independent reports, alerts, rechecks and decision outcomes normally.
+Read marks are per reply. They never resolve the card or imply consent.
+
+- **Web**: use only the original verified `web-batch-answer` receipt. Preserve
+  its submission, item and presentation binding. A follow-up references a
+  reply on the same project, event, owner and version. Answer only. Never
+  mirror a Web receipt into the native channel.
+- **Direct Hub questions**: only the verified unified Hub publishes. For each
+  original human message, verify its native message ID, position, time,
+  the exact presentation at that position, owner and event, and the later
+  visible Hub answer. Do not infer these from slot, title or ticket. Split
+  multi-slot messages into the relevant verbatim question and answer excerpts.
+  Keep any independently authorized sibling action on its existing path.
+  Do not include instructions, raw private evidence, credentials or unrelated
+  text. Apply all confidentiality rules before publication. If evidence is
+  insufficient, preserve the gap for reconciliation. Never fabricate a Web
+  submission, mark read or replay a choice.
+- **History**: a slot change alone does not alter the binding. A changed
+  digest or closed decision retains the conversation in history only.
+  Follow the existing separate menu review after answering.
+
+The Hub alone maintains a private (0600) `<instance>/web-card-qa.json`, separate
+from the decision inbox and receipt state. The file contains
+`{"schema_version":1,"web_card_qa":[]}`. Each immutable entry contains:
+
+- `project_id` (native), `hub_thread_id`, `owner_thread_id`, `event_key`,
+  original `slot`, exact `presentation_digest`, and public card `title`;
+- `question_message_id`, integer `question_position`, ISO `asked_at`,
+  `question` (up to 4000 characters), `answer_message_id`, integer
+  `answer_position`, ISO `answered_at`, one-line `tldr` (up to 95 characters),
+  and `answer_verbatim` (up to 8000 characters);
+- nonempty private `source_refs` with all source identifiers needed for
+  exclusions, including any removed from the visible excerpts.
+
+Append once per original question message and event. Recheck the live source
+and exact baseline under the project's single-writer rules. Before installing
+a new pair, validate a **separate private candidate** while the matching
+version is still pending. The structural check cannot verify authorship;
+the Hub must check both original messages. Keep prior entries intact.
+
+```sh
+node command-center/check-card-qa.mjs --instance "$root" --file "$candidate"
+```
+
+On success atomically install and read back only this file. The current
+snapshot sync ingests it into separate storage. Do not remove unsynced
+records. Before compaction, verify a private file containing exactly the
+entries to remove on the active Command Center host:
+
+```sh
+node command-center/check-card-qa.mjs --stored "$project_id" --file "$subset"
+```
+
+Use the Command Center project ID for this check. Require `ok:true`, exact
+pair count and unchanged source bytes before the Hub removes those entries.
+Retain the source through outages. Keep below 256 KiB. If verification fails,
+capacity runs out or `qa_error` persists, report the delivery gap to the
+operator, keep verified source evidence and restore capacity before retrying
+normal sync. Do not move answers into reports or drop decision traffic.
 
 ### Review follow-up choices
 
