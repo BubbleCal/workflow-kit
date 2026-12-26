@@ -384,12 +384,39 @@ function scanPriorEditions(editionsDir, currentSlot) {
   };
 }
 
-function extractRawItems(payload) {
-  if (Array.isArray(payload)) return payload;
-  if (record(payload) && Array.isArray(payload.items)) return payload.items;
-  if (record(payload) && Array.isArray(payload.candidates)) return payload.candidates;
-  if (record(payload) && text(payload.event_key)) return [payload];
-  return [];
+function validateRawItemArray(arr, sourceLabel) {
+  for (let i = 0; i < arr.length; i++) {
+    const item = arr[i];
+    if (!record(item) || !text(item.event_key)) {
+      throw Error(`Invalid digest event entry at index ${i} in ${sourceLabel}: expected object with non-empty event_key`);
+    }
+  }
+  return arr;
+}
+
+function extractRawItems(payload, sourceLabel = 'event payload') {
+  if (Array.isArray(payload)) return validateRawItemArray(payload, sourceLabel);
+  if (record(payload)) {
+    const hasItems = Object.prototype.hasOwnProperty.call(payload, 'items');
+    const hasCandidates = Object.prototype.hasOwnProperty.call(payload, 'candidates');
+    if (hasItems && hasCandidates) {
+      throw Error(`Invalid digest event container in ${sourceLabel}: cannot specify both items and candidates`);
+    }
+    if (hasItems) {
+      if (!Array.isArray(payload.items)) {
+        throw Error(`Invalid digest event container in ${sourceLabel}: items must be an array`);
+      }
+      return validateRawItemArray(payload.items, sourceLabel);
+    }
+    if (hasCandidates) {
+      if (!Array.isArray(payload.candidates)) {
+        throw Error(`Invalid digest event container in ${sourceLabel}: candidates must be an array`);
+      }
+      return validateRawItemArray(payload.candidates, sourceLabel);
+    }
+    if (text(payload.event_key)) return [payload];
+  }
+  throw Error(`Invalid digest event payload in ${sourceLabel}: expected array, {items:[...]}, {candidates:[...]}, or object with non-empty event_key`);
 }
 
 function normalizeCandidate(item) {
@@ -453,7 +480,7 @@ function readEventsDir(eventsDir, deliveredRevisions) {
   for (const name of names) {
     const full = join(eventsDir, name);
     const data = readJsonStrict(full);
-    raw.push(...extractRawItems(data));
+    raw.push(...extractRawItems(data, full));
   }
   return normalizeCandidateList(raw, deliveredRevisions, {preserveOrder: false});
 }
@@ -547,7 +574,7 @@ export function allocateDigestSlot({instanceRoot, slot, ranked = null, now = nul
     // 3. Scan own prior editions & normalize own eligible candidates (revision-aware receipt dedup)
     const ownHistory = scanPriorEditions(editionsDir, slot);
     const eligible = ranked !== null && ranked !== undefined
-      ? normalizeCandidateList(extractRawItems(ranked), ownHistory.delivered_revisions, {preserveOrder: true})
+      ? normalizeCandidateList(extractRawItems(ranked, 'ranked'), ownHistory.delivered_revisions, {preserveOrder: true})
       : readEventsDir(eventsDir, ownHistory.delivered_revisions);
 
     // 3b. Validate own host-pool membership BEFORE empty/expiry/allocation (fail closed!)

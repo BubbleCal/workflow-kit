@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {
   allocateDigestSlot,
@@ -923,4 +923,100 @@ test('Gate2 R3-1: calling project with missing, empty, malformed, duplicate, or 
     assert.equal(betaGate.allocated_cap, 0, `${m.name}: gate cap`);
     assert.equal(betaGate.blocking_peer, 'beta', `${m.name}: gate blocking_peer`);
   }
+});
+
+test('Gate2 R4-1: malformed peer event payloads fail closed at both allocation and publication', t => {
+  const slot = '20261226-1000';
+  const malformedPayloads = [
+    {name: 'non_array_items', body: '{"items":"bad"}'},
+    {name: 'non_array_candidates', body: '{"candidates":123}'},
+    {name: 'both_items_and_candidates', body: '{"items":[],"candidates":[]}'},
+    {name: 'empty_object', body: '{}'},
+    {name: 'json_null', body: 'null'},
+    {name: 'json_string', body: '"not-an-event"'},
+    {name: 'missing_event_key_in_array', body: '[{"title":"missing key"}]'},
+    {name: 'blank_event_key_in_items', body: '{"items":[{"event_key":"   "}]}'}
+  ];
+
+  // Phase 1: allocateDigestSlot must fail closed (never treat malformed peer events as empty)
+  for (const m of malformedPayloads) {
+    const {lockDir, roots} = makePool(t, 'host-a', 2, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    writeFileSync(join(roots.alpha, 'services', 'hub-digest', 'events', 'malformed.json'), m.body);
+    const betaItems = mkItems('beta', 2, '2026-12-26T09:00:00+08:00');
+    writeEvents(roots.beta, betaItems);
+
+    const alloc = allocateDigestSlot({
+      instanceRoot: roots.beta, slot, ranked: betaItems,
+      now: '2026-12-26T10:05:00+08:00', lockDir
+    });
+    assert.equal(alloc.allow_publish, false, `${m.name}: alloc allow_publish`);
+    assert.equal(alloc.status, 'blocked_peer_unreadable', `${m.name}: alloc status`);
+    assert.equal(alloc.allocated_cap, 0, `${m.name}: alloc cap`);
+    assert.equal(alloc.blocking_peer, 'alpha', `${m.name}: alloc blocking_peer`);
+    assert.equal(alloc.rearm_next_slot, true, `${m.name}: alloc rearm_next_slot`);
+  }
+
+  // Phase 2: publishGateDigestSlot must fail closed if malformed peer event JSON appears post-reservation
+  for (const m of malformedPayloads) {
+    const {lockDir, roots} = makePool(t, 'host-a', 2, [
+      {id: 'alpha', offset: 0},
+      {id: 'beta', offset: 5}
+    ]);
+    const betaItems = mkItems('beta', 2, '2026-12-26T09:00:00+08:00');
+    writeEvents(roots.beta, betaItems);
+
+    const alloc = allocateDigestSlot({
+      instanceRoot: roots.beta, slot, ranked: betaItems,
+      now: '2026-12-26T10:05:00+08:00', lockDir
+    });
+    assert.equal(alloc.allow_publish, true, `${m.name}: pre-malformed alloc`);
+
+    writeFileSync(join(roots.alpha, 'services', 'hub-digest', 'events', 'malformed.json'), m.body);
+    const gate = publishGateDigestSlot({
+      instanceRoot: roots.beta, slot, now: '2026-12-26T10:05:05+08:00', lockDir
+    });
+    assert.equal(gate.allow_publish, false, `${m.name}: gate allow_publish`);
+    assert.equal(gate.status, 'blocked_peer_unreadable', `${m.name}: gate status`);
+    assert.equal(gate.allocated_cap, 0, `${m.name}: gate cap`);
+    assert.equal(gate.blocking_peer, 'alpha', `${m.name}: gate blocking_peer`);
+  }
+});
+
+test('Gate2 R4-2: CLI digest-allocate rejects explicit JSON null --ranked while preserving omitted --ranked fallback', t => {
+  const slot = '20261226-1000';
+  const {base, lockDir, roots} = makePool(t, 'host-a', 2, [
+    {id: 'alpha', offset: 0},
+    {id: 'beta', offset: 5}
+  ]);
+  const alphaItems = mkItems('alpha', 2, '2026-12-26T09:00:00+08:00');
+  writeEvents(roots.alpha, alphaItems);
+  const nullRankedPath = join(base, 'null-ranked.json');
+  writeFileSync(nullRankedPath, 'null\n');
+
+  const nullRun = spawnSync(process.execPath, [
+    WORKFLOW_CLI, 't3', 'digest-allocate',
+    '--instance', roots.alpha,
+    '--slot', slot,
+    '--ranked', nullRankedPath,
+    '--now', '2026-12-26T10:00:00+08:00',
+    '--lock-dir', lockDir
+  ], {encoding: 'utf8'});
+  assert.notEqual(nullRun.status, 0, 'explicit --ranked null must exit non-zero');
+  assert.match(`${nullRun.stdout}\n${nullRun.stderr}`, /Invalid --ranked payload.*got null/);
+  assert.equal(existsSync(join(roots.alpha, 'services', 'hub-digest', 'editions', `${slot}.json`)), false);
+
+  const omittedRun = spawnSync(process.execPath, [
+    WORKFLOW_CLI, 't3', 'digest-allocate',
+    '--instance', roots.alpha,
+    '--slot', slot,
+    '--now', '2026-12-26T10:00:00+08:00',
+    '--lock-dir', lockDir
+  ], {encoding: 'utf8'});
+  assert.equal(omittedRun.status, 0, `omitted --ranked fallback failed: ${omittedRun.stderr}`);
+  const omittedOut = JSON.parse(omittedRun.stdout);
+  assert.equal(omittedOut.allow_publish, true);
+  assert.equal(omittedOut.allocated_cap, 2);
 });

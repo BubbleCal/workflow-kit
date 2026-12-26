@@ -633,7 +633,13 @@ export async function t3Main(args,{output=v=>process.stdout.write(JSON.stringify
     const instance=option('instance'),slot=option('slot'),rankedFile=option('ranked'),out=option('out');
     if(!instance||!slot)throw Error('Use t3 digest-allocate --instance <root> --slot <YYYYMMDD-1000|1800> [--ranked <ranked.json>] [--out <alloc.json>] [--now <ISO>] [--lock-dir <dir>]');
     const {allocateDigestSlot}=await import('./digest-slot.mjs');
-    const ranked=rankedFile?JSON.parse(readFileSync(rankedFile==='-'?0:resolve(rankedFile),'utf8')):null;
+    const hasRanked=args.includes('--ranked');
+    let ranked=null;
+    if(hasRanked){
+      if(!rankedFile)throw Error('Invalid --ranked argument: expected file path or "-"');
+      ranked=JSON.parse(readFileSync(rankedFile==='-'?0:resolve(rankedFile),'utf8'));
+      if(ranked===null)throw Error(`Invalid --ranked payload in ${rankedFile}: expected array, {items:[...]}, {candidates:[...]}, or object with non-empty event_key, got null`);
+    }
     const res=allocateDigestSlot({
       instanceRoot:resolve(instance),
       slot,
