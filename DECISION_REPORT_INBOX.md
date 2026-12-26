@@ -443,13 +443,15 @@ defaults to enabled for new code and general instances (`auto_top_up` defaults t
        display all currently active cards (`A / B` or `A / B / C`) inline via
        `t3 inbox-render-batch` + `html_render`** so the user sees the full batch
        at the bottom of the chat and can answer them together (`A1 B2 C1`).
-   - **On `queue_silently` (`len(active_batch) >= batch_size`, batch already full)**:
-     - Do **not** re-render and do **not** interrupt the chat — keep the new
-       item persisted silently in priority order (zero user-facing chat text)
-       until the user resolves the current batch.
+   - **On `queue_silently` (`len(active_batch) >= batch_size` or `auto_top_up: false`)**:
+     - Start agent/service ingress turns with tools first (**zero pre-tool or mid-turn commentary**; advisory on runtimes whose system harness requires tool preambles, mechanically audited via `activity` transcripts).
+     - Do **not** call `html_render`, do **not** re-render the frozen `A/B/C` slots, and emit **zero user-facing queue-ack text** (end the turn with `\u200b` only).
+     - Keep full queue persistence, `web_card` checks, and internal receipts (`[HUB_BATCH_RECEIPT]`, owner acks) intact. Only independently verified documented exceptions (P0 urgent alerts, explicit non-decision P1 material alerts, imminent `<2h` meeting prep, Yang-requested ad-hoc completions, `[CC_HUB_CHECK]` results, verified `[WEB_DECISION_BATCH]` replies/corrections, non-empty scheduled digest deliveries, human-initiated/steered turns, and discriminatingly linked `human_request_continuation`) may emit post-tool visible output while preserving frozen `A/B/C` slots.
    - Duplicate deliveries, in-place coalesced unpresented updates, receipt-only
-     updates, and zero-option merged-PR auto-settles do not consume active batch
-     slots and remain silent.
+     updates, silent internal syncs (`[SIDE_CHAT_SYNC]`, `[REVIEW_CARD_UPDATE]`,
+     explicit `P2`/`P3` digest/history intake), and zero-option merged-PR
+     auto-settles do not consume active batch slots and remain silent (`\u200b`
+     only, zero `html_render`).
 4. **Fail-closed batch reply parsing & replay**:
    - Parse incoming replies deterministically via:
      ```sh

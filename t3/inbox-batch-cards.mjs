@@ -7,6 +7,35 @@ export const DEFAULT_BATCH_SIZE = 3;
 export const MAX_BATCH_SIZE = 5;
 export const DEFAULT_SLOTS = ['A', 'B', 'C', 'D', 'E'];
 
+const QUEUE_SILENTLY_CONTRACT = Object.freeze({
+  chat_output: 'silent',
+  allowed_final_text: '\u200b',
+  forbid_pre_tool_commentary: true,
+  forbid_mid_turn_commentary: true,
+  forbid_queue_ack: true,
+  forbid_visible_html_render: true,
+  preserve_frozen_slots: true,
+  preserve_internal_receipts: true,
+  interruption_exceptions: Object.freeze([
+    'p0_urgent_alert',
+    'p1_non_decision_material_alert',
+    'imminent_meeting_prep_within_2h',
+    'user_requested_adhoc_completion',
+    'cc_hub_check_result',
+    'web_batch_visible_reply_or_correction',
+    'scheduled_digest_delivery',
+    'human_initiated_or_steered',
+    'human_request_continuation'
+  ])
+});
+
+function buildSilenceContract() {
+  return {
+    ...QUEUE_SILENTLY_CONTRACT,
+    interruption_exceptions: [...QUEUE_SILENTLY_CONTRACT.interruption_exceptions]
+  };
+}
+
 const ALLOWED_URL_SCHEMES = new Set(['http:', 'https:', 't3-thread:']);
 const ALLOWED_IMAGE_MIMES = {
   '.png': 'image/png',
@@ -1070,7 +1099,14 @@ export function planBatchTopUp(inbox, {enabled = true, batchSize = DEFAULT_BATCH
   }
 
   if (preserved_slots.length >= batchSize) {
-    return {action: 'queue_silently', reason: 'batch_full', ...base, added_slots: [], next_batch_slots: preserved_slots};
+    return {
+      action: 'queue_silently',
+      reason: 'batch_full',
+      ...base,
+      added_slots: [],
+      next_batch_slots: preserved_slots,
+      silence_contract: buildSilenceContract()
+    };
   }
 
   const candidates = pending.filter(p => !usedKeys.has(p.event_key));
@@ -1085,7 +1121,14 @@ export function planBatchTopUp(inbox, {enabled = true, batchSize = DEFAULT_BATCH
   }
 
   if (preserved_slots.length > 0 && !autoTopUp) {
-    return {action: 'queue_silently', reason: 'auto_top_up_disabled', ...base, added_slots: [], next_batch_slots: preserved_slots};
+    return {
+      action: 'queue_silently',
+      reason: 'auto_top_up_disabled',
+      ...base,
+      added_slots: [],
+      next_batch_slots: preserved_slots,
+      silence_contract: buildSilenceContract()
+    };
   }
 
   const openCount = batchSize - preserved_slots.length;

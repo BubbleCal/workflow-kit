@@ -655,17 +655,19 @@ test('inbox-top-up-plan tops up partial batches preserving slot letters, queues 
   const c3 = {event_key: 'ev-3', owner_thread_id: 'owner-3', title: 'Card 3', options: ['1 Go']};
   const c4 = {event_key: 'ev-4', owner_thread_id: 'owner-4', title: 'Card 4', options: ['1 Go']};
 
-  // 1) Empty queue -> no_change
+  // 1) Empty queue -> no_change (no silence_contract)
   const empty = await runPlan({active_item: null, active_batch: [], open_decisions: [], pending_completions: []});
   assert.equal(empty.action, 'no_change');
   assert.equal(empty.reason, 'queue_empty');
+  assert.equal('silence_contract' in empty, false);
 
-  // 2) Empty active_batch with 2 pending items -> top_up_and_rerender A, B
+  // 2) Empty active_batch with 2 pending items -> top_up_and_rerender A, B (no silence_contract)
   const init2 = await runPlan({active_item: null, active_batch: [], open_decisions: [c1], pending_completions: [c2]});
   assert.equal(init2.action, 'top_up_and_rerender');
   assert.equal(init2.reason, 'empty_batch_initial_render');
   assert.deepEqual(init2.added_slots.map(s => [s.slot, s.event_key]), [['A', 'ev-1'], ['B', 'ev-2']]);
   assert.equal(init2.next_count, 2);
+  assert.equal('silence_contract' in init2, false);
 
   // 3) Partial active_batch (1 card: A) + 2 newly arrived items -> preserves A verbatim and appends B, C
   const topUp1to3 = await runPlan({
@@ -681,6 +683,7 @@ test('inbox-top-up-plan tops up partial batches preserving slot letters, queues 
   assert.deepEqual(topUp1to3.added_slots.map(s => [s.slot, s.event_key]), [['B', 'ev-2'], ['C', 'ev-3']]);
   assert.deepEqual(topUp1to3.next_batch_slots.map(s => [s.slot, s.event_key]), [['A', 'ev-1'], ['B', 'ev-2'], ['C', 'ev-3']]);
   assert.equal(topUp1to3.total_pending, 4);
+  assert.equal('silence_contract' in topUp1to3, false);
 
   // 4) Partial active_batch with slot B already preserved (e.g. after A resolved) -> preserves B and fills A, C without moving B
   const topUpKeepB = await runPlan({
@@ -693,7 +696,28 @@ test('inbox-top-up-plan tops up partial batches preserving slot letters, queues 
   assert.deepEqual(topUpKeepB.preserved_slots.map(s => [s.slot, s.event_key]), [['B', 'ev-2']]);
   assert.deepEqual(topUpKeepB.added_slots.map(s => [s.slot, s.event_key]), [['A', 'ev-3']]);
 
-  // 5) Full active_batch (3 cards A/B/C) + 4th pending item -> queue_silently
+  // 5) Full active_batch (3 cards A/B/C) + 4th pending item -> queue_silently with silence_contract
+  const expectedSilenceContract = {
+    chat_output: 'silent',
+    allowed_final_text: '\u200b',
+    forbid_pre_tool_commentary: true,
+    forbid_mid_turn_commentary: true,
+    forbid_queue_ack: true,
+    forbid_visible_html_render: true,
+    preserve_frozen_slots: true,
+    preserve_internal_receipts: true,
+    interruption_exceptions: [
+      'p0_urgent_alert',
+      'p1_non_decision_material_alert',
+      'imminent_meeting_prep_within_2h',
+      'user_requested_adhoc_completion',
+      'cc_hub_check_result',
+      'web_batch_visible_reply_or_correction',
+      'scheduled_digest_delivery',
+      'human_initiated_or_steered',
+      'human_request_continuation'
+    ]
+  };
   const full = await runPlan({
     active_item: 'ev-1',
     active_batch: [{slot: 'A', event_key: 'ev-1'}, {slot: 'B', event_key: 'ev-2'}, {slot: 'C', event_key: 'ev-3'}],
@@ -703,6 +727,24 @@ test('inbox-top-up-plan tops up partial batches preserving slot letters, queues 
   assert.equal(full.action, 'queue_silently');
   assert.equal(full.reason, 'batch_full');
   assert.deepEqual(full.added_slots, []);
+  assert.deepEqual(full.silence_contract, expectedSilenceContract);
+
+  // 5b) With web_command_center enabled, queue_silently preserves both silence_contract and web_card_check
+  const cfgWeb = JSON.parse(readFileSync(wfFile, 'utf8'));
+  cfgWeb.authority = {...(cfgWeb.authority || {}), web_command_center: {enabled: true}};
+  writeFileSync(wfFile, JSON.stringify(cfgWeb));
+  const fullWithWeb = await runPlan({
+    active_item: 'ev-1',
+    active_batch: [{slot: 'A', event_key: 'ev-1'}, {slot: 'B', event_key: 'ev-2'}, {slot: 'C', event_key: 'ev-3'}],
+    open_decisions: [c1, c2, c3, c4],
+    pending_completions: []
+  });
+  assert.equal(fullWithWeb.action, 'queue_silently');
+  assert.equal(fullWithWeb.reason, 'batch_full');
+  assert.deepEqual(fullWithWeb.silence_contract, expectedSilenceContract);
+  assert.ok(fullWithWeb.web_card_check && typeof fullWithWeb.web_card_check.ok === 'boolean');
+  delete cfgWeb.authority.web_command_center;
+  writeFileSync(wfFile, JSON.stringify(cfgWeb));
 
   // 6) Legacy active_item (no active_batch) + new arrival -> preserves active_item as slot A and appends B
   const legacy = await runPlan({active_item: 'ev-1', open_decisions: [c1, c2], pending_completions: []});
@@ -710,7 +752,7 @@ test('inbox-top-up-plan tops up partial batches preserving slot letters, queues 
   assert.deepEqual(legacy.preserved_slots.map(s => [s.slot, s.event_key]), [['A', 'ev-1']]);
   assert.deepEqual(legacy.added_slots.map(s => [s.slot, s.event_key]), [['B', 'ev-2']]);
 
-  // 7) Explicit auto_top_up: false queues silently while partial batch is active
+  // 7) Explicit auto_top_up: false queues silently while partial batch is active and emits silence_contract
   const cfg = JSON.parse(readFileSync(wfFile, 'utf8'));
   cfg.features.hub_inbox_batch_cards = {enabled: true, batch_size: 3, auto_top_up: false};
   writeFileSync(wfFile, JSON.stringify(cfg));
@@ -722,10 +764,12 @@ test('inbox-top-up-plan tops up partial batches preserving slot letters, queues 
   });
   assert.equal(optedOut.action, 'queue_silently');
   assert.equal(optedOut.reason, 'auto_top_up_disabled');
+  assert.deepEqual(optedOut.silence_contract, expectedSilenceContract);
 
-  // 8) Disabled hub_inbox_batch_cards returns disabled
+  // 8) Disabled hub_inbox_batch_cards returns disabled (no silence_contract)
   cfg.features.hub_inbox_batch_cards = {enabled: false};
   writeFileSync(wfFile, JSON.stringify(cfg));
   const disabled = await runPlan({active_item: null, open_decisions: [c1], pending_completions: []});
   assert.equal(disabled.action, 'disabled');
+  assert.equal('silence_contract' in disabled, false);
 });
